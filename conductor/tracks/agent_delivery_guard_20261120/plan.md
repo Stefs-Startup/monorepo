@@ -18,20 +18,20 @@
 
 ## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`)
 
-- [ ] Task: Write failing integration/adapter tests for `pr:guard` CLI & workflow evaluation modes
-    - [ ] Add tests in `packages/factory/src/pr-guard-policy.test.ts` covering CLI invocation (`pr:guard --mode=pr` and `pr:guard --mode=stale --now=<iso>`) returning deterministic JSON decisions (`shouldFail`, `shouldClose`, `commentBody`, `stalePrNumbers`)
-    - [ ] Verify human duplicate PRs set `shouldFail: true, shouldClose: false`, while `coding-agent` duplicates/over-cap set `shouldFail: true, shouldClose: true`, and `guard-exempt` bypasses close
-    - [ ] Run tests and confirm expected Red-phase failure before CLI wiring
-- [ ] Task: Implement `.github/workflows/agent-pr-guard.yml` reusing repo's `blast-radius.yml` patterns
-    - [ ] Wire `pr:guard` CLI JSON output in `packages/factory/src/cli.ts` until tests pass
-    - [ ] Create `.github/workflows/agent-pr-guard.yml` reusing the repo's exact pinned SHAs (`actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`, `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1`, `actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3`)
-    - [ ] Configure least-privilege permissions (`contents: read`, `pull-requests: write`), triggers for `pull_request` (`opened`, `reopened`, `synchronize`, `edited`, `labeled`, `unlabeled`), daily `schedule` (`0 9 * * *`), and `workflow_dispatch` (`dry_run` boolean defaulting to `true`)
-    - [ ] Use `actions/github-script` (matching `blast-radius.yml`'s sticky marker comment + fork `403` guard pattern) to fetch open PRs, invoke `packages/factory/dist/src/pr-guard-policy.js`, post/update sticky `<!-- cmp-agent-pr-guard -->` comments, close violating/stale `coding-agent` PRs (unless `dry_run=true`), and fail the check when `shouldFail` is true
-    - [ ] Validate workflow YAML (`actionlint` if installed + Node YAML parse) and run `pnpm check` (`pnpm-turborepo` stack + `arch:check`)
-- [ ] Task: Document scheduled-agent audit & operator playbook
-    - [ ] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), PR #37–#49 external Jules evidence, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and explicit human-handoff checklist (disable external Jules schedules + paste Linear UI template)
-    - [ ] Link `03-agent-delivery-guardrails-playbook.md` in `docs/README.md`
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Write failing integration/adapter tests for `pr:guard` CLI & workflow evaluation modes 02fee6f
+    - [x] Add tests in `packages/factory/src/pr-guard-policy.test.ts` covering `toPullRequestSnapshot` and `runGitHubPrGuard` (`mode: "pr"` and `mode: "stale"`, live + dry-run) returning deterministic decisions
+    - [x] Verify human duplicate PRs fail/comment without closing, while `coding-agent` duplicates/over-cap fail/comment/close, and `guard-exempt` bypasses close
+    - [x] Run tests and confirm expected Red-phase failure before adapter implementation
+- [x] Task: Implement `.github/workflows/agent-pr-guard.yml` reusing repo's `blast-radius.yml` patterns 02fee6f
+    - [x] Implement GitHub REST adapter (`packages/factory/src/pr-guard-github.ts`, leaving dirty `cli.ts` untouched) and export from `packages/factory/src/index.ts`
+    - [x] Create `.github/workflows/agent-pr-guard.yml` reusing the repo's exact pinned SHAs (`actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`, `pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115`, `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1`, `actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3`)
+    - [x] Configure least-privilege permissions (`contents: read`, `pull-requests: write`), triggers for `pull_request` (`opened`, `reopened`, `synchronize`, `edited`, `labeled`, `unlabeled`), daily `schedule` (`0 9 * * *`), and `workflow_dispatch` (`dry_run` boolean defaulting to `true`)
+    - [x] Use `actions/github-script` (matching `blast-radius.yml`'s sticky marker comment + fork `403` guard pattern) to fetch open PRs, run `pr-guard-github.js`, post/update sticky `<!-- cmp-agent-pr-guard -->` comments, close violating/stale `coding-agent` PRs (unless `dry_run=true`), and fail the check when `shouldFail` is true
+    - [x] Validate workflow YAML + embedded JS syntax (`YAML OK`, `SCRIPT JS SYNTAX OK`), typecheck, lint, and unit/adapter tests (`100.00%` line / `86.67%` branch on `pr-guard-github.js`)
+- [x] Task: Document scheduled-agent audit & operator playbook 02fee6f
+    - [x] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), PR #37–#49 external Jules evidence, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and explicit human-handoff checklist (disable external Jules schedules + paste Linear UI template)
+    - [x] Document `docs/README.md` link step in playbook handoff (left `docs/README.md` untouched due to pre-existing WIP)
+- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Phase 3: Agent-Ready Issue Spec Validator (Extending `plan-critic.ts`) & Linear Setup (`STE-51`)
 
