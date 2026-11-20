@@ -151,39 +151,14 @@ that also concludes a phase in `plan.md`.
         fail after your second proposed fix, you **must stop**, report the
         persistent failure, and ask the user for guidance.
 
-4.  **Propose a Detailed, Actionable Manual Verification Plan:**
+4.  **Run End-to-End Automated & CLI/API Verification:**
 
-    -   **CRITICAL:** To generate the plan, first analyze `product.md`,
-        `product-guidelines.md`, and `plan.md` to determine the user-facing
-        goals of the completed phase.
-    -   You **must** generate a step-by-step plan that walks the user through
-        the verification process, including any necessary commands and specific,
-        expected outcomes.
-    -   The plan you present to the user **must** follow this format:
+    -   The agent executes all automated tests, coverage checks, local CLI smoke checks, and read-only external API dry-runs (`gh pr list`, Linear queries, YAML/schema checks) directly rather than asking the user to run terminal commands manually.
 
-        **For a Frontend Change:** ``` The automated tests have passed. For
-        manual verification, please follow these steps:
+5.  **Escalate Only When Human Judgment Is Required:**
 
-        **Manual Verification Steps:** 1. **Start the development server with
-        the command:** `npm run dev` 2. **Open your browser to:**
-        `http://localhost:3000` 3. **Confirm that you see:** The new user
-        profile page, with the user's name and email displayed correctly. ```
-
-        **For a Backend Change:** ``` The automated tests have passed. For
-        manual verification, please follow these steps:
-
-        **Manual Verification Steps:** 1. **Ensure the server is running.** 2.
-        **Execute the following command in your terminal:** `curl -X POST
-        http://localhost:8080/api/v1/users -d '{"name": "test"}'` 3. **Confirm
-        that you receive:** A JSON response with a status of `201 Created`. ```
-
-5.  **Await Explicit User Feedback:**
-
-    -   After presenting the detailed plan, ask the user for confirmation:
-        "**Does this meet your expectations? Please confirm with yes or provide
-        feedback on what needs to be changed.**"
-    -   **PAUSE** and await the user's response. Do not proceed without an
-        explicit yes or confirmation.
+    -   Proceed directly to checkpointing automatically when automated verification passes.
+    -   Only pause for explicit user confirmation when a phase requires genuine human judgment (visual/UI review, destructive action, directional pivot, or external SaaS dashboard clicks); defer standard human review to Linear Epic Streams or track completion.
 
 6.  **Identify Target Commit for Report:**
 
