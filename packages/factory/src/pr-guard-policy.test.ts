@@ -15,6 +15,11 @@ import {
   type PullRequestSnapshot,
 } from "./pr-guard-policy.js";
 import { runPrGuardCli } from "./pr-guard-cli.js";
+import {
+  runGitHubPrGuard,
+  toPullRequestSnapshot,
+  type GitHubGuardClient,
+} from "./pr-guard-github.js";
 
 function makePr(overrides: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot {
   return {
@@ -481,4 +486,213 @@ test("runPrGuardCli executes --mode=pr and --mode=stale against JSON snapshots",
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+function makeMockClient(): {
+  client: GitHubGuardClient;
+  comments: Array<{ prNumber: number; marker: string; body: string }>;
+  closed: number[];
+  logs: string[];
+} {
+  const comments: Array<{ prNumber: number; marker: string; body: string }> = [];
+  const closed: number[] = [];
+  const logs: string[] = [];
+  const client: GitHubGuardClient = {
+    async upsertStickyComment(prNumber: number, marker: string, body: string): Promise<void> {
+      comments.push({ prNumber, marker, body });
+    },
+    async closePullRequest(prNumber: number): Promise<void> {
+      closed.push(prNumber);
+    },
+    log(message: string): void {
+      logs.push(message);
+    },
+  };
+  return { client, comments, closed, logs };
+}
+
+test("toPullRequestSnapshot converts GitHub REST payloads into PullRequestSnapshot", () => {
+  const snap = toPullRequestSnapshot({
+    number: 114,
+    title: "chore(ci)(deps): bump github-actions",
+    body: null,
+    head: { ref: "dependabot/github_actions/6f3f52" },
+    user: { login: "app/dependabot", type: "Bot" },
+    labels: [{ name: "dependencies" }, "ci"],
+    created_at: "2026-11-16T14:23:44Z",
+    updated_at: "2026-11-16T14:23:44Z",
+    draft: false,
+  });
+
+  assert.equal(snap.number, 114);
+  assert.equal(snap.body, "");
+  assert.equal(snap.headRef, "dependabot/github_actions/6f3f52");
+  assert.equal(snap.authorLogin, "app/dependabot");
+  assert.equal(snap.authorIsBot, true);
+  assert.deepEqual(snap.labels, ["dependencies", "ci"]);
+
+  const fallbackUser = toPullRequestSnapshot({
+    number: 115,
+    title: "feat: STE-52 fallback",
+    head: { ref: "sheldoncrosss/ste-52-test" },
+    user: null,
+    updated_at: "2026-11-20T10:00:00Z",
+  });
+  assert.equal(fallbackUser.authorLogin, "unknown");
+  assert.equal(fallbackUser.authorIsBot, false);
+  assert.deepEqual(fallbackUser.labels, []);
+});
+
+test("runGitHubPrGuard handles pr mode across coding-agent duplicates, human duplicates, exempt, and dry-run", async () => {
+  const canonical = makePr({
+    number: 50,
+    headRef: "sheldoncrosss/ste-52-main",
+    title: "feat: STE-52 canonical",
+    body: "Implements STE-52",
+  });
+  const dupAgent = makePr({
+    number: 51,
+    authorLogin: "claude[bot]",
+    authorIsBot: true,
+    headRef: "sheldoncrosss/ste-52-agent-dup",
+    title: "feat: STE-52 agent dup",
+    body: "Implements STE-52",
+  });
+  const dupHuman = makePr({
+    number: 52,
+    authorLogin: "sheldoncross",
+    authorIsBot: false,
+    headRef: "sheldoncrosss/ste-52-human-dup",
+    title: "feat: STE-52 human dup",
+    body: "Implements STE-52",
+  });
+
+  // Coding-agent duplicate comments + closes + fails
+  const agentMock = makeMockClient();
+  const agentRes = await runGitHubPrGuard({
+    mode: "pr",
+    openPrs: [canonical, dupAgent],
+    targetPrNumber: 51,
+    dryRun: false,
+    client: agentMock.client,
+  });
+  assert.equal(agentRes.failed, true);
+  assert.deepEqual(agentRes.commentedPrNumbers, [51]);
+  assert.deepEqual(agentRes.closedPrNumbers, [51]);
+  assert.equal(agentMock.comments[0]?.marker, AGENT_PR_GUARD_MARKER);
+  assert.ok(agentMock.comments[0]?.body.includes("#50"));
+
+  // Dry-run records failure decision without commenting or closing
+  const dryMock = makeMockClient();
+  const dryRes = await runGitHubPrGuard({
+    mode: "pr",
+    openPrs: [canonical, dupAgent],
+    targetPrNumber: 51,
+    dryRun: true,
+    client: dryMock.client,
+  });
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.failed, true);
+  assert.equal(dryRes.prDecision?.shouldClose, true);
+  assert.deepEqual(dryMock.comments, []);
+  assert.deepEqual(dryMock.closed, []);
+  assert.ok(dryMock.logs.some((line) => line.includes("DRY-RUN")));
+
+  // Human duplicate comments + fails without closing
+  const humanMock = makeMockClient();
+  const humanRes = await runGitHubPrGuard({
+    mode: "pr",
+    openPrs: [canonical, dupHuman],
+    targetPrNumber: 52,
+    client: humanMock.client,
+  });
+  assert.equal(humanRes.failed, true);
+  assert.deepEqual(humanRes.commentedPrNumbers, [52]);
+  assert.deepEqual(humanRes.closedPrNumbers, []);
+
+  // Clean canonical PR performs zero actions
+  const cleanMock = makeMockClient();
+  const cleanRes = await runGitHubPrGuard({
+    mode: "pr",
+    openPrs: [canonical],
+    targetPrNumber: 50,
+    client: cleanMock.client,
+  });
+  assert.equal(cleanRes.failed, false);
+  assert.deepEqual(cleanMock.comments, []);
+  assert.deepEqual(cleanMock.closed, []);
+
+  // Missing target PR throws descriptive error
+  await assert.rejects(
+    () =>
+      runGitHubPrGuard({
+        mode: "pr",
+        openPrs: [canonical],
+        targetPrNumber: 999,
+        client: cleanMock.client,
+      }),
+    /PR #999/,
+  );
+  await assert.rejects(
+    () =>
+      runGitHubPrGuard({
+        mode: "pr",
+        openPrs: [canonical],
+        client: cleanMock.client,
+      }),
+    /targetPrNumber/,
+  );
+});
+
+test("runGitHubPrGuard handles stale mode with live close and dry-run skip", async () => {
+  const openPrs: PullRequestSnapshot[] = [
+    makePr({
+      number: 71,
+      authorLogin: "claude[bot]",
+      authorIsBot: true,
+      updatedAt: "2026-11-10T12:00:00Z",
+    }),
+    makePr({
+      number: 72,
+      authorLogin: "dependabot[bot]",
+      authorIsBot: true,
+      updatedAt: "2026-10-01T12:00:00Z",
+    }),
+    makePr({
+      number: 73,
+      authorLogin: "claude[bot]",
+      authorIsBot: true,
+      labels: [GUARD_EXEMPT_LABEL],
+      updatedAt: "2026-10-01T12:00:00Z",
+    }),
+  ];
+
+  // Dry-run reports stale PRs without calling comment/close
+  const dryMock = makeMockClient();
+  const dryRes = await runGitHubPrGuard({
+    mode: "stale",
+    openPrs,
+    nowIso: "2026-11-20T12:00:00Z",
+    dryRun: true,
+    client: dryMock.client,
+  });
+  assert.equal(dryRes.failed, false);
+  assert.deepEqual(dryRes.staleResult?.stalePrNumbers, [71]);
+  assert.deepEqual(dryRes.closedPrNumbers, []);
+  assert.deepEqual(dryMock.comments, []);
+  assert.deepEqual(dryMock.closed, []);
+
+  // Live run comments + closes PR #71
+  const liveMock = makeMockClient();
+  const liveRes = await runGitHubPrGuard({
+    mode: "stale",
+    openPrs,
+    nowIso: "2026-11-20T12:00:00Z",
+    dryRun: false,
+    client: liveMock.client,
+  });
+  assert.equal(liveRes.failed, false);
+  assert.deepEqual(liveRes.commentedPrNumbers, [71]);
+  assert.deepEqual(liveRes.closedPrNumbers, [71]);
+  assert.equal(liveMock.comments[0]?.marker, AGENT_PR_GUARD_MARKER);
 });
