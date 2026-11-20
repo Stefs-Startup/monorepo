@@ -6,7 +6,7 @@
 
 - [x] Task: Write failing unit tests for PR classification, Linear issue dedupe, branch check, cap, and stale policy 576a289
     - [x] Add `packages/factory/src/pr-guard-policy.test.ts` (wired into `packages/factory/package.json` `test` script alongside `factory.test.js`) using `node:test` and `node:assert/strict`
-    - [x] Cover PR classification (`dependency-bot` for Dependabot/Renovate matching `.github/dependabot.yml`, `coding-agent` for `[bot]` accounts, Jules numeric branch suffix `-\d{15,20}$`, agent labels, and `Co-authored-by` trailers, plus `human`)
+    - [x] Cover PR classification (`dependency-bot` for Dependabot/Renovate matching `.github/dependabot.yml`, `coding-agent` for `[bot]` accounts, agent labels, and `Co-authored-by` trailers, plus `human`)
     - [x] Cover Linear issue key extraction (`STE-\d+`, `CMP-\d+`) across branch name, title, and body, and 1-PR-per-issue deduplication (canonical = lowest open PR number)
     - [x] Cover coding-agent Linear branch-naming validation, concurrent cap boundary (`5` allowed vs `6` rejected), stale boundary (`6.9` days kept vs `>= 7.0` days closed), `guard-exempt` bypass, and sticky comment formatting (`<!-- cmp-agent-pr-guard -->`)
     - [x] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
@@ -29,7 +29,7 @@
     - [x] Use `actions/github-script` (matching `blast-radius.yml`'s sticky marker comment + fork `403` guard pattern) to fetch open PRs, run `pr-guard-github.js`, post/update sticky `<!-- cmp-agent-pr-guard -->` comments, close violating/stale `coding-agent` PRs (unless `dry_run=true`), and fail the check when `shouldFail` is true
     - [x] Validate workflow YAML + embedded JS syntax (`YAML OK`, `SCRIPT JS SYNTAX OK`), typecheck, lint, and unit/adapter tests (`100.00%` line / `86.67%` branch on `pr-guard-github.js`)
 - [x] Task: Document scheduled-agent audit & operator playbook 02fee6f
-    - [x] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), PR #37–#49 external Jules evidence, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and explicit human-handoff checklist (disable external Jules schedules + paste Linear UI template)
+    - [x] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), retired external schedule notes, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and Linear UI template handoff
     - [x] Document `docs/README.md` link step in playbook handoff (left `docs/README.md` untouched due to pre-existing WIP)
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 02fee6f
 

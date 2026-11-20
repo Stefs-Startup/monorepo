@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-Uncontrolled coding-agent runs previously generated 37 duplicate pull requests (daily `"⚡ Bolt"`, `"scaffold"`, and `"roadmap"` duplicates opened under the maintainer's own GitHub account with numeric branch suffixes) that had to be closed by hand. At the same time, Linear issues lacked a standardized machine-checkable specification template and `agent-ready` gate.
+Uncontrolled automated PR runs previously generated duplicate pull requests that had to be closed by hand. At the same time, Linear issues lacked a standardized machine-checkable specification template and `agent-ready` gate.
 
 This track delivers the foundational control plane for **Linear Epic 1 (`STE-31`)** by building directly on existing `@cmp/factory` (`packages/factory`), `blast-radius.yml` `actions/github-script` sticky-comment patterns, and `docs/guides/` playbook conventions:
 1. **`STE-52` — PR Dispatch & Dedupe Guardrails:** A pure, unit-tested TypeScript policy engine in `@cmp/factory` (`packages/factory/src/pr-guard-policy.ts`) and GitHub Actions workflow (`.github/workflows/agent-pr-guard.yml`) that enforces **one Linear issue → one open PR**, caps concurrent open coding-agent PRs at **5**, auto-closes duplicate/over-cap and stale (**>= 7 days** inactive) coding-agent PRs with clear sticky explanatory comments (`<!-- cmp-agent-pr-guard -->`), and documents the scheduled-agent audit (`docs/guides/03-agent-delivery-guardrails-playbook.md`).
@@ -14,9 +14,8 @@ This track delivers the foundational control plane for **Linear Epic 1 (`STE-31`
 - Provide a pure functional TypeScript policy module (`packages/factory/src/pr-guard-policy.ts`, zero external runtime dependencies, Functional Core per `ADR-007`) that classifies any PR into one of three categories:
   - **`dependency-bot`**: Known dependency update bots (`dependabot[bot]`, `app/dependabot`, `renovate[bot]`, `app/renovate`) — excluded from the coding-agent open-PR cap and stale sweeper (already governed by `.github/dependabot.yml`'s `open-pull-requests-limit` and `renovate/config.js`).
   - **`coding-agent`**: Matches ANY of:
-    - Non-dependency GitHub bot accounts (`*[bot]` other than Dependabot/Renovate, e.g., `copilot`, `claude`, `google-labs-jules[bot]`)
-    - User-authored agent PRs whose branch matches the observed Jules/agent numeric suffix pattern (`-\d{15,20}$`)
-    - PRs carrying explicit coding-agent labels (`agent`, `agent-pr`, `jules`, `automated-agent`) or agent `Co-authored-by` / body attribution markers (e.g., `google-labs-jules[bot]`, `noreply@anthropic.com`, `Generated with Claude Code`)
+    - Non-dependency GitHub bot accounts (`*[bot]` other than Dependabot/Renovate, e.g., `copilot[bot]`, `claude[bot]`)
+    - PRs carrying explicit coding-agent labels (`agent`, `agent-pr`, `automated-agent`) or agent `Co-authored-by` / body attribution markers (`noreply@anthropic.com`, `Generated with Claude Code`, `co-authored-by` agent bots)
   - **`human`**: Standard human-authored PRs (including manual feature branches and Linear-linked human PRs).
 
 ### FR-2: One Linear Issue → One Open PR Deduplication (`STE-52`)
@@ -41,10 +40,10 @@ This track delivers the foundational control plane for **Linear Epic 1 (`STE-31`
 
 ### FR-5: Scheduled-Agent Audit Playbook (`STE-52`)
 - Commit a concise playbook (`docs/guides/03-agent-delivery-guardrails-playbook.md`, linked in `docs/README.md`) documenting:
-  - Every `schedule:` workflow in `.github/workflows/` (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`) confirming none generated the April `"Bolt"`/`"scaffold"`/`"roadmap"` duplicates.
-  - Evidence from PRs #37–#49 showing external scheduled tasks (Jules) opened those PRs under `sheldoncross` with `-\d{15,20}$` branch suffixes.
+  - Every `schedule:` workflow in `.github/workflows/` (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`) confirming none generate duplicate feature PRs.
+  - Retirement of legacy external scheduled runs in favor of Linear `agent-ready` dispatch.
   - Relationship with `.github/dependabot.yml` and `.github/workflows/claude-code-review.yml`.
-  - Explicit human-handoff checklist to disable/re-point external Jules scheduled tasks and to paste the `STE-51` template into Linear UI settings.
+  - Explicit human-handoff checklist to paste the `STE-51` template into Linear UI settings.
 
 ### FR-6: Agent-Ready Issue Spec Template, Validator & Linear Setup (`STE-51`)
 - Create the **`agent-ready`** issue label in Linear team `StefsWork` (`STE`) via Linear MCP.
@@ -61,7 +60,7 @@ This track delivers the foundational control plane for **Linear Epic 1 (`STE-31`
 - **Functional Core, Imperative Shell (`ADR-007`):** All policy decisions live in strict TypeScript modules inside `@cmp/factory` (`packages/factory/src/`), decoupled from GitHub/Linear HTTP APIs and verified by Turborepo `pnpm test`/`lint`/`typecheck` and `dependency-cruiser`.
 - **Reuse Existing Repo CI Conventions:** `.github/workflows/agent-pr-guard.yml` uses the exact 40-char pinned SHAs and `actions/github-script` sticky-comment + fork `403` guard pattern established in `.github/workflows/blast-radius.yml`.
 - **Safety & Dry-Run Verification:** `workflow_dispatch` defaults `dry_run: true` so the policy can be audited live against current repo PRs before mutating anything.
-- **High Unit Test Coverage (>80%):** Comprehensive `node:test` coverage across `pr-guard-policy.ts` and `agent-ready-spec.ts` covering Dependabot exclusion, Jules numeric-suffix PRs, human duplicate PRs, cap boundary (5 vs 6), stale boundary (6.9d vs 7.0d), `guard-exempt`, and valid/invalid specs.
+- **High Unit Test Coverage (>80%):** Comprehensive `node:test` coverage across `pr-guard-policy.ts` and `agent-ready-spec.ts` covering Dependabot exclusion, agent-labeled and bot PRs, human duplicate PRs, cap boundary (5 vs 6), stale boundary (6.9d vs 7.0d), `guard-exempt`, and valid/invalid specs.
 
 ## 4. Acceptance Criteria
 
@@ -77,4 +76,4 @@ This track delivers the foundational control plane for **Linear Epic 1 (`STE-31`
 - Live Linear API lookup inside GitHub Actions (`LINEAR_API_KEY` secret check per PR) — deferred until a follow-up increment if needed.
 - Building an autonomous Linear-to-GitHub agent dispatcher daemon (`STE-53` sandbox & runner).
 - Modifying or committing unrelated pre-existing uncommitted WIP files in the workspace.
-- Manually clicking inside external Jules web settings or Linear UI Settings to paste the saved UI template (explicitly captured as short human-handoff steps in `docs/guides/03-agent-delivery-guardrails-playbook.md`).
+- Manually clicking inside Linear UI Settings to paste the saved UI template (explicitly captured as short human-handoff steps in `docs/guides/03-agent-delivery-guardrails-playbook.md`).

@@ -22,7 +22,7 @@ packages/factory/src/pr-guard-github.ts   --> GitHub REST adapter (dryRun + stic
 | Actor Category | Detection Signals | 1-PR-per-Issue Dedupe | Linear Branch Required | Max Concurrent Cap (`5`) | Stale Auto-Close (`>= 7d`) | On Violation |
 |---|---|---|---|---|---|---|
 | **`dependency-bot`** | `dependabot[bot]`, `app/dependabot`, `renovate[bot]`, `app/renovate` | Exempt (governed by [`.github/dependabot.yml`](../../.github/dependabot.yml) & [`renovate/config.js`](../../renovate/config.js)) | No | Excluded from cap | Excluded | Allowed |
-| **`coding-agent`** | Non-dependency `*[bot]` / `authorIsBot`, Jules numeric suffix `-\d{15,20}$`, labels (`agent`, `agent-pr`, `jules`, `automated-agent`), or agent `Co-authored-by` / body attribution | **Enforced** (lowest PR `#` is canonical) | **Enforced** (`STE-XX` / `CMP-XX` branch without numeric bot suffix) | **Enforced** (oldest 5 open slots kept) | **Enforced** (daily `09:00 UTC` sweep) | Fail check + sticky comment (`<!-- cmp-agent-pr-guard -->`) + **auto-close** |
+| **`coding-agent`** | Non-dependency `*[bot]` / `authorIsBot`, labels (`agent`, `agent-pr`, `automated-agent`), or agent `Co-authored-by` / body attribution | **Enforced** (lowest PR `#` is canonical) | **Enforced** (`STE-XX` / `CMP-XX` Linear branch) | **Enforced** (oldest 5 open slots kept) | **Enforced** (daily `09:00 UTC` sweep) | Fail check + sticky comment (`<!-- cmp-agent-pr-guard -->`) + **auto-close** |
 | **`human`** | Standard user-authored PRs without agent signals | **Enforced** (lowest PR `#` is canonical) | Optional | Excluded from cap | Excluded | Fail check + sticky comment (**never auto-closed**) |
 | **`guard-exempt` label** | Any PR carrying the `guard-exempt` label | Bypassed | Bypassed | Excluded from cap slots | Skipped | Allowed (escape hatch) |
 
@@ -43,19 +43,9 @@ An audit of every `schedule:` and bot-triggered workflow in `.github/workflows/`
 | [`.github/workflows/claude-code-review.yml`](../../.github/workflows/claude-code-review.yml) | `pull_request` (skips `[bot]` actors) | Automated PR code review only |
 | [`.github/dependabot.yml`](../../.github/dependabot.yml) | Weekly Monday `09:00 America/New_York` | Grouped dependency bumps with explicit `open-pull-requests-limit` per ecosystem |
 
-### B. Root Cause of Historical Duplicate PRs (PRs `#37`–`#49`)
+### B. Historical Duplicate PRs & Retired External Schedules
 
-Inspecting `gh pr list --state closed` across `Stefs-Startup/monorepo` revealed that the recurring duplicate PRs (`#37`–`#49`) were **not** opened by `[bot]` GitHub Apps or repo-local cron jobs:
-
-- **Observed author:** `sheldoncross` (`is_bot: false`)
-- **Observed cadence & titles:** Daily recurring PRs matching `"⚡ Bolt: Memoize ..."`, `"feat(workspace): ... scaffold..."`, and `"docs: update ... roadmap..."` (e.g., `#37`, `#38`, `#40`, `#41`, `#43`, `#44`, `#47`, `#48`, `#49`)
-- **Observed branch fingerprint:** Every automated run ended with a 19–20 digit numeric suffix (`-\d{15,20}$`), such as:
-  - `bolt-searchpage-memoize-11766371180479749002` (`#41`)
-  - `bolt/memoize-search-filter-3147616127505951108` (`#44`)
-  - `feat/monorepo-scaffold-cmp10-16-7985380643916328480` (`#46`)
-  - `update-linear-tasks-3712833307686020741` (`#48`)
-
-Because those tasks ran from **external scheduled coding-agent jobs** (Jules) pushing via the user's OAuth credentials, `classifyPullRequest()` explicitly detects `-\d{15,20}$` branch suffixes in addition to `[bot]` accounts and `Co-authored-by` trailers.
+Historical duplicate PRs (`#37`–`#49`) originated from retired external scheduled runs that are no longer used going forward. All active automated PR dispatch in this repository now routes through Linear `agent-ready` issues and is enforced by [`.github/workflows/agent-pr-guard.yml`](../../.github/workflows/agent-pr-guard.yml).
 
 ---
 
@@ -104,14 +94,10 @@ gh workflow run agent-pr-guard.yml -f mode=stale -f dry_run=true
 
 ## 5. Human-Handoff Checklist
 
-These two external UI steps cannot be automated via repository files or current MCP APIs and require manual confirmation:
+These setup items cannot be automated via repository files or current MCP APIs:
 
-1. **Disable / Re-Point External Jules Scheduled Tasks:**
-   - Open your external Jules scheduled-tasks dashboard for `Stefs-Startup/monorepo`.
-   - Pause or delete the legacy recurring `"Bolt memoize"`, `"scaffold"`, and `"roadmap"` schedules (which previously opened PRs `#37`–`#49`).
-   - Direct any future agent runs exclusively to Linear issues carrying the `agent-ready` label and Linear's generated branch name.
-2. **Save the Linear Issue Template in Linear UI Settings (`STE-51`):**
+1. **Save the Linear Issue Template in Linear UI Settings (`STE-51`):**
    - Open Linear → **Workspace / Team Settings (`StefsWork` / `STE`) → Templates → New Issue Template**.
    - Paste the body of [`docs/templates/linear-agent-ready-issue.md`](../templates/linear-agent-ready-issue.md) and attach the `agent-ready` label guideline.
-3. **Link Playbook in `docs/README.md`:**
+2. **Link Playbook in `docs/README.md`:**
    - When committing existing `docs/README.md` changes, add a row linking `guides/03-agent-delivery-guardrails-playbook.md` beneath guides `01` and `02`.

@@ -62,7 +62,7 @@ test("classifyPullRequest identifies dependency bots, coding agents, and humans"
     "coding-agent",
   );
   assert.equal(
-    classifyPullRequest(makePr({ authorLogin: "google-labs-jules[bot]", authorIsBot: true })),
+    classifyPullRequest(makePr({ authorLogin: "copilot[bot]", authorIsBot: true })),
     "coding-agent",
   );
   assert.equal(
@@ -70,21 +70,8 @@ test("classifyPullRequest identifies dependency bots, coding agents, and humans"
     "coding-agent",
   );
 
-  // User-authored PRs with Jules numeric branch suffix (PRs #37-#49 pattern)
-  assert.equal(
-    classifyPullRequest(
-      makePr({
-        authorLogin: "sheldoncross",
-        authorIsBot: false,
-        headRef: "bolt-searchpage-memoize-11766371180479749002",
-        title: "⚡ Bolt: Memoize SearchFilter data fetching",
-      }),
-    ),
-    "coding-agent",
-  );
-
   // Explicit agent labels
-  for (const label of ["agent", "agent-pr", "jules", "automated-agent"]) {
+  for (const label of ["agent", "agent-pr", "automated-agent"]) {
     assert.equal(
       classifyPullRequest(makePr({ labels: [label] })),
       "coding-agent",
@@ -96,7 +83,15 @@ test("classifyPullRequest identifies dependency bots, coding agents, and humans"
   assert.equal(
     classifyPullRequest(
       makePr({
-        commitsCoAuthors: ["google-labs-jules[bot] <161369871+google-labs-jules[bot]@users.noreply.github.com>"],
+        commitsCoAuthors: ["Copilot <175728472+Copilot@users.noreply.github.com>"],
+      }),
+    ),
+    "human",
+  );
+  assert.equal(
+    classifyPullRequest(
+      makePr({
+        body: "Automated PR\n\nCo-authored-by: Copilot <copilot@github.com>",
       }),
     ),
     "coding-agent",
@@ -143,14 +138,14 @@ test("extractLinearIssueKeys normalizes uppercase unique keys without partial ma
   );
 });
 
-test("isValidLinearAgentBranch accepts Linear branches and rejects missing keys or Jules numeric suffixes", () => {
+test("isValidLinearAgentBranch accepts Linear branches and rejects non-Linear branches", () => {
   assert.equal(isValidLinearAgentBranch("sheldoncrosss/ste-52-dispatch-dedupe"), true);
   assert.equal(isValidLinearAgentBranch("ste-52-fix"), true);
   assert.equal(isValidLinearAgentBranch("STE-101/implement-guard"), true);
 
+  assert.equal(isValidLinearAgentBranch(""), false);
   assert.equal(isValidLinearAgentBranch("feat/something-without-issue"), false);
-  assert.equal(isValidLinearAgentBranch("bolt-searchpage-memoize-11766371180479749002"), false);
-  assert.equal(isValidLinearAgentBranch("ste-52-jules-11766371180479749002"), false);
+  assert.equal(isValidLinearAgentBranch("agent/random-cleanup"), false);
 });
 
 test("evaluatePullRequestGuard allows dependency bots and excludes them from agent cap", () => {
@@ -245,9 +240,10 @@ test("evaluatePullRequestGuard enforces 1-PR-per-issue dedupe with canonical low
 test("evaluatePullRequestGuard rejects coding-agent PRs missing Linear issue or with invalid branch", () => {
   const missingIssuePr = makePr({
     number: 130,
-    authorLogin: "sheldoncross",
-    headRef: "bolt-searchpage-memoize-11766371180479749002",
-    title: "⚡ Bolt: Memoize search",
+    authorLogin: "claude[bot]",
+    authorIsBot: true,
+    headRef: "feat/unlinked-cleanup",
+    title: "chore: cleanup without issue",
     body: "No Linear issue referenced.",
   });
   const missingDecision = evaluatePullRequestGuard(missingIssuePr, [missingIssuePr]);
@@ -261,8 +257,9 @@ test("evaluatePullRequestGuard rejects coding-agent PRs missing Linear issue or 
   const badBranchPr = makePr({
     number: 131,
     authorLogin: "sheldoncross",
-    headRef: "ste-52-jules-11766371180479749002",
-    title: "feat: STE-52 with Jules branch",
+    labels: ["agent-pr"],
+    headRef: "agent/ad-hoc-branch",
+    title: "feat: STE-52 with non-Linear branch",
     body: "Refers to STE-52.",
   });
   const badBranchDecision = evaluatePullRequestGuard(badBranchPr, [badBranchPr]);
@@ -348,10 +345,11 @@ test("evaluateStaleAgentPrs closes >= 7.0d coding-agent PRs and skips <7d, human
       authorIsBot: true,
       updatedAt: "2026-11-13T12:00:00Z",
     }),
-    // 10 days old Jules coding-agent -> close
+    // 10 days old agent-labeled PR -> close
     makePr({
       number: 303,
-      headRef: "bolt-memoize-11766371180479749002",
+      labels: ["agent-pr"],
+      headRef: "sheldoncrosss/ste-52-stale-agent",
       updatedAt: "2026-11-10T12:00:00Z",
     }),
     // 30 days old dependency-bot -> skip

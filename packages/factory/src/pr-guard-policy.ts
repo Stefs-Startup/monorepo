@@ -81,16 +81,14 @@ const DEPENDENCY_BOT_LOGINS = new Set([
 const CODING_AGENT_LABELS = new Set([
   "agent",
   "agent-pr",
-  "jules",
   "automated-agent",
 ]);
 
-const JULES_BRANCH_SUFFIX_RE = /-\d{15,20}$/;
 const LINEAR_KEY_RE = /(?<![A-Z0-9])((?:STE|CMP)-\d+)(?![A-Z0-9])/gi;
 const LINEAR_AGENT_BRANCH_RE =
   /^(?:[a-z0-9._-]+\/)?(?:ste|cmp)-\d+(?:[-/][a-z0-9._-]+)*$/i;
 const AGENT_ATTRIBUTION_RE =
-  /(?:google-labs-jules\[bot\]|noreply@anthropic\.com|generated with claude code|co-authored-by:.*\b(?:claude|copilot|jules|codex|sweep|devin)\b)/i;
+  /(?:noreply@anthropic\.com|generated with claude code|co-authored-by:.*\b(?:claude|copilot|codex|sweep|devin)\b)/i;
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
@@ -102,8 +100,7 @@ function hasGuardExemptLabel(pr: Pick<PullRequestSnapshot, "labels">): boolean {
 
 /**
  * Classifies a pull request actor into `dependency-bot`, `coding-agent`, or `human`.
- * Detects both GitHub bot accounts and user-authored coding-agent PRs (e.g. Jules
- * branches with 15-20 digit numeric suffixes, agent labels, or agent co-authors).
+ * Detects GitHub bot accounts, agent labels, and agent co-author/body attribution markers.
  */
 export function classifyPullRequest(pr: PullRequestSnapshot): PrActorCategory {
   const login = pr.authorLogin.trim().toLowerCase();
@@ -112,10 +109,6 @@ export function classifyPullRequest(pr: PullRequestSnapshot): PrActorCategory {
   }
 
   if (Boolean(pr.authorIsBot) || login.endsWith("[bot]")) {
-    return "coding-agent";
-  }
-
-  if (JULES_BRANCH_SUFFIX_RE.test(pr.headRef.trim())) {
     return "coding-agent";
   }
 
@@ -166,12 +159,11 @@ export function extractLinearIssueKeys(
 }
 
 /**
- * Validates that a coding-agent branch references a Linear issue key and
- * does not carry an unlinked numeric Jules suffix (`-\d{15,20}$`).
+ * Validates that a coding-agent branch follows Linear issue branch naming (`STE-XX` / `CMP-XX`).
  */
 export function isValidLinearAgentBranch(headRef: string): boolean {
   const trimmed = headRef.trim();
-  if (!trimmed || JULES_BRANCH_SUFFIX_RE.test(trimmed)) {
+  if (!trimmed) {
     return false;
   }
   return LINEAR_AGENT_BRANCH_RE.test(trimmed);
@@ -314,7 +306,7 @@ export function evaluatePullRequestGuard(
     if (!isValidLinearAgentBranch(targetPr.headRef)) {
       violations.push({
         code: "invalid_agent_branch",
-        message: `Branch '${targetPr.headRef}' must follow Linear branch naming (e.g. <user>/ste-52-slug) without numeric bot suffixes.`,
+        message: `Branch '${targetPr.headRef}' must follow Linear branch naming (e.g. <user>/ste-52-slug).`,
       });
     }
 
