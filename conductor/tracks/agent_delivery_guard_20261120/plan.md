@@ -33,21 +33,21 @@
     - [x] Document `docs/README.md` link step in playbook handoff (left `docs/README.md` untouched due to pre-existing WIP)
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 02fee6f
 
-## Phase 3: Agent-Ready Issue Spec Validator (Extending `plan-critic.ts`) & Linear Setup (`STE-51`)
+## Phase 3: Agent-Ready Issue Spec Validator (Extending `plan-critic.ts`) & Linear Setup (`STE-51`) [checkpoint: 12ac9da]
 
-- [ ] Task: Write failing unit tests for the 4-section Agent-Ready Issue Spec validator
-    - [ ] Add `packages/factory/src/agent-ready-spec.test.ts` using `node:test`
-    - [ ] Cover valid 4-section Linear specs (`## Context`, `## Constraints`, `## Acceptance criteria`, `## Out of scope`), missing/empty sections, placeholder-only sections (`TBD`/`TODO`), acceptance criteria lacking concrete test/command verification, and integration with existing `auditPlan` diagnostics from `plan-critic.ts`
-    - [ ] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
-- [ ] Task: Implement `agent-ready-spec.ts`, CLI subcommand, canonical template, and root scripts
-    - [ ] Create `packages/factory/src/agent-ready-spec.ts` building on `packages/factory/src/plan-critic.ts`
-    - [ ] Expose `spec:validate <file> [--json]` in `packages/factory/src/cli.ts` and export from `packages/factory/src/index.ts`
-    - [ ] Create `docs/templates/linear-agent-ready-issue.md` (copy-pasteable template for Linear UI settings)
-    - [ ] Add `spec:validate` script to root `package.json` alongside existing `plan:critic` (preserving all existing & WIP scripts)
-    - [ ] Run `CI=true pnpm --filter @cmp/factory build && pnpm --filter @cmp/factory test` with coverage check (>80%) and verify `docs/templates/linear-agent-ready-issue.md` structure
-- [ ] Task: Create Linear `agent-ready` label and rewrite 3 real `STE-*` issues
-    - [ ] Create the `agent-ready` label in Linear team `StefsWork` (`STE`) via Linear MCP (`create_issue_label`)
-    - [ ] Draft agent-ready descriptions for `STE-40` (Affected-only CI), `STE-34` (Shared TS config packages), and `STE-53` (Reproducible sandbox per task) and verify all 3 pass `pnpm spec:validate`
-    - [ ] Update `STE-40`, `STE-34`, and `STE-53` in Linear with the validated descriptions and apply the `agent-ready` label
-    - [ ] Post a concise progress/handoff comment on `STE-51` and `STE-52` in Linear noting the PR guard rollout and the 30-second manual Linear UI template paste & Jules schedule check
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Write failing unit tests for the 4-section Agent-Ready Issue Spec validator 12ac9da
+    - [x] Add `packages/factory/src/agent-ready-spec.test.ts` using `node:test`
+    - [x] Cover valid 4-section Linear specs (`## Context`, `## Constraints`, `## Acceptance criteria`, `## Out of scope`), missing/empty sections, placeholder-only sections (`TBD`/`TODO`), acceptance criteria lacking concrete test/command verification, and integration with existing `auditPlan` diagnostics from `plan-critic.ts`
+    - [x] Run `CI=true npm run test` and confirm expected Red-phase failure
+- [x] Task: Implement `agent-ready-spec.ts`, CLI subcommand, canonical template, and root scripts 12ac9da
+    - [x] Create `packages/factory/src/agent-ready-spec.ts` building on `packages/factory/src/plan-critic.ts`
+    - [x] Expose `spec:validate` CLI (`packages/factory/src/agent-ready-spec-cli.ts`, leaving dirty `cli.ts` untouched) and export from `packages/factory/src/index.ts`
+    - [x] Create `docs/templates/linear-agent-ready-issue.md` (copy-pasteable template for Linear UI settings)
+    - [x] Leave pre-existing dirty root `package.json` untouched (run via `node packages/factory/dist/src/agent-ready-spec-cli.js`)
+    - [x] Run build, typecheck, lint, test, and coverage (`98.75%` line / `91.49%` branch on `agent-ready-spec.js`, `87.50%` line / `85.71%` branch on `agent-ready-spec-cli.js`)
+- [x] Task: Create Linear `agent-ready` label and rewrite 3 real `STE-*` issues 12ac9da
+    - [x] Create the `agent-ready` label in Linear team `StefsWork` (`STE`) via Linear MCP (`save_issue_label`)
+    - [x] Draft agent-ready descriptions for `STE-40` (Affected-only CI), `STE-34` (Shared TS config packages), and `STE-53` (Reproducible sandbox per task) and verify all 3 pass `agent-ready-spec-cli.js`
+    - [x] Update `STE-40`, `STE-34`, and `STE-53` in Linear with the validated descriptions and apply the `agent-ready` label
+    - [x] Post progress/handoff comments on `STE-51` and `STE-52` in Linear noting the PR guard rollout and external UI handoff steps
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 12ac9da
