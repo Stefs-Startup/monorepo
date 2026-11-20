@@ -2,7 +2,7 @@
 
 > Follows [`conductor/workflow.md`](../../workflow.md): strict TDD (Red → Green → Refactor), >80% coverage on new modules, atomic commits with `git notes`, and Phase Verification Checkpoints. Built directly on `@cmp/factory` (`packages/factory`), existing `blast-radius.yml` `actions/github-script` patterns, and `docs/guides/03-*` conventions.
 
-## Phase 1: Pure Functional PR Guard Policy Engine in `@cmp/factory` (`STE-52`)
+## Phase 1: Pure Functional PR Guard Policy Engine in `@cmp/factory` (`STE-52`) [checkpoint: 576a289]
 
 - [x] Task: Write failing unit tests for PR classification, Linear issue dedupe, branch check, cap, and stale policy 576a289
     - [x] Add `packages/factory/src/pr-guard-policy.test.ts` (wired into `packages/factory/package.json` `test` script alongside `factory.test.js`) using `node:test` and `node:assert/strict`
@@ -14,7 +14,7 @@
     - [x] Create `packages/factory/src/pr-guard-policy.ts` (`classifyPullRequest`, `extractLinearIssueKeys`, `evaluatePullRequestGuard`, `evaluateStaleAgentPrs`, `formatGuardComment`) with strict TypeScript and zero external runtime dependencies
     - [x] Export public API from `packages/factory/src/index.ts` and expose `pr:guard` CLI entry (`packages/factory/src/pr-guard-cli.ts`, leaving dirty `cli.ts` untouched) evaluating JSON PR snapshots for local & CI parity
     - [x] Run build, typecheck, lint, test, and `--experimental-test-coverage` (`98.94%` line / `89.41%` branch on `pr-guard-policy.js`, `94.16%` line / `87.04%` branch on `pr-guard-cli.js`)
-- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 576a289
 
 ## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`)
 
