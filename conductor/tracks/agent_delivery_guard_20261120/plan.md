@@ -1,0 +1,53 @@
+# Implementation Plan — Agent-Native Delivery Guardrails & Agent-Ready Issue Spec (`STE-52` + `STE-51`)
+
+> Follows [`conductor/workflow.md`](../../workflow.md): strict TDD (Red → Green → Refactor), >80% coverage on new modules, atomic commits with `git notes`, and Phase Verification Checkpoints. Built directly on `@cmp/factory` (`packages/factory`), existing `blast-radius.yml` `actions/github-script` patterns, and `docs/guides/03-*` conventions.
+
+## Phase 1: Pure Functional PR Guard Policy Engine in `@cmp/factory` (`STE-52`)
+
+- [ ] Task: Write failing unit tests for PR classification, Linear issue dedupe, branch check, cap, and stale policy
+    - [ ] Add `packages/factory/src/pr-guard-policy.test.ts` (wired into `packages/factory/package.json` `test` script alongside `factory.test.js`) using `node:test` and `node:assert/strict`
+    - [ ] Cover PR classification (`dependency-bot` for Dependabot/Renovate matching `.github/dependabot.yml`, `coding-agent` for `[bot]` accounts, Jules numeric branch suffix `-\d{15,20}$`, agent labels, and `Co-authored-by` trailers, plus `human`)
+    - [ ] Cover Linear issue key extraction (`STE-\d+`, `CMP-\d+`) across branch name, title, and body, and 1-PR-per-issue deduplication (canonical = lowest open PR number)
+    - [ ] Cover coding-agent Linear branch-naming validation, concurrent cap boundary (`5` allowed vs `6` rejected), stale boundary (`6.9` days kept vs `>= 7.0` days closed), `guard-exempt` bypass, and sticky comment formatting (`<!-- cmp-agent-pr-guard -->`)
+    - [ ] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
+- [ ] Task: Implement pure PR guard policy module in `@cmp/factory`
+    - [ ] Create `packages/factory/src/pr-guard-policy.ts` (`classifyPullRequest`, `extractLinearIssueKeys`, `evaluatePullRequestGuard`, `evaluateStaleAgentPrs`, `formatGuardComment`) with strict TypeScript and zero external runtime dependencies
+    - [ ] Export public API from `packages/factory/src/index.ts` and expose `pr:guard` subcommand in `packages/factory/src/cli.ts` (evaluating JSON PR snapshot stdin/file for local & CI parity)
+    - [ ] Run `CI=true pnpm --filter @cmp/factory build && pnpm --filter @cmp/factory typecheck && pnpm --filter @cmp/factory test` with `--experimental-test-coverage` and verify >80% line and branch coverage
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`)
+
+- [ ] Task: Write failing integration/adapter tests for `pr:guard` CLI & workflow evaluation modes
+    - [ ] Add tests in `packages/factory/src/pr-guard-policy.test.ts` covering CLI invocation (`pr:guard --mode=pr` and `pr:guard --mode=stale --now=<iso>`) returning deterministic JSON decisions (`shouldFail`, `shouldClose`, `commentBody`, `stalePrNumbers`)
+    - [ ] Verify human duplicate PRs set `shouldFail: true, shouldClose: false`, while `coding-agent` duplicates/over-cap set `shouldFail: true, shouldClose: true`, and `guard-exempt` bypasses close
+    - [ ] Run tests and confirm expected Red-phase failure before CLI wiring
+- [ ] Task: Implement `.github/workflows/agent-pr-guard.yml` reusing repo's `blast-radius.yml` patterns
+    - [ ] Wire `pr:guard` CLI JSON output in `packages/factory/src/cli.ts` until tests pass
+    - [ ] Create `.github/workflows/agent-pr-guard.yml` reusing the repo's exact pinned SHAs (`actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`, `actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1`, `actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3`)
+    - [ ] Configure least-privilege permissions (`contents: read`, `pull-requests: write`), triggers for `pull_request` (`opened`, `reopened`, `synchronize`, `edited`, `labeled`, `unlabeled`), daily `schedule` (`0 9 * * *`), and `workflow_dispatch` (`dry_run` boolean defaulting to `true`)
+    - [ ] Use `actions/github-script` (matching `blast-radius.yml`'s sticky marker comment + fork `403` guard pattern) to fetch open PRs, invoke `packages/factory/dist/src/pr-guard-policy.js`, post/update sticky `<!-- cmp-agent-pr-guard -->` comments, close violating/stale `coding-agent` PRs (unless `dry_run=true`), and fail the check when `shouldFail` is true
+    - [ ] Validate workflow YAML (`actionlint` if installed + Node YAML parse) and run `pnpm check` (`pnpm-turborepo` stack + `arch:check`)
+- [ ] Task: Document scheduled-agent audit & operator playbook
+    - [ ] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), PR #37–#49 external Jules evidence, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and explicit human-handoff checklist (disable external Jules schedules + paste Linear UI template)
+    - [ ] Link `03-agent-delivery-guardrails-playbook.md` in `docs/README.md`
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+## Phase 3: Agent-Ready Issue Spec Validator (Extending `plan-critic.ts`) & Linear Setup (`STE-51`)
+
+- [ ] Task: Write failing unit tests for the 4-section Agent-Ready Issue Spec validator
+    - [ ] Add `packages/factory/src/agent-ready-spec.test.ts` using `node:test`
+    - [ ] Cover valid 4-section Linear specs (`## Context`, `## Constraints`, `## Acceptance criteria`, `## Out of scope`), missing/empty sections, placeholder-only sections (`TBD`/`TODO`), acceptance criteria lacking concrete test/command verification, and integration with existing `auditPlan` diagnostics from `plan-critic.ts`
+    - [ ] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
+- [ ] Task: Implement `agent-ready-spec.ts`, CLI subcommand, canonical template, and root scripts
+    - [ ] Create `packages/factory/src/agent-ready-spec.ts` building on `packages/factory/src/plan-critic.ts`
+    - [ ] Expose `spec:validate <file> [--json]` in `packages/factory/src/cli.ts` and export from `packages/factory/src/index.ts`
+    - [ ] Create `docs/templates/linear-agent-ready-issue.md` (copy-pasteable template for Linear UI settings)
+    - [ ] Add `spec:validate` script to root `package.json` alongside existing `plan:critic` (preserving all existing & WIP scripts)
+    - [ ] Run `CI=true pnpm --filter @cmp/factory build && pnpm --filter @cmp/factory test` with coverage check (>80%) and verify `docs/templates/linear-agent-ready-issue.md` structure
+- [ ] Task: Create Linear `agent-ready` label and rewrite 3 real `STE-*` issues
+    - [ ] Create the `agent-ready` label in Linear team `StefsWork` (`STE`) via Linear MCP (`create_issue_label`)
+    - [ ] Draft agent-ready descriptions for `STE-40` (Affected-only CI), `STE-34` (Shared TS config packages), and `STE-53` (Reproducible sandbox per task) and verify all 3 pass `pnpm spec:validate`
+    - [ ] Update `STE-40`, `STE-34`, and `STE-53` in Linear with the validated descriptions and apply the `agent-ready` label
+    - [ ] Post a concise progress/handoff comment on `STE-51` and `STE-52` in Linear noting the PR guard rollout and the 30-second manual Linear UI template paste & Jules schedule check
+- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
