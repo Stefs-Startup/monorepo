@@ -4,17 +4,17 @@
 
 ## Phase 1: Pure Functional PR Guard Policy Engine in `@cmp/factory` (`STE-52`)
 
-- [ ] Task: Write failing unit tests for PR classification, Linear issue dedupe, branch check, cap, and stale policy
-    - [ ] Add `packages/factory/src/pr-guard-policy.test.ts` (wired into `packages/factory/package.json` `test` script alongside `factory.test.js`) using `node:test` and `node:assert/strict`
-    - [ ] Cover PR classification (`dependency-bot` for Dependabot/Renovate matching `.github/dependabot.yml`, `coding-agent` for `[bot]` accounts, Jules numeric branch suffix `-\d{15,20}$`, agent labels, and `Co-authored-by` trailers, plus `human`)
-    - [ ] Cover Linear issue key extraction (`STE-\d+`, `CMP-\d+`) across branch name, title, and body, and 1-PR-per-issue deduplication (canonical = lowest open PR number)
-    - [ ] Cover coding-agent Linear branch-naming validation, concurrent cap boundary (`5` allowed vs `6` rejected), stale boundary (`6.9` days kept vs `>= 7.0` days closed), `guard-exempt` bypass, and sticky comment formatting (`<!-- cmp-agent-pr-guard -->`)
-    - [ ] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
-- [ ] Task: Implement pure PR guard policy module in `@cmp/factory`
-    - [ ] Create `packages/factory/src/pr-guard-policy.ts` (`classifyPullRequest`, `extractLinearIssueKeys`, `evaluatePullRequestGuard`, `evaluateStaleAgentPrs`, `formatGuardComment`) with strict TypeScript and zero external runtime dependencies
-    - [ ] Export public API from `packages/factory/src/index.ts` and expose `pr:guard` subcommand in `packages/factory/src/cli.ts` (evaluating JSON PR snapshot stdin/file for local & CI parity)
-    - [ ] Run `CI=true pnpm --filter @cmp/factory build && pnpm --filter @cmp/factory typecheck && pnpm --filter @cmp/factory test` with `--experimental-test-coverage` and verify >80% line and branch coverage
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Write failing unit tests for PR classification, Linear issue dedupe, branch check, cap, and stale policy 576a289
+    - [x] Add `packages/factory/src/pr-guard-policy.test.ts` (wired into `packages/factory/package.json` `test` script alongside `factory.test.js`) using `node:test` and `node:assert/strict`
+    - [x] Cover PR classification (`dependency-bot` for Dependabot/Renovate matching `.github/dependabot.yml`, `coding-agent` for `[bot]` accounts, Jules numeric branch suffix `-\d{15,20}$`, agent labels, and `Co-authored-by` trailers, plus `human`)
+    - [x] Cover Linear issue key extraction (`STE-\d+`, `CMP-\d+`) across branch name, title, and body, and 1-PR-per-issue deduplication (canonical = lowest open PR number)
+    - [x] Cover coding-agent Linear branch-naming validation, concurrent cap boundary (`5` allowed vs `6` rejected), stale boundary (`6.9` days kept vs `>= 7.0` days closed), `guard-exempt` bypass, and sticky comment formatting (`<!-- cmp-agent-pr-guard -->`)
+    - [x] Run `CI=true pnpm --filter @cmp/factory test` and confirm expected Red-phase failure
+- [x] Task: Implement pure PR guard policy module in `@cmp/factory` 576a289
+    - [x] Create `packages/factory/src/pr-guard-policy.ts` (`classifyPullRequest`, `extractLinearIssueKeys`, `evaluatePullRequestGuard`, `evaluateStaleAgentPrs`, `formatGuardComment`) with strict TypeScript and zero external runtime dependencies
+    - [x] Export public API from `packages/factory/src/index.ts` and expose `pr:guard` CLI entry (`packages/factory/src/pr-guard-cli.ts`, leaving dirty `cli.ts` untouched) evaluating JSON PR snapshots for local & CI parity
+    - [x] Run build, typecheck, lint, test, and `--experimental-test-coverage` (`98.94%` line / `89.41%` branch on `pr-guard-policy.js`, `94.16%` line / `87.04%` branch on `pr-guard-cli.js`)
+- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`)
 
