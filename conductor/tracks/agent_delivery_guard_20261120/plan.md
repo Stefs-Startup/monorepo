@@ -16,7 +16,7 @@
     - [x] Run build, typecheck, lint, test, and `--experimental-test-coverage` (`98.94%` line / `89.41%` branch on `pr-guard-policy.js`, `94.16%` line / `87.04%` branch on `pr-guard-cli.js`)
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 576a289
 
-## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`)
+## Phase 2: GitHub Actions Enforcement Workflow & Scheduled-Agent Audit (`STE-52`) [checkpoint: 02fee6f]
 
 - [x] Task: Write failing integration/adapter tests for `pr:guard` CLI & workflow evaluation modes 02fee6f
     - [x] Add tests in `packages/factory/src/pr-guard-policy.test.ts` covering `toPullRequestSnapshot` and `runGitHubPrGuard` (`mode: "pr"` and `mode: "stale"`, live + dry-run) returning deterministic decisions
@@ -31,7 +31,7 @@
 - [x] Task: Document scheduled-agent audit & operator playbook 02fee6f
     - [x] Create `docs/guides/03-agent-delivery-guardrails-playbook.md` (following `01-*` and `02-*` guide style) documenting the `.github/workflows/` schedule audit (`security.yml`, `mutation.yml`, `renovate-self-hosted.yml`), PR #37–#49 external Jules evidence, `.github/dependabot.yml` exclusion, `guard-exempt` escape hatch, and explicit human-handoff checklist (disable external Jules schedules + paste Linear UI template)
     - [x] Document `docs/README.md` link step in playbook handoff (left `docs/README.md` untouched due to pre-existing WIP)
-- [~] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md) 02fee6f
 
 ## Phase 3: Agent-Ready Issue Spec Validator (Extending `plan-critic.ts`) & Linear Setup (`STE-51`)
 
