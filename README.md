@@ -13,14 +13,16 @@ apps, shared packages, infrastructure, and documentation in this Company of One.
 /
 ├── apps/                  Deployable units & reference applications
 │   ├── web/               Product showcase web app (@cmp/web)
-│   └── pulse/             Polyglot reference architecture (Kotlin/KMP, Spring Boot 4, Angular 21; Gradle/npm)
+│   ├── pulse/             Polyglot reference architecture (Kotlin/KMP, Spring Boot 4, Angular 21; Gradle/npm)
+│   ├── gov-org-chart/     Government org chart, tenure tracker & news explorer (@cmp/gov-org-chart)
+│   ├── ytm-menubar/       macOS menu bar YouTube Music player (SwiftPM; parked EXP-004)
+│   └── feature-flags/     Spring Boot 4.1.2 feature flag learning lab (baseline, custom, OpenFeature + flagd)
 ├── packages/              Shared libraries & tooling consumed across apps
 │   ├── factory/           Agentic Software Factory CLI & generators (@cmp/factory)
 │   ├── utils/             Shared functional primitives: WCAG 2.2 AA, Zero-PII, scarcity (@cmp/utils)
 │   └── config/            Shared TypeScript/build configurations (@cmp/config)
 ├── tools/                 Internal developer & CI tooling (pnpm workspace)
-│   ├── blast-radius/      Deterministic dependency blast-radius & AST CLI (@cmp/blast-radius)
-│   └── blast-radius-ui/   Local interactive Blast-Radius graph viewer (@cmp/blast-radius-ui)
+│   └── blast-radius/      Deterministic dependency blast-radius & AST CLI (@cmp/blast-radius)
 ├── renovate/              Self-hosted Renovate OSS config & OpenRewrite migration setup
 ├── infra/                 Infrastructure as code — Docker, Compose, IaC (CMP-12)
 └── docs/                  Human + agent documentation
@@ -28,6 +30,22 @@ apps, shared packages, infrastructure, and documentation in this Company of One.
     ├── stack-best-practices/  Multi-stack best practices (Kotlin, KMP, Compose, Firebase, Spring Boot 4, Angular 21)
     └── knowledge-base/    Enterprise knowledge base (Spring, Angular, Node, React, Web)
 ```
+
+---
+
+## Projects & Current State
+
+| Project | Package / Build | Stack | State | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| [`apps/pulse`](./apps/pulse/README.md) | Gradle / npm (excluded from `pnpm-workspace.yaml`) | KMP + Compose Multiplatform (`app/`, `kmp/`), Angular 21 (`web/`), Spring Boot 4 / Java 21 (`backend/`) | **Active (Reference Architecture)** | Primary KMP/Compose architecture (`app/`, `kmp/`); Angular 21 + Spring Boot 4 preserved as experimental reference. |
+| [`apps/gov-org-chart`](./apps/gov-org-chart/README.md) | `@cmp/gov-org-chart` | React 19, Vite, Node 22 + `node:sqlite` BFF | **Active** | Containerized (`Dockerfile`) with `/api/health`, `/api/ready`, and `/api/info` probes. |
+| [`apps/feature-flags`](./apps/feature-flags/README.md) | Maven Wrapper `./mvnw` (excluded from `pnpm-workspace.yaml`) | Spring Boot 4.1.2 (Java 17) | **Active (Learning Lab)** | Three standalone apps: `baseline/`, `custom/` (built-from-scratch AST engine), and `openfeature-flagd/` (Apache 2.0 OpenFeature + `flagd`). |
+| [`apps/web`](./apps/web/README.md) | `@cmp/web` | TypeScript | **Template / Baseline** | Minimal TypeScript web slice consuming `@cmp/utils` (health check and WCAG 2.2 AA contrast checks). |
+| [`apps/ytm-menubar`](./apps/ytm-menubar/README.md) | SwiftPM (`Package.swift`) | Swift (macOS `MenuBarExtra`, Chrome CDP) | **Parked (`EXP-004`)** | Builds and passes tests; parked due to observed Google sign-in persistence issues. |
+| [`packages/factory`](./packages/factory/README.md) | `@cmp/factory` | TypeScript / Node.js | **Active (Internal Tooling)** | Agentic Software Factory CLI (`gen:app`, `gen:slice`, `verify:slice`, `scorecard`). |
+| [`packages/utils`](./packages/utils/README.md) | `@cmp/utils` | TypeScript | **Active (Shared Library)** | Pure functional primitives for WCAG 2.2 AA contrast, Zero-PII telemetry scrubbing, and scarcity guards. |
+| [`packages/config`](./packages/config/README.md) | `@cmp/config` | JSON (`tsconfig.base.json`) | **Active (Shared Config)** | Shared TypeScript base configuration for workspace packages. |
+| [`tools/blast-radius`](./tools/blast-radius/README.md) | `@cmp/blast-radius` | TypeScript (`java-parser`, `ts-morph`) | **Active (Internal CI Tooling)** | Deterministic dependency blast-radius and critical-path AST CLI across Gradle, Maven, npm, and pnpm. |
 
 ---
 
