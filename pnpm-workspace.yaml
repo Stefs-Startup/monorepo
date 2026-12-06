@@ -31,6 +31,8 @@ packages:
   - 'apps/*'
   - '!apps/pulse'
   - '!apps/pulse/**'
+  - '!apps/geotimer'
+  - '!apps/geotimer/**'
 
   # Shared libraries consumed by apps and other packages.
   # Examples: ui components, utility functions, shared types, config presets.
