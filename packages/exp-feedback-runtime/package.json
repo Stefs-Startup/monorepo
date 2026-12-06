@@ -1,0 +1,32 @@
+{
+  "name": "@cmp/exp-feedback-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Node 20 out-of-SCM runtime artifact engine, raw fetch model router, detached git worktree runner, and sandboxed triage UI for EXP-006",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsc -w -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "tsc --noEmit && node --input-type=module -e \"import fs from 'node:fs';import path from 'node:path';for(const f of fs.readdirSync('src').filter(x=>x.endsWith('.ts')&&!x.endsWith('.test.ts'))){const s=fs.readFileSync(path.join('src',f),'utf8');if(s.includes('@ts-ignore')||s.includes('node:sqlite')){console.error('Disallowed @ts-ignore or node:sqlite in',f);process.exit(1);}}console.log('@cmp/exp-feedback-runtime lint passed.');\"",
+    "test": "tsc -p tsconfig.json && node --test dist/src/runtime.test.js",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist node_modules tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo"
+  },
+  "dependencies": {
+    "@cmp/exp-feedback-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@cmp/config": "workspace:*",
+    "@types/node": "^24.12.4",
+    "rimraf": "^6.1.4",
+    "typescript": "^5.6.3"
+  }
+}

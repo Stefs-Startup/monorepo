@@ -43,6 +43,59 @@ importers:
         specifier: ^6.1.4
         version: 6.1.4
 
+  packages/exp-feedback-core:
+    devDependencies:
+      '@cmp/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: ^24.12.4
+        version: 24.12.4
+      rimraf:
+        specifier: ^6.1.4
+        version: 6.1.4
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
+  packages/exp-feedback-runtime:
+    dependencies:
+      '@cmp/exp-feedback-core':
+        specifier: workspace:*
+        version: link:../exp-feedback-core
+    devDependencies:
+      '@cmp/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: ^24.12.4
+        version: 24.12.4
+      rimraf:
+        specifier: ^6.1.4
+        version: 6.1.4
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
+  packages/exp-feedback-widget:
+    dependencies:
+      '@cmp/exp-feedback-core':
+        specifier: workspace:*
+        version: link:../exp-feedback-core
+    devDependencies:
+      '@cmp/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: ^24.12.4
+        version: 24.12.4
+      rimraf:
+        specifier: ^6.1.4
+        version: 6.1.4
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
   packages/factory:
     dependencies:
       '@cmp/utils':

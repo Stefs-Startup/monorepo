@@ -7,6 +7,7 @@ nav:
       - '0001: pnpm Workspaces': adr/0001-use-pnpm-workspaces.md
       - '0002: Monorepo vs Polyrepo': adr/0002-monorepo-over-polyrepo.md
       - '0003: Monorepo CI/CD & Dependabot': adr/0003-monorepo-ci-cd-and-dependabot.md
+      - '0004: EXP-006 Out-of-SCM Runtime Artifacts': adr/0004-exp-006-runtime-artifact-strategy.md
   - Local Validation (CI Parity): local-validation.md
   - Agentic Software Factory:
       - Overview: software-factory/README.md
@@ -52,6 +53,8 @@ nav:
               - Developer Persona: experiments/active/exp-003-target-persona/documentation/developer-persona.md
               - Platform Lead: experiments/active/exp-003-target-persona/documentation/lead-persona.md
               - ICP Framework: experiments/active/exp-003-target-persona/documentation/icp-framework.md
+          - 'EXP-006: In-App Beta Refinement & Runtime Artifacts':
+              - Proposal & Log: experiments/active/exp-006-in-app-feedback-runtime.md
       - Archived Experiments:
           - 'EXP-002: Market Audit':
               - Proposal & Log: experiments/active/exp-002-market-audit.md

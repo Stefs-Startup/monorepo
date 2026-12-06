@@ -141,7 +141,7 @@ stack_install() {
 # Map a changed path to the stack(s) it affects.
 path_to_stacks() {
   case "$1" in
-    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|apps/web/*|packages/*|tools/*|.github/workflows/ci-stack-pnpm-turborepo.yml)
+    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|apps/web/*|apps/exp-*/*|packages/*|tools/*|.github/workflows/ci-stack-pnpm-turborepo.yml)
       echo pnpm-turborepo ;;
     apps/pulse/web/*|.github/workflows/ci-stack-angular.yml) echo angular ;;
     apps/pulse/backend/*|.github/workflows/ci-stack-springboot-java.yml) echo springboot ;;

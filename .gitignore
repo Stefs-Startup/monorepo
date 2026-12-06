@@ -24,6 +24,7 @@ out/
 .nuxt/
 .output/
 .cache/
+.feedback-artifacts/
 
 # TypeScript incremental compilation cache
 *.tsbuildinfo

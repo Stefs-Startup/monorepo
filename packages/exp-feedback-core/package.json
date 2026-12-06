@@ -1,0 +1,29 @@
+{
+  "name": "@cmp/exp-feedback-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser- and Node-safe core contracts, path-fence validator, and secret scrubber for EXP-006",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsc -w -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "tsc --noEmit && node --input-type=module -e \"import fs from 'node:fs';import path from 'node:path';const files=fs.readdirSync('src').filter(f=>f.endsWith('.ts')&&!f.endsWith('.test.ts'));for(const f of files){const s=fs.readFileSync(path.join('src',f),'utf8');if(s.includes('@ts-ignore')||/from\\s+['\\\"]node:/.test(s)||/require\\(['\\\"]node:/.test(s)){console.error('Disallowed @ts-ignore or node:* import in',f);process.exit(1);}}console.log('@cmp/exp-feedback-core lint passed.');\"",
+    "test": "tsc -p tsconfig.json && node --test dist/src/core.test.js",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist node_modules tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@cmp/config": "workspace:*",
+    "@types/node": "^24.12.4",
+    "rimraf": "^6.1.4",
+    "typescript": "^5.6.3"
+  }
+}
