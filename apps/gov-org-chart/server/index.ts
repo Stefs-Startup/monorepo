@@ -3,13 +3,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDb, initDb, listChangeEvents } from './db.js';
-import { handleFeedbackRequest } from './feedback.js';
+import { createFeedbackRequestHandler, handleFeedbackRequest, resolveActivePreviewStaticRoot } from './feedback.js';
 import { getAvailableCountries, getCountryData } from './registry.js';
 import { startDailyScheduler } from './scheduler.js';
 import { fetchBillSupportersDetail, fetchMemberCareerHistory } from './sources/canada.js';
 
 export interface ApiServerOptions {
   staticDir?: string;
+  feedbackHandler?: ReturnType<typeof createFeedbackRequestHandler>;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -62,7 +63,8 @@ async function tryServeStatic(
   reqMethod: string,
   pathname: string,
   staticRoot: string,
-  res: http.ServerResponse
+  res: http.ServerResponse,
+  forceNoStore = false
 ): Promise<boolean> {
   if (reqMethod !== 'GET' && reqMethod !== 'HEAD') {
     return false;
@@ -115,8 +117,9 @@ async function tryServeStatic(
   const ext = path.extname(fileToServe).toLowerCase();
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
   const relServed = path.relative(staticRoot, fileToServe).replace(/\\/g, '/');
-  const cacheControl =
-    relServed === 'index.html'
+  const cacheControl = forceNoStore
+    ? 'no-store'
+    : relServed === 'index.html'
       ? 'no-cache'
       : relServed.startsWith('assets/')
         ? 'public, max-age=31536000, immutable'
@@ -135,6 +138,7 @@ async function tryServeStatic(
 
 export function createApiServer(options: ApiServerOptions = {}): http.Server {
   const staticRoot = resolveStaticDir(options.staticDir);
+  const activeFeedbackHandler = options.feedbackHandler ?? handleFeedbackRequest;
 
   return http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
@@ -330,14 +334,29 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         return;
       }
 
-      if (await handleFeedbackRequest(req, res, pathname, url.searchParams)) {
+      if (await activeFeedbackHandler(req, res, pathname, url.searchParams)) {
         return;
       }
 
-      if (staticRoot && pathname !== '/api' && !pathname.startsWith('/api/')) {
-        const served = await tryServeStatic(method, pathname, staticRoot, res);
-        if (served) {
-          return;
+      if (pathname !== '/api' && !pathname.startsWith('/api/')) {
+        const previewOverride = resolveActivePreviewStaticRoot(req);
+        if (previewOverride) {
+          const servedPreview = await tryServeStatic(
+            method,
+            pathname,
+            previewOverride.staticRoot,
+            res,
+            true
+          );
+          if (servedPreview) {
+            return;
+          }
+        }
+        if (staticRoot) {
+          const served = await tryServeStatic(method, pathname, staticRoot, res, false);
+          if (served) {
+            return;
+          }
         }
       }
 

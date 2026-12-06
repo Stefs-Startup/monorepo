@@ -35,9 +35,13 @@ const REDACTION_RULES: readonly RedactionRule[] = [
     pattern: /\bsk-(?:proj-|or-v1-|live-|test-)?[A-Za-z0-9_-]{8,}/g,
     replace: REDACTED_TOKEN,
   },
-  // Google / Gemini API keys
+  // Google / Gemini API keys (classic AIza... and newer AQ....)
   {
     pattern: /\bAIza[0-9A-Za-z_-]{16,}/g,
+    replace: REDACTED_TOKEN,
+  },
+  {
+    pattern: /\bAQ\.[A-Za-z0-9._-]{12,}/g,
     replace: REDACTED_TOKEN,
   },
   // GitHub fine-grained PATs

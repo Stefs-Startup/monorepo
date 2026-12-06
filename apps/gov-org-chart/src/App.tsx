@@ -76,23 +76,8 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [highlightedBillId, setHighlightedBillId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<InspectorTab>('member');
-  const [feedbackNotice, setFeedbackNotice] = useState<{ id: string; reviewUrl: string } | null>(null);
 
   const { followedIds, followedCount, toggleFollow } = useFollowedBills();
-
-  useEffect(() => {
-    const onSubmitted = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ id?: string; reviewUrl?: string }>).detail;
-      if (detail?.id) {
-        setFeedbackNotice({
-          id: detail.id,
-          reviewUrl: detail.reviewUrl || `/__feedback/review?id=${encodeURIComponent(detail.id)}`,
-        });
-      }
-    };
-    window.addEventListener('exp-feedback-submitted', onSubmitted);
-    return () => window.removeEventListener('exp-feedback-submitted', onSubmitted);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -326,24 +311,6 @@ export function App() {
       {error && (
         <div className="status-banner is-error" role="alert">
           {error}
-        </div>
-      )}
-
-      {feedbackNotice && (
-        <div className="status-banner" role="status" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-          <span>
-            Runtime artifact created (<code>{feedbackNotice.id}</code>).{' '}
-            <a href={feedbackNotice.reviewUrl} style={{ fontWeight: 600 }}>
-              Open Artifact Triage &amp; Live Preview →
-            </a>
-          </span>
-          <button
-            type="button"
-            onClick={() => setFeedbackNotice(null)}
-            style={{ background: 'none', border: '1px solid currentColor', borderRadius: '6px', padding: '4px 10px', cursor: 'pointer' }}
-          >
-            Dismiss
-          </button>
         </div>
       )}
 

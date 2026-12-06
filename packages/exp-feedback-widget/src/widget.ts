@@ -11,11 +11,33 @@ import { captureFeedbackContext, ConsoleErrorRing } from "./context.js";
 export const WIDGET_TAG_NAME = "exp-feedback-widget";
 export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = "gemini";
-export const DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite";
+export const DEFAULT_MODEL_NAME = "gemini-3.8-flash";
+const CHAT_STORAGE_KEY = "cmp_feedback_chat_v1";
 
 interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+}
+
+interface ArtifactBubbleData {
+  id: string;
+  reasoning?: string;
+  changedFiles?: string[];
+  healed?: boolean;
+  diff?: string;
+  status?: string;
+  branchName?: string;
+}
+
+interface StoredTurn extends ChatMessage {
+  isError?: boolean;
+  artifact?: ArtifactBubbleData;
+}
+
+interface JobStep {
+  label: string;
+  status: "pending" | "running" | "done" | "failed";
+  durationMs?: number;
 }
 
 function escapeHtml(text: string): string {
@@ -26,19 +48,46 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function sanitizeHref(rawUrl: string): string {
-  if (rawUrl.startsWith("/")) {
-    return escapeHtml(rawUrl);
-  }
-  return "";
-}
-
 const WIDGET_STYLES = `
 :host {
   all: initial;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #0f172a;
 }
+.preview-bar {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147482999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+  border: 1px solid #334155;
+  max-width: 94vw;
+}
+.preview-bar[hidden] { display: none; }
+.preview-bar strong { color: #93c5fd; }
+.bar-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bar-btn:hover { background: #334155; }
+.bar-btn-accept { background: #1d4ed8; border-color: #3b82f6; }
+.bar-btn-accept:hover { background: #1e40af; }
 .pill-wrap {
   position: fixed;
   right: 20px;
@@ -59,7 +108,7 @@ const WIDGET_STYLES = `
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
 }
 .pill:hover { background: #1e40af; }
-.pill:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible {
+.pill:focus-visible, .btn:focus-visible, .mini-btn:focus-visible, .bar-btn:focus-visible, input:focus-visible, textarea:focus-visible {
   outline: 3px solid #1d4ed8;
   outline-offset: 2px;
 }
@@ -76,8 +125,8 @@ const WIDGET_STYLES = `
 .backdrop[hidden] { display: none; }
 .dialog {
   width: 100%;
-  max-width: 420px;
-  height: min(600px, 86vh);
+  max-width: 460px;
+  height: min(650px, 88vh);
   display: flex;
   flex-direction: column;
   background: #ffffff;
@@ -130,7 +179,7 @@ input[type="password"], textarea {
   background: #ffffff;
 }
 .msg {
-  max-width: 88%;
+  max-width: 92%;
   padding: 10px 12px;
   border-radius: 12px;
   font-size: 13px;
@@ -155,13 +204,44 @@ input[type="password"], textarea {
   color: #991b1b;
   border-color: #fecaca;
 }
-.msg-link {
-  display: inline-block;
-  margin-top: 8px;
-  color: #1d4ed8;
+.steps { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; color: #334155; }
+.steps li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.step-done { color: #166534; font-weight: 600; }
+.step-running { color: #1d4ed8; font-weight: 600; }
+.step-failed { color: #991b1b; font-weight: 600; }
+.reasoning { margin-top: 8px; font-size: 12px; color: #334155; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 8px; }
+.reasoning summary { cursor: pointer; font-weight: 600; color: #0f172a; }
+.files-line { margin-top: 6px; font-size: 11px; color: #475569; }
+.actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.mini-btn {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
   font-weight: 600;
-  text-decoration: underline;
+  cursor: pointer;
+  border: 1px solid #64748b;
+  background: #ffffff;
+  color: #0f172a;
 }
+.mini-btn-primary { background: #1d4ed8; color: #ffffff; border-color: #1d4ed8; }
+.mini-btn-primary:hover { background: #1e40af; }
+.mini-btn-accept { background: #166534; color: #ffffff; border-color: #166534; }
+.mini-btn-danger { color: #991b1b; border-color: #ef4444; }
+.mini-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.diff-box {
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 11px;
+  line-height: 1.4;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre;
+}
+.status-note { margin-top: 6px; font-size: 12px; font-weight: 600; color: #166534; }
 .composer {
   display: flex;
   align-items: flex-end;
@@ -208,11 +288,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   private readonly errorRing = new ConsoleErrorRing();
   private readonly externalTriggerCleanups: Array<() => void> = [];
   private selectorTriggerCleanups: Array<() => void> = [];
-  private readonly history: ChatMessage[] = [];
+  private readonly history: StoredTurn[] = [];
   private restoreConsole: (() => void) | null = null;
   private isOpen = false;
   private lastFocused: HTMLElement | null = null;
   private activeContext: FeedbackContext | null = null;
+  private activeArtifactId: string | null = null;
 
   constructor() {
     super();
@@ -226,6 +307,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     this.installConsoleCapture();
     this.bindSelectorTriggers();
     this.syncAttributesToForm();
+    this.restoreSessionHistory();
+    void this.syncActivePreviewBar();
   }
 
   disconnectedCallback(): void {
@@ -249,6 +332,20 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     return this.getAttribute?.("endpoint") || "/__feedback/submit";
   }
 
+  get jobsEndpoint(): string {
+    return this.endpoint.endsWith("/submit")
+      ? `${this.endpoint.slice(0, -"/submit".length)}/jobs`
+      : "/__feedback/jobs";
+  }
+
+  get feedbackBasePath(): string {
+    const idx = this.endpoint.indexOf("/__feedback");
+    if (idx >= 0) {
+      return `${this.endpoint.slice(0, idx)}/__feedback`;
+    }
+    return "/__feedback";
+  }
+
   get featureId(): string {
     return this.getAttribute?.("feature-id") || "default";
   }
@@ -257,10 +354,6 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     return this.errorRing.entries();
   }
 
-  /**
-   * Programmatically attaches any host DOM element as a trigger for this widget.
-   * Returns a cleanup function to detach the listener.
-   */
   attachTrigger(el: HTMLElement): () => void {
     const handler = (ev: Event) => {
       ev.preventDefault();
@@ -332,6 +425,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
     this.shadow.innerHTML = `
       <style>${WIDGET_STYLES}</style>
+      <div id="efw-preview-bar" class="preview-bar" hidden>
+        <span id="efw-preview-bar-label">Previewing refinement</span>
+        <button id="efw-bar-chat" type="button" class="bar-btn">Chat &amp; Diff</button>
+        <button id="efw-bar-accept" type="button" class="bar-btn bar-btn-accept">Accept</button>
+        <button id="efw-bar-revert" type="button" class="bar-btn">Revert</button>
+      </div>
       <div class="pill-wrap">
         <slot name="trigger">
           <button id="efw-default-trigger" part="trigger-pill" type="button" class="pill" aria-haspopup="dialog">
@@ -347,6 +446,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
               <div id="efw-meta" class="subtitle">Feature: ${escapeHtml(this.featureId)}</div>
             </div>
             <div class="header-actions">
+              <button id="efw-clear-chat" type="button" class="btn btn-secondary" aria-label="Clear chat history">Clear</button>
               <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Model settings">&#9881;</button>
               <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
             </div>
@@ -366,12 +466,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
           <div id="efw-messages" class="messages" role="log" aria-live="polite" aria-label="Refinement conversation">
             <div class="msg msg-assistant">
-              Tell me what you'd like to refine on this screen. I'll generate an isolated preview artifact without touching main.
+              Tell me what you'd like to refine. I inspect the live source files, reason through the design, compile an isolated preview build, and let you preview it right here.
             </div>
           </div>
 
           <form id="efw-form" class="composer">
-            <textarea id="efw-prompt" name="prompt" required placeholder="Describe a UI refinement (Enter to send)..."></textarea>
+            <textarea id="efw-prompt" name="prompt" required placeholder="Describe a refinement (Enter to send)..."></textarea>
             <button id="efw-submit" type="submit" class="btn btn-primary">Send</button>
           </form>
         </div>
@@ -387,12 +487,22 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const settingsBtn = this.shadow.getElementById("efw-settings-toggle");
     const settingsPanel = this.shadow.getElementById("efw-settings");
     const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    const clearBtn = this.shadow.getElementById("efw-clear-chat");
     const closeBtn = this.shadow.getElementById("efw-close");
     const backdrop = this.shadow.getElementById("efw-backdrop");
     const dialog = this.shadow.getElementById("efw-dialog");
     const form = this.shadow.getElementById("efw-form") as HTMLFormElement | null;
     const promptEl = this.shadow.getElementById("efw-prompt") as HTMLTextAreaElement | null;
 
+    this.shadow.getElementById("efw-bar-chat")?.addEventListener("click", () => this.open());
+    this.shadow.getElementById("efw-bar-revert")?.addEventListener("click", () => void this.revertPreviewInPlace());
+    this.shadow.getElementById("efw-bar-accept")?.addEventListener("click", () => {
+      if (this.activeArtifactId) {
+        void this.mutateArtifactStatus(this.activeArtifactId, "accept");
+      }
+    });
+
+    clearBtn?.addEventListener("click", () => this.clearChatHistory());
     settingsBtn?.addEventListener("click", () => {
       if (!settingsPanel) return;
       const nextHidden = !settingsPanel.hidden;
@@ -507,13 +617,151 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       return;
     }
     const { featureId, route } = this.activeContext;
-    metaEl.textContent = `Feature: ${featureId} · ${route}`;
+    const suffix = this.activeArtifactId ? ` · on ${this.activeArtifactId}` : "";
+    metaEl.textContent = `Feature: ${featureId} · ${route}${suffix}`;
+  }
+
+  private saveSessionHistory(): void {
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(this.history.slice(-12)));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private restoreSessionHistory(): void {
+    try {
+      if (typeof sessionStorage === "undefined") return;
+      const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as StoredTurn[];
+      if (!Array.isArray(parsed)) return;
+      for (const turn of parsed) {
+        if (!turn || typeof turn.text !== "string") continue;
+        const cleanTurn: StoredTurn = {
+          role: turn.role === "assistant" ? "assistant" : "user",
+          text: scrubSecrets(turn.text),
+          ...(turn.isError ? { isError: true } : {}),
+          ...(turn.artifact ? { artifact: turn.artifact } : {}),
+        };
+        this.history.push(cleanTurn);
+        this.appendMessage(cleanTurn.role, cleanTurn.text, {
+          isError: cleanTurn.isError,
+          artifact: cleanTurn.artifact,
+        });
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+  }
+
+  private clearChatHistory(): void {
+    this.history.length = 0;
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+    const log = this.shadow?.getElementById("efw-messages");
+    if (log) {
+      log.innerHTML =
+        '<div class="msg msg-assistant">Tell me what you\'d like to refine. I inspect the live source files, reason through the design, compile an isolated preview build, and let you preview it right here.</div>';
+    }
+  }
+
+  private async syncActivePreviewBar(): Promise<void> {
+    if (!this.shadow || typeof fetch !== "function") return;
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/preview/active`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { activeArtifactId?: string | null };
+      const bar = this.shadow.getElementById("efw-preview-bar");
+      const label = this.shadow.getElementById("efw-preview-bar-label");
+      if (data.activeArtifactId) {
+        this.activeArtifactId = data.activeArtifactId;
+        if (label) {
+          label.innerHTML = `Live Preview: <strong>${escapeHtml(data.activeArtifactId)}</strong>`;
+        }
+        if (bar) bar.hidden = false;
+      } else {
+        this.activeArtifactId = null;
+        if (bar) bar.hidden = true;
+      }
+      this.updateContextSummary();
+    } catch {
+      // Ignore offline/unit test mode
+    }
+  }
+
+  private async activatePreviewInPlace(artifactId: string): Promise<void> {
+    const res = await fetch(`${this.feedbackBasePath}/preview/activate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ artifactId }),
+    });
+    if (res.ok && typeof window !== "undefined") {
+      this.saveSessionHistory();
+      window.location.reload();
+    }
+  }
+
+  private async revertPreviewInPlace(): Promise<void> {
+    const res = await fetch(`${this.feedbackBasePath}/preview/clear`, {
+      method: "POST",
+    });
+    if (res.ok && typeof window !== "undefined") {
+      this.saveSessionHistory();
+      window.location.reload();
+    }
+  }
+
+  private async mutateArtifactStatus(
+    artifactId: string,
+    action: "accept" | "reject",
+    statusEl?: HTMLElement,
+  ): Promise<void> {
+    const res = await fetch(`${this.feedbackBasePath}/artifacts/${encodeURIComponent(artifactId)}/${action}`, {
+      method: "POST",
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      status?: string;
+      branchName?: string;
+      error?: string;
+    };
+    const msgText = res.ok
+      ? body.branchName
+        ? `Accepted -> promoted to branch ${body.branchName}`
+        : `Artifact ${action}ed (${body.status || action})`
+      : `Error (${res.status}): ${body.error || "Action failed"}`;
+    if (statusEl) {
+      statusEl.textContent = msgText;
+      statusEl.hidden = false;
+    } else {
+      this.appendMessage("assistant", msgText, { isError: !res.ok });
+    }
+  }
+
+  private renderProgressBubble(bubble: HTMLElement, phase: string, steps: JobStep[]): void {
+    const items = steps
+      .map((s) => {
+        const icon = s.status === "done" ? "&#10003;" : s.status === "running" ? "&#8635;" : s.status === "failed" ? "&#10007;" : "&bull;";
+        const cls = `step-${s.status}`;
+        const ms = typeof s.durationMs === "number" ? `${(s.durationMs / 1000).toFixed(1)}s` : "";
+        return `<li><span class="${cls}">${icon} ${escapeHtml(s.label)}</span><span>${ms}</span></li>`;
+      })
+      .join("");
+    bubble.innerHTML = `<div><strong>${escapeHtml(phase)}</strong></div><ul class="steps">${items}</ul>`;
   }
 
   private appendMessage(
     role: "user" | "assistant",
     text: string,
-    opts: { isError?: boolean; reviewUrl?: string } = {},
+    opts: { isError?: boolean; artifact?: ArtifactBubbleData } = {},
   ): HTMLElement | null {
     if (!this.shadow) return null;
     const log = this.shadow.getElementById("efw-messages");
@@ -521,24 +769,140 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
     const bubble = document.createElement("div");
     bubble.className = `msg msg-${role}${opts.isError ? " msg-error" : ""}`;
-    bubble.textContent = text;
 
-    if (opts.reviewUrl) {
-      const safeUrl = sanitizeHref(opts.reviewUrl);
-      if (safeUrl) {
-        const br = document.createElement("br");
-        const link = document.createElement("a");
-        link.className = "msg-link";
-        link.href = opts.reviewUrl;
-        link.textContent = "Open Live Preview & Triage →";
-        bubble.appendChild(br);
-        bubble.appendChild(link);
+    const textNode = document.createElement("div");
+    textNode.textContent = text;
+    bubble.appendChild(textNode);
+
+    if (opts.artifact) {
+      const art = opts.artifact;
+      if (art.reasoning || (art.changedFiles && art.changedFiles.length > 0)) {
+        const details = document.createElement("details");
+        details.className = "reasoning";
+        const summary = document.createElement("summary");
+        const fileCount = art.changedFiles?.length ?? 1;
+        summary.textContent = `Reasoning & changed files (${fileCount})${art.healed ? " · self-healed" : ""}`;
+        details.appendChild(summary);
+        if (art.reasoning) {
+          const p = document.createElement("div");
+          p.style.marginTop = "6px";
+          p.textContent = art.reasoning;
+          details.appendChild(p);
+        }
+        if (art.changedFiles && art.changedFiles.length > 0) {
+          const filesEl = document.createElement("div");
+          filesEl.className = "files-line";
+          filesEl.textContent = `Files: ${art.changedFiles.join(", ")}`;
+          details.appendChild(filesEl);
+        }
+        bubble.appendChild(details);
       }
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "actions-row";
+
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "mini-btn mini-btn-primary";
+      previewBtn.textContent = this.activeArtifactId === art.id ? "Preview Active ✓" : "Preview Live Here";
+      previewBtn.addEventListener("click", () => void this.activatePreviewInPlace(art.id));
+      actionsRow.appendChild(previewBtn);
+
+      const diffEl = document.createElement("pre");
+      diffEl.className = "diff-box";
+      diffEl.hidden = true;
+      diffEl.textContent = art.diff || "";
+
+      const statusNote = document.createElement("div");
+      statusNote.className = "status-note";
+      statusNote.hidden = true;
+
+      const diffBtn = document.createElement("button");
+      diffBtn.type = "button";
+      diffBtn.className = "mini-btn";
+      diffBtn.textContent = "View Diff";
+      diffBtn.addEventListener("click", async () => {
+        if (!diffEl.textContent) {
+          const res = await fetch(`${this.feedbackBasePath}/artifacts/${encodeURIComponent(art.id)}`);
+          if (res.ok) {
+            const detail = (await res.json()) as { diff?: string };
+            diffEl.textContent = detail.diff || "(empty diff)";
+            art.diff = diffEl.textContent;
+          }
+        }
+        diffEl.hidden = !diffEl.hidden;
+        diffBtn.textContent = diffEl.hidden ? "View Diff" : "Hide Diff";
+      });
+      actionsRow.appendChild(diffBtn);
+
+      const acceptBtn = document.createElement("button");
+      acceptBtn.type = "button";
+      acceptBtn.className = "mini-btn mini-btn-accept";
+      acceptBtn.textContent = "Accept to Branch";
+      acceptBtn.addEventListener("click", () => void this.mutateArtifactStatus(art.id, "accept", statusNote));
+      actionsRow.appendChild(acceptBtn);
+
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "mini-btn mini-btn-danger";
+      rejectBtn.textContent = "Reject";
+      rejectBtn.addEventListener("click", () => void this.mutateArtifactStatus(art.id, "reject", statusNote));
+      actionsRow.appendChild(rejectBtn);
+
+      bubble.appendChild(actionsRow);
+      bubble.appendChild(diffEl);
+      bubble.appendChild(statusNote);
     }
 
     log.appendChild(bubble);
     log.scrollTop = log.scrollHeight;
     return bubble;
+  }
+
+  private async pollJobUntilDone(
+    jobId: string,
+    pendingBubble: HTMLElement | null,
+  ): Promise<{
+    id?: string;
+    reply?: string;
+    reasoning?: string;
+    changedFiles?: string[];
+    healed?: boolean;
+    diff?: string;
+    error?: string;
+  }> {
+    const start = Date.now();
+    while (Date.now() - start < 95_000) {
+      await new Promise((r) => setTimeout(r, 350));
+      const res = await fetch(`${this.feedbackBasePath}/jobs/${encodeURIComponent(jobId)}`);
+      if (!res.ok) {
+        return { error: `Job status HTTP ${res.status}` };
+      }
+      const state = (await res.json()) as {
+        status?: string;
+        phase?: string;
+        steps?: JobStep[];
+        result?: {
+          id?: string;
+          reply?: string;
+          reasoning?: string;
+          changedFiles?: string[];
+          healed?: boolean;
+          diff?: string;
+        };
+        error?: string;
+      };
+      if (pendingBubble && state.phase && Array.isArray(state.steps)) {
+        this.renderProgressBubble(pendingBubble, state.phase, state.steps);
+      }
+      if (state.status === "completed" && state.result) {
+        return state.result;
+      }
+      if (state.status === "failed") {
+        return { error: state.error || "Refinement job failed" };
+      }
+    }
+    return { error: "Refinement timed out waiting for build verification." };
   }
 
   private async handleSubmit(): Promise<void> {
@@ -569,9 +933,10 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       ...(apiKey ? { apiKey } : {}),
     };
 
-    const payload: FeedbackSubmission & { history?: ChatMessage[] } = {
+    const payload: FeedbackSubmission & { history?: ChatMessage[]; baseArtifactId?: string } = {
       prompt,
-      history: this.history.slice(-8),
+      history: this.history.slice(-8).map((t) => ({ role: t.role, text: t.text })),
+      ...(this.activeArtifactId ? { baseArtifactId: this.activeArtifactId } : {}),
       context:
         this.activeContext ||
         captureFeedbackContext({
@@ -583,12 +948,22 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
     this.appendMessage("user", prompt);
     this.history.push({ role: "user", text: prompt });
+    this.saveSessionHistory();
     if (promptEl) promptEl.value = "";
-    const pendingBubble = this.appendMessage("assistant", "Generating isolated preview artifact...");
+
+    const pendingBubble = this.appendMessage("assistant", "Starting refinement...");
+    if (pendingBubble) {
+      this.renderProgressBubble(pendingBubble, "Inspecting fenced source files", [
+        { label: "Inspecting fenced source files", status: "running" },
+        { label: `Reasoning & planning patch (${model})`, status: "pending" },
+        { label: "Compiling & verifying in isolated git worktree", status: "pending" },
+        { label: "Packaging live in-place preview", status: "pending" },
+      ]);
+    }
     if (submitBtn) submitBtn.disabled = true;
 
     try {
-      const response = await fetch(this.endpoint, {
+      const response = await fetch(this.jobsEndpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
@@ -596,29 +971,56 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
         pendingBubble?.remove();
-        this.appendMessage(
-          "assistant",
-          `Request failed (HTTP ${response.status})${errBody ? `: ${scrubSecrets(errBody.slice(0, 160))}` : ""}`,
-          { isError: true },
-        );
+        const errMsg = `Request failed (HTTP ${response.status})${errBody ? `: ${scrubSecrets(errBody.slice(0, 180))}` : ""}`;
+        this.appendMessage("assistant", errMsg, { isError: true });
+        this.history.push({ role: "assistant", text: errMsg, isError: true });
+        this.saveSessionHistory();
         return;
       }
-      const data = (await response.json().catch(() => ({}))) as {
+
+      const startJson = (await response.json().catch(() => ({}))) as {
+        jobId?: string;
         id?: string;
         reply?: string;
-        reviewUrl?: string;
+        reasoning?: string;
+        changedFiles?: string[];
+        healed?: boolean;
+        diff?: string;
       };
+
+      const data = startJson.jobId
+        ? await this.pollJobUntilDone(startJson.jobId, pendingBubble)
+        : startJson;
+
       pendingBubble?.remove();
+      if ("error" in data && data.error) {
+        const cleanErr = scrubSecrets(data.error);
+        this.appendMessage("assistant", cleanErr, { isError: true });
+        this.history.push({ role: "assistant", text: cleanErr, isError: true });
+        this.saveSessionHistory();
+        return;
+      }
+
       const replyText = scrubSecrets(
-        data.reply?.trim() ||
-          `Preview artifact ready${data.id ? ` (${data.id})` : ""}.`,
+        data.reply?.trim() || `Compiled refinement ready${data.id ? ` (${data.id})` : ""}.`,
       );
-      this.appendMessage("assistant", replyText, { reviewUrl: data.reviewUrl });
-      this.history.push({ role: "assistant", text: replyText });
+      const artifactData: ArtifactBubbleData | undefined = data.id
+        ? {
+            id: data.id,
+            reasoning: data.reasoning ? scrubSecrets(data.reasoning) : undefined,
+            changedFiles: data.changedFiles,
+            healed: data.healed,
+            diff: data.diff ? scrubSecrets(data.diff) : undefined,
+          }
+        : undefined;
+
+      this.appendMessage("assistant", replyText, { artifact: artifactData });
+      this.history.push({ role: "assistant", text: replyText, artifact: artifactData });
+      this.saveSessionHistory();
 
       this.dispatchEvent?.(
         new CustomEvent("exp-feedback-submitted", {
-          detail: { id: data.id, reviewUrl: data.reviewUrl },
+          detail: { id: data.id },
           bubbles: true,
           composed: true,
         }),
@@ -626,7 +1028,10 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     } catch (err) {
       pendingBubble?.remove();
       const msg = err instanceof Error ? err.message : String(err);
-      this.appendMessage("assistant", `Network error: ${scrubSecrets(msg)}`, { isError: true });
+      const cleanErr = `Network error: ${scrubSecrets(msg)}`;
+      this.appendMessage("assistant", cleanErr, { isError: true });
+      this.history.push({ role: "assistant", text: cleanErr, isError: true });
+      this.saveSessionHistory();
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -718,10 +1123,6 @@ export function registerFeedbackWidget(tagName = WIDGET_TAG_NAME): void {
   }
 }
 
-/**
- * Attaches an external host element to an existing `<exp-feedback-widget>` or `<cmp-feedback>` element
- * (or queries the first matching widget in the document).
- */
 export function attachFeedbackTrigger(
   el: HTMLElement,
   widgetOrSelector?: ExpFeedbackWidget | string,

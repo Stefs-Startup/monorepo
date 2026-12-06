@@ -151,6 +151,11 @@ describe("@cmp/exp-feedback-core secret scrubber", () => {
         forbiddenFragment: "AIzaSyDummy",
       },
       {
+        label: "Google AQ. Gemini key",
+        raw: "gemini=AQ.Ab8RN6DummyKeyValue1234567890",
+        forbiddenFragment: "AQ.Ab8RN6Dummy",
+      },
+      {
         label: "GitHub classic ghp_",
         raw: "git https://ghp_1234567890abcdefghijklmnop@github.com/org/repo",
         forbiddenFragment: "ghp_123456",

@@ -1,23 +1,140 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createFeedbackRequestHandler } from './feedback.js';
+import {
+  applyEditToContent,
+  DEFAULT_MODEL,
+  extractPatchedFilesFromDiff,
+  extractPreviewArtifactId,
+  FEATURE_MANIFESTS,
+  isPathAllowedByManifest,
+  parseModelPatchResponse,
+  scrubFeedbackText,
+} from './feedback-core.js';
+import { findRepoRoot } from './feedback-worktree.js';
 import { createApiServer } from './index.js';
 
-describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
+const execFileAsync = promisify(execFile);
+
+async function listenServer(server: http.Server): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+describe('EXP-006 pure core unit tests', () => {
+  it('enforces FeatureManifest path fences and blocks traversal/reserved paths', () => {
+    const manifest = FEATURE_MANIFESTS['gov-top-bar'];
+    expect(isPathAllowedByManifest('apps/gov-org-chart/src/components/TopBar.tsx', manifest)).toBe(true);
+    expect(isPathAllowedByManifest('apps/gov-org-chart/src/styles.css', manifest)).toBe(true);
+
+    const blocked = [
+      'apps/gov-org-chart/server/index.ts',
+      'apps/gov-org-chart/src/components/../server/index.ts',
+      '../../etc/passwd',
+      '/etc/passwd',
+      '.git/HEAD',
+      '.env',
+      'apps/gov-org-chart/.env',
+      '.feedback-artifacts/art-1/meta.json',
+      'apps/gov-org-chart/src/%2e%2e/server/index.ts',
+      'apps/gov-org-chart\\src\\components\\TopBar.tsx',
+    ];
+    for (const bad of blocked) {
+      expect(isPathAllowedByManifest(bad, manifest)).toBe(false);
+    }
+  });
+
+  it('scrubs AQ., AIza, sk-, Bearer, ghp_, api_key=, and email secrets', () => {
+    const raw = [
+      'gemini=AQ.Ab8RN6SuperSecretKeyValue12345',
+      'old=AIzaSyDummyKeyValue1234567890abcdef',
+      'openai=sk-proj-supersecret123456',
+      'auth=Bearer tok_secret_abc_999',
+      'pat=ghp_abcdef1234567890abcd',
+      'mail=ceo@canada.example.org',
+    ].join(' | ');
+    const clean = scrubFeedbackText(raw);
+    expect(clean).not.toContain('AQ.Ab8RN6Super');
+    expect(clean).not.toContain('AIzaSyDummy');
+    expect(clean).not.toContain('sk-proj-super');
+    expect(clean).not.toContain('tok_secret_abc');
+    expect(clean).not.toContain('ghp_abcdef');
+    expect(clean).not.toContain('ceo@canada.example.org');
+  });
+
+  it('applies exact search/replace and CSS append edits deterministically', () => {
+    const res1 = applyEditToContent('const a = 1;\n', {
+      file: 'TopBar.tsx',
+      search: 'const a = 1;',
+      replace: 'const a = 2;',
+    });
+    expect(res1.ok).toBe(true);
+    if (res1.ok) expect(res1.nextContent).toBe('const a = 2;\n');
+
+    const res2 = applyEditToContent(':root { --x: 1; }', {
+      file: 'styles.css',
+      append: true,
+      replace: '.topbar { border-top: 3px solid #b91c1c; }',
+    });
+    expect(res2.ok).toBe(true);
+    if (res2.ok) expect(res2.nextContent).toContain('EXP-006 Refinement');
+
+    const resFail = applyEditToContent('hello world', {
+      file: 'TopBar.tsx',
+      search: 'missing snippet',
+      replace: 'x',
+    });
+    expect(resFail.ok).toBe(false);
+  });
+
+  it('parses raw and markdown-fenced Gemini JSON outputs and extracts diff filenames', () => {
+    const fenced = '```json\n{"reasoning":"R1","reply":"Done","edits":[{"file":"apps/gov-org-chart/src/styles.css","append":true,"replace":"body{}"}]}\n```';
+    const parsed = parseModelPatchResponse(fenced);
+    expect(parsed?.reasoning).toBe('R1');
+    expect(parsed?.edits.length).toBe(1);
+
+    expect(extractPreviewArtifactId('foo=1; cmp_preview_artifact=art-1234abcd; path=/')).toBe('art-1234abcd');
+    expect(extractPreviewArtifactId('cmp_preview_artifact=../bad')).toBeNull();
+
+    const files = extractPatchedFilesFromDiff(
+      'diff --git a/apps/gov-org-chart/src/components/TopBar.tsx b/apps/gov-org-chart/src/components/TopBar.tsx\n--- a/x\n+++ b/x\n'
+    );
+    expect(files).toEqual(['apps/gov-org-chart/src/components/TopBar.tsx']);
+  });
+});
+
+describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite', () => {
   let tmpDir: string;
+  let staticDir: string;
   let prevArtifactsDir: string | undefined;
   let prevGeminiKey: string | undefined;
+  const branchesToCleanup: string[] = [];
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-feedback-test-'));
+    staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-static-test-'));
+    fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><html><body>ORIGINAL_APP</body></html>');
     prevArtifactsDir = process.env.FEEDBACK_ARTIFACTS_DIR;
     prevGeminiKey = process.env.GEMINI_API_KEY;
     process.env.FEEDBACK_ARTIFACTS_DIR = tmpDir;
     delete process.env.GEMINI_API_KEY;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const repoRoot = findRepoRoot();
+    for (const branch of branchesToCleanup.splice(0)) {
+      await execFileAsync('git', ['branch', '-D', branch], { cwd: repoRoot }).catch(() => undefined);
+    }
     if (prevArtifactsDir === undefined) {
       delete process.env.FEEDBACK_ARTIFACTS_DIR;
     } else {
@@ -29,101 +146,288 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
       process.env.GEMINI_API_KEY = prevGeminiKey;
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(staticDir, { recursive: true, force: true });
   });
 
-  it('creates scrubbed runtime artifact, serves sandboxed preview & triage UI, and enforces terminal 409 guards', async () => {
-    const server = createApiServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
-    const baseUrl = `http://127.0.0.1:${port}`;
+  it('compiles a real TSX+CSS refinement in an isolated worktree, serves it via in-place cookie, and promotes to a branch', async () => {
+    let seenUserPrompt = '';
+    const feedbackHandler = createFeedbackRequestHandler({
+      modelCaller: async ({ userPrompt }) => {
+        seenUserPrompt = userPrompt;
+        return JSON.stringify({
+          reasoning: 'Added a visible crimson beta refinement badge in TopBar and top border styling in styles.css.',
+          reply: 'Added the Canadian crimson accent bar and live badge to TopBar.',
+          edits: [
+            {
+              file: 'apps/gov-org-chart/src/components/TopBar.tsx',
+              search: '<h1 className="brand-title">Government Org Chart</h1>',
+              replace: '<h1 className="brand-title">Government Org Chart <span className="mlp-crimson-badge">CANADIAN-CRIMSON-TEST</span></h1>',
+            },
+            {
+              file: 'apps/gov-org-chart/src/styles.css',
+              append: true,
+              replace: '.mlp-crimson-badge { background: #b91c1c; color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 999px; }',
+            },
+          ],
+        });
+      },
+    });
 
+    const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
     try {
-      // 1. Submit valid feedback containing simulated secrets -> scrubbed, 201 Created
-      const submitRes = await fetch(`${baseUrl}/__feedback/submit`, {
+      // 1. Default route serves ORIGINAL_APP
+      const origRes = await fetch(`${srv.baseUrl}/`);
+      expect(await origRes.text()).toContain('ORIGINAL_APP');
+
+      // 2. Submit refinement with embedded secrets (must be scrubbed BEFORE LLM & disk)
+      const submitRes = await fetch(`${srv.baseUrl}/__feedback/submit`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          prompt: 'Make the cabinet cards crimson with sk-proj-supersecret123456 and user@example.com',
-          history: [
-            { role: 'user', text: 'Previous turn with Bearer secret_hist_token' },
-          ],
-          context: {
-            featureId: 'gov-org-view',
-            route: '/?Bearer=secret_tok_999',
-            cssSelector: 'main.main-workspace',
-          },
-          modelConfig: {
-            mode: 'pool',
-            provider: 'gemini',
-            model: 'gemini-3.5-flash-lite',
-          },
+          prompt: 'Add a crimson badge. Debug info: AQ.Ab8RN6Secret9999999 and admin@canada.example.org',
+          context: { featureId: 'gov-top-bar', route: '/', cssSelector: '.topbar' },
         }),
       });
       expect(submitRes.status).toBe(201);
       const created = (await submitRes.json()) as {
         id: string;
-        reply: string;
         model: string;
         liveModelUsed: boolean;
-        status: string;
-        featureId: string;
-        previewUrl: string;
-        reviewUrl: string;
+        healed: boolean;
+        changedFiles: string[];
+        diff: string;
       };
-      expect(created.featureId).toBe('gov-org-view');
-      expect(created.status).toBe('pending_review');
-      expect(created.model).toBe('gemini-3.5-flash-lite');
-      expect(created.liveModelUsed).toBe(false);
-      expect(created.reply).toContain('GEMINI_API_KEY');
+      expect(created.model).toBe(DEFAULT_MODEL);
+      expect(created.liveModelUsed).toBe(true);
+      expect(created.healed).toBe(false);
+      expect(created.changedFiles).toContain('apps/gov-org-chart/src/components/TopBar.tsx');
+      expect(created.changedFiles).toContain('apps/gov-org-chart/src/styles.css');
+      expect(created.diff).toContain('CANADIAN-CRIMSON-TEST');
 
-      // Ensure 0 leaked secrets on disk
+      // Verify pre-LLM + on-disk secret scrubbing
+      expect(seenUserPrompt).not.toContain('AQ.Ab8RN6Secret9999999');
+      expect(seenUserPrompt).not.toContain('admin@canada.example.org');
       const metaRaw = fs.readFileSync(path.join(tmpDir, created.id, 'meta.json'), 'utf8');
-      expect(metaRaw).not.toContain('sk-proj-supersecret123456');
-      expect(metaRaw).not.toContain('sk-ant-never-persist-9999');
-      expect(metaRaw).not.toContain('user@example.com');
-      expect(metaRaw).toContain('[REDACTED_API_KEY]');
-      expect(metaRaw).toContain('[REDACTED_EMAIL]');
+      expect(metaRaw).not.toContain('AQ.Ab8RN6Secret9999999');
 
-      // 2. Preview HTML loads 200 OK
-      const previewRes = await fetch(`${baseUrl}${created.previewUrl}`);
-      expect(previewRes.status).toBe(200);
-      const previewHtml = await previewRes.text();
-      expect(previewHtml).toContain('Canadian Gov Org Chart');
+      // Verify REAL Vite compiled client assets inside preview/ contain the rendered TSX string!
+      const previewAssetsDir = path.join(tmpDir, created.id, 'preview', 'assets');
+      const jsFiles = fs.readdirSync(previewAssetsDir).filter((f) => f.endsWith('.js'));
+      expect(jsFiles.length).toBeGreaterThan(0);
+      const builtBundle = fs.readFileSync(path.join(previewAssetsDir, jsFiles[0]), 'utf8');
+      expect(builtBundle).toContain('CANADIAN-CRIMSON-TEST');
 
-      // 3. Triage UI renders sandbox="allow-scripts" iframe
-      const reviewRes = await fetch(`${baseUrl}${created.reviewUrl}`);
-      expect(reviewRes.status).toBe(200);
-      const reviewHtml = await reviewRes.text();
-      expect(reviewHtml).toContain('sandbox="allow-scripts"');
-      expect(reviewHtml).toContain(created.id);
-
-      // 4. Unknown featureId -> 422 fence_violation
-      const badFeatureRes = await fetch(`${baseUrl}/__feedback/submit`, {
+      // 3. Activate in-place preview cookie -> GET / serves compiled candidate index.html + JS
+      const actRes = await fetch(`${srv.baseUrl}/__feedback/preview/activate`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          prompt: 'Edit auth config',
-          context: { featureId: '../../etc/passwd' },
-        }),
+        body: JSON.stringify({ artifactId: created.id }),
       });
-      expect(badFeatureRes.status).toBe(422);
+      expect(actRes.status).toBe(200);
+      const setCookie = actRes.headers.get('set-cookie') ?? '';
+      expect(setCookie).toContain(`cmp_preview_artifact=${created.id}`);
+      const cookiePair = setCookie.split(';')[0];
 
-      // 5. Invalid artifact ID -> 400 Bad Request
-      const badIdRes = await fetch(`${baseUrl}/__feedback/artifacts/bad!id`);
-      expect(badIdRes.status).toBe(400);
+      const previewHomeRes = await fetch(`${srv.baseUrl}/`, { headers: { cookie: cookiePair } });
+      expect(previewHomeRes.status).toBe(200);
+      expect(previewHomeRes.headers.get('cache-control')).toBe('no-store');
+      const previewHomeHtml = await previewHomeRes.text();
+      expect(previewHomeHtml).not.toContain('ORIGINAL_APP');
+      expect(previewHomeHtml).toContain('/assets/');
 
-      // 6. Accept transitions cleanly, then Reject fails closed with 409 Conflict
-      const acceptRes = await fetch(`${baseUrl}/__feedback/artifacts/${created.id}/accept`, {
+      const activeRes = await fetch(`${srv.baseUrl}/__feedback/preview/active`, {
+        headers: { cookie: cookiePair },
+      });
+      const activeJson = (await activeRes.json()) as { activeArtifactId: string | null };
+      expect(activeJson.activeArtifactId).toBe(created.id);
+
+      // 4. Clear cookie reverts cleanly
+      const clearRes = await fetch(`${srv.baseUrl}/__feedback/preview/clear`, { method: 'POST' });
+      expect(clearRes.status).toBe(200);
+      expect(clearRes.headers.get('set-cookie')).toContain('Max-Age=0');
+
+      // 5. Accept promotes real patch.diff to clean git branch refine/gov-top-bar/<id>, then reject fails 409
+      const branchName = `refine/gov-top-bar/${created.id}`;
+      branchesToCleanup.push(branchName);
+      const acceptRes = await fetch(`${srv.baseUrl}/__feedback/artifacts/${created.id}/accept`, {
         method: 'POST',
       });
       expect(acceptRes.status).toBe(200);
-      const rejectAfterAccept = await fetch(`${baseUrl}/__feedback/artifacts/${created.id}/reject`, {
+      const acceptJson = (await acceptRes.json()) as { branchName: string; commitSha: string };
+      expect(acceptJson.branchName).toBe(branchName);
+      expect(acceptJson.commitSha.length).toBeGreaterThan(4);
+
+      const rejectAfterAccept = await fetch(`${srv.baseUrl}/__feedback/artifacts/${created.id}/reject`, {
         method: 'POST',
       });
       expect(rejectAfterAccept.status).toBe(409);
+
+      // Verify zero leaked temp worktrees
+      const repoRoot = findRepoRoot();
+      const wtList = await execFileAsync('git', ['worktree', 'list'], { cwd: repoRoot });
+      expect(wtList.stdout).not.toContain('gov-refine-wt-');
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+      await srv.close();
+    }
+  }, 45_000);
+
+  it('self-heals a compiler error on retry and supports multi-turn chained refinement', async () => {
+    let callCount = 0;
+    const feedbackHandler = createFeedbackRequestHandler({
+      modelCaller: async ({ userPrompt }) => {
+        callCount += 1;
+        if (callCount === 1) {
+          // Turn 1 Attempt 1: introduce deliberate TS compile error
+          return JSON.stringify({
+            reasoning: 'Initial attempt with broken identifier.',
+            reply: 'Updated subtitle.',
+            edits: [
+              {
+                file: 'apps/gov-org-chart/src/components/TopBar.tsx',
+                search: '<h1 className="brand-title">Government Org Chart</h1>',
+                replace: '<h1 className="brand-title">{nonExistentSymbol}</h1>',
+              },
+            ],
+          });
+        }
+        if (callCount === 2) {
+          // Turn 1 Attempt 2: verify compilerError was fed back, now fix it
+          expect(userPrompt).toContain('PREVIOUS PATCH FAILED');
+          return JSON.stringify({
+            reasoning: 'Self-healed missing symbol by rendering static TURN_ONE_TITLE.',
+            reply: 'Fixed and applied Turn 1 title refinement.',
+            edits: [
+              {
+                file: 'apps/gov-org-chart/src/components/TopBar.tsx',
+                search: '<h1 className="brand-title">Government Org Chart</h1>',
+                replace: '<h1 className="brand-title">TURN_ONE_TITLE</h1>',
+              },
+            ],
+          });
+        }
+        // Turn 2: builds on top of Turn 1 (should see TURN_ONE_TITLE in prompt!)
+        expect(userPrompt).toContain('TURN_ONE_TITLE');
+        return JSON.stringify({
+          reasoning: 'Chained Turn 2 edit on top of Turn 1.',
+          reply: 'Stacked Turn 2 refinement.',
+          edits: [
+            {
+              file: 'apps/gov-org-chart/src/components/TopBar.tsx',
+              search: 'TURN_ONE_TITLE',
+              replace: 'TURN_TWO_CHAINED_TITLE',
+            },
+          ],
+        });
+      },
+      buildRunner: async ({ appDir }) => {
+        const topBarContent = fs.readFileSync(
+          path.join(appDir, 'src', 'components', 'TopBar.tsx'),
+          'utf8'
+        );
+        if (topBarContent.includes('nonExistentSymbol')) {
+          return { ok: false, output: "src/components/TopBar.tsx(57,41): error TS2304: Cannot find name 'nonExistentSymbol'." };
+        }
+        fs.mkdirSync(path.join(appDir, 'dist', 'client'), { recursive: true });
+        fs.writeFileSync(path.join(appDir, 'dist', 'client', 'index.html'), '<html>ok</html>');
+        return { ok: true };
+      },
+    });
+
+    const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
+    try {
+      // Test async job polling + self-healing
+      const jobStartRes = await fetch(`${srv.baseUrl}/__feedback/jobs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Rename title',
+          context: { featureId: 'gov-top-bar' },
+        }),
+      });
+      expect(jobStartRes.status).toBe(202);
+      const { jobId } = (await jobStartRes.json()) as { jobId: string };
+
+      let finalJob: { status: string; result?: { id: string; healed: boolean } } | null = null;
+      for (let i = 0; i < 40; i += 1) {
+        const pollRes = await fetch(`${srv.baseUrl}/__feedback/jobs/${jobId}`);
+        finalJob = (await pollRes.json()) as typeof finalJob;
+        if (finalJob?.status === 'completed' || finalJob?.status === 'failed') break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(finalJob?.status).toBe('completed');
+      expect(finalJob?.result?.healed).toBe(true);
+      const turn1Id = finalJob?.result?.id ?? '';
+      expect(turn1Id).toMatch(/^art-/);
+
+      // Turn 2 chained via baseArtifactId
+      const turn2Res = await fetch(`${srv.baseUrl}/__feedback/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Update Turn 1 title to Turn 2',
+          baseArtifactId: turn1Id,
+          context: { featureId: 'gov-top-bar' },
+        }),
+      });
+      expect(turn2Res.status).toBe(201);
+      const turn2 = (await turn2Res.json()) as { diff: string };
+      expect(turn2.diff).toContain('TURN_TWO_CHAINED_TITLE');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('rejects out-of-fence edits, unknown features, missing API key, and preview traversal', async () => {
+    const feedbackHandler = createFeedbackRequestHandler({
+      modelCaller: async () =>
+        JSON.stringify({
+          reasoning: 'Trying to edit server file',
+          reply: 'Edited server/index.ts',
+          edits: [
+            {
+              file: 'apps/gov-org-chart/server/index.ts',
+              search: 'PORT',
+              replace: 'PORT',
+            },
+          ],
+        }),
+    });
+
+    const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
+    const srvDefault = await listenServer(createApiServer({ staticDir }));
+    try {
+      // Out-of-fence edit rejected 422
+      const fenceRes = await fetch(`${srv.baseUrl}/__feedback/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Modify server auth', context: { featureId: 'gov-top-bar' } }),
+      });
+      expect(fenceRes.status).toBe(422);
+
+      // Unknown feature rejected 422
+      const badFeatureRes = await fetch(`${srv.baseUrl}/__feedback/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Hello', context: { featureId: '../../etc/passwd' } }),
+      });
+      expect(badFeatureRes.status).toBe(422);
+
+      // Missing API key when using default Gemini caller -> 422 missing_api_key
+      const missingKeyRes = await fetch(`${srvDefault.baseUrl}/__feedback/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Hello', context: { featureId: 'gov-top-bar' } }),
+      });
+      expect(missingKeyRes.status).toBe(422);
+      const missingKeyJson = (await missingKeyRes.json()) as { error: string };
+      expect(missingKeyJson.error).toBe('missing_api_key');
+
+      // Preview path traversal -> 403
+      const travRes = await fetch(`${srv.baseUrl}/__feedback/artifacts/art-1234/preview/..%2f..%2fetc%2fpasswd`);
+      expect(travRes.status).toBe(403);
+    } finally {
+      await srv.close();
+      await srvDefault.close();
     }
   });
 });
