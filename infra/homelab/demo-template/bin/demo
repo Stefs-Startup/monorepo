@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# demo — expose a local container to the tailnet over HTTPS in one step.
+#
+#   bin/demo expose <name> <port>     tailnet-only HTTPS at https://<host>/<name>
+#   bin/demo unexpose <name>
+#   bin/demo public <name> on|off     same URL, but on the internet (Funnel)
+#   bin/demo down <name>              stop the compose project and unexpose
+#   bin/demo ls                       what is running and what is exposed
+#   bin/demo gc                       tear down demos older than their TTL
+#
+# Everything is path-muxed on one hostname, because Tailscale cannot issue a
+# wildcard *.ts.net certificate. One host, many /names, real TLS.
+set -euo pipefail
+
+die() { printf 'demo: %s\n' "$*" >&2; exit 1; }
+
+need() { command -v "$1" >/dev/null 2>&1 || die "missing '$1'"; }
+need tailscale
+need docker
+
+host_name() {
+  tailscale status --json | python3 -c \
+    'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
+}
+
+check_name() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] \
+    || die "name must be lowercase alphanumeric+dash, <=31 chars"
+}
+
+cmd_expose() {
+  local name="${1:?name}" port="${2:?port}"
+  check_name "$name"
+  tailscale serve --bg --set-path "/$name" "http://127.0.0.1:$port"
+  printf 'https://%s/%s\n' "$(host_name)" "$name"
+}
+
+cmd_unexpose() {
+  local name="${1:?name}"
+  check_name "$name"
+  tailscale serve --set-path "/$name" off 2>/dev/null || true
+  if tailscale serve status 2>/dev/null | grep -q "funnel"; then
+    timeout 5 tailscale funnel --set-path "/$name" off 2>/dev/null || true
+  fi
+}
+
+cmd_public() {
+  local name="${1:?name}" mode="${2:?on|off}"
+  check_name "$name"
+  case "$mode" in
+    on)
+      # Funnel is off by default at the tailnet level; enabling it is a console
+      # decision, not a script decision. This fails loudly if it is off.
+      tailscale funnel --bg --set-path "/$name" "http://127.0.0.1:$(port_of "$name")" \
+        || die "funnel refused — enable Funnel for this node in the ACL first"
+      printf 'public: https://%s/%s\n' "$(host_name)" "$name"
+      ;;
+    off)
+      tailscale funnel --set-path "/$name" off 2>/dev/null || true
+      printf 'private: https://%s/%s\n' "$(host_name)" "$name"
+      ;;
+    *) die "usage: demo public <name> on|off" ;;
+  esac
+}
+
+port_of() {
+  local name="$1"
+  docker ps --filter "label=homelab.demo.name=$name" --format '{{.Ports}}' \
+    | grep -o '127\.0\.0\.1:[0-9]*' | head -1 | cut -d: -f2
+}
+
+cmd_down() {
+  local name="${1:?name}"
+  check_name "$name"
+  docker compose -p "demo-$name" down -v --remove-orphans 2>/dev/null || true
+  cmd_unexpose "$name"
+  printf 'down: %s\n' "$name"
+}
+
+cmd_ls() {
+  printf '== exposed\n'
+  tailscale serve status || true
+  printf '\n== containers\n'
+  docker ps --filter 'label=homelab.demo=true' \
+    --format 'table {{.Label "homelab.demo.name"}}\t{{.Status}}\t{{.Image}}' || true
+}
+
+cmd_doctor() {
+  local ok=0
+  printf 'tailscale: %s (%s)\n' "$(tailscale version | head -1)" \
+    "$(tailscale status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["BackendState"])')"
+
+  local health
+  health=$(tailscale status --json | python3 -c 'import json,sys;print(";".join(json.load(sys.stdin).get("Health") or ["ok"]))')
+  case "$health" in
+    ok) printf 'tls:       ok\n' ;;
+    *cert*) printf 'tls:       NOT READY — %s\n' "$health"
+            printf '           enable HTTPS certificates in the admin console, then retry\n'; ok=1 ;;
+    *) printf 'tls:       %s\n' "$health" ;;
+  esac
+
+  if curl -sk -m4 -o /dev/null "https://$(host_name)/"; then
+    printf 'serve:     port 443 answering\n'
+  else
+    printf 'serve:     port 443 NOT answering (no cert yet or serve config empty)\n'; ok=1
+  fi
+
+  if tailscale serve status 2>/dev/null | grep -q funnel; then
+    printf 'funnel:    enabled\n'
+  else
+    printf 'funnel:    not enabled (public demos unavailable)\n'
+  fi
+
+  docker info >/dev/null 2>&1 && printf 'docker:    ok\n' || { printf 'docker:    not reachable\n'; ok=1; }
+
+  return "$ok"
+}
+
+cmd_gc() {
+  local now name created ttl_days age_days
+  now=$(date +%s)
+  while read -r name created ttl_days; do
+    [ -n "$name" ] || continue
+    [ "$created" -gt 0 ] 2>/dev/null || continue
+    age_days=$(( (now - created) / 86400 ))
+    if [ "$age_days" -ge "${ttl_days:-7}" ]; then
+      printf 'gc: %s (%s days old)\n' "$name" "$age_days"
+      cmd_down "$name"
+    fi
+  done < <(docker ps -a --filter 'label=homelab.demo=true' \
+    --format '{{.Label "homelab.demo.name"}} {{.Label "homelab.demo.created"}} {{.Label "homelab.demo.ttl_days"}}')
+}
+
+case "${1:-}" in
+  expose)   shift; cmd_expose "$@" ;;
+  unexpose) shift; cmd_unexpose "$@" ;;
+  public)   shift; cmd_public "$@" ;;
+  down)     shift; cmd_down "$@" ;;
+  ls)       cmd_ls ;;
+  doctor)   cmd_doctor ;;
+  gc)       cmd_gc ;;
+  *) sed -n '2,16p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' ;;
+esac

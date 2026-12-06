@@ -1,0 +1,27 @@
+name: demo-${NAME:?NAME is required}
+
+services:
+  app:
+    image: ${IMAGE:?IMAGE is required}
+    restart: unless-stopped
+    # Bind to loopback only: the tailnet reaches it through `tailscale serve`,
+    # never through a LAN-exposed port.
+    ports:
+      - "127.0.0.1:${PORT:?PORT is required}:${APP_PORT:-3000}"
+    environment:
+      DEMO_NAME: ${NAME}
+      DEMO_TTL_DAYS: ${TTL_DAYS:-7}
+    env_file:
+      - path: .env
+        required: false
+    # A demo may not starve the host it shares with whatever else lives there.
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPUS:-1}"
+          memory: "${MEMORY:-1g}"
+    labels:
+      homelab.demo: "true"
+      homelab.demo.name: "${NAME}"
+      homelab.demo.created: "${CREATED:-0}"
+      homelab.demo.ttl_days: "${TTL_DAYS:-7}"
