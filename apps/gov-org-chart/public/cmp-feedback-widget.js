@@ -611,13 +611,13 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (!this.shadow) {
             return;
         }
-        const label = escapeHtml(this.getAttribute?.("label") || "Refine UI");
+        const label = escapeHtml(this.getAttribute?.("label") || "Refine Feature");
         const activeModel = escapeHtml(this.getAttribute?.("model") || DEFAULT_MODEL_NAME);
         this.shadow.innerHTML = `
       <style>${WIDGET_STYLES}</style>
       <div id="efw-preview-bar" class="preview-bar" hidden>
-        <span id="efw-preview-bar-label">Live Refinement Active</span>
-        <button id="efw-bar-chat" type="button" class="bar-btn">Refine More</button>
+        <span id="efw-preview-bar-label">Showing Live Prototype</span>
+        <button id="efw-bar-chat" type="button" class="bar-btn">Keep Iterating</button>
         <button id="efw-bar-accept" type="button" class="bar-btn bar-btn-accept dev-only">Accept to Branch</button>
         <button id="efw-bar-revert" type="button" class="bar-btn">Reset to Original</button>
       </div>
@@ -666,12 +666,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
           <div id="efw-messages" class="messages" role="log" aria-live="polite" aria-label="Refinement conversation">
             <div class="msg msg-assistant">
-              Tell me what you'd like to refine. I inspect the live source files, reason through the design, compile an isolated preview build, and let you preview it right here.
+              Tell me what feels frustrating, missing, or could make this feature awesome. I'll research the approach and let you build a live interactive prototype right here or file a detailed report.
             </div>
           </div>
 
           <form id="efw-form" class="composer">
-            <textarea id="efw-prompt" name="prompt" required placeholder="Describe a refinement (Enter to send)..."></textarea>
+            <textarea id="efw-prompt" name="prompt" required placeholder="Describe an idea, friction, or new capability (Enter to send)..."></textarea>
             <button id="efw-submit" type="submit" class="btn btn-primary">Send</button>
           </form>
         </div>
@@ -896,7 +896,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         const log = this.shadow?.getElementById("efw-messages");
         if (log) {
             log.innerHTML =
-                '<div class="msg msg-assistant">Tell me what you\'d like to refine. I inspect the live source files, reason through the design, compile an isolated preview build, and let you preview it right here.</div>';
+                '<div class="msg msg-assistant">Tell me what feels frustrating, missing, or could make this feature awesome. I\'ll research the approach and let you build a live interactive prototype right here or file a detailed report.</div>';
         }
     }
     async syncActivePreviewBar() {
@@ -912,7 +912,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             if (data.activeArtifactId) {
                 this.activeArtifactId = data.activeArtifactId;
                 if (label) {
-                    label.innerHTML = `Showing updated UI <strong>(${escapeHtml(data.activeArtifactId)})</strong>`;
+                    label.innerHTML = `Showing Live Prototype <strong>(${escapeHtml(data.activeArtifactId)})</strong>`;
                 }
                 if (bar)
                     bar.hidden = false;
@@ -1026,7 +1026,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             const createBtn = document.createElement("button");
             createBtn.type = "button";
             createBtn.className = "mini-btn mini-btn-primary";
-            createBtn.textContent = "Create Live UI";
+            createBtn.textContent = "Build Live Prototype";
             createBtn.addEventListener("click", () => {
                 createBtn.disabled = true;
                 reportBtn.disabled = true;
