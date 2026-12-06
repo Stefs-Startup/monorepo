@@ -91,6 +91,9 @@ $RECYCLE.BIN/
 coverage/
 .nyc_output/
 
+# App-specific local SQLite data
+apps/gov-org-chart/.data/
+
 
 # -----------------------------------------------------------------------------
 # Infrastructure / Deployment
