@@ -200,6 +200,8 @@ export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
 export const DEFAULT_MODEL_PROVIDER = "gemini";
 export const DEFAULT_MODEL_NAME = "gemini-3.8-flash";
 const CHAT_STORAGE_KEY = "cmp_feedback_chat_v1";
+const OPEN_STORAGE_KEY = "cmp_feedback_open_v1";
+const DEV_MODE_STORAGE_KEY = "cmp_feedback_dev_mode_v1";
 function escapeHtml(text) {
     return text
         .replace(/&/g, "&amp;")
@@ -275,7 +277,8 @@ const WIDGET_STYLES = `
   position: fixed;
   inset: 0;
   z-index: 2147483001;
-  background: rgba(15, 23, 42, 0.42);
+  background: transparent;
+  pointer-events: none;
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
@@ -283,17 +286,34 @@ const WIDGET_STYLES = `
 }
 .backdrop[hidden] { display: none; }
 .dialog {
+  pointer-events: auto;
   width: 100%;
-  max-width: 460px;
-  height: min(650px, 88vh);
+  max-width: 440px;
+  height: min(640px, 86vh);
   display: flex;
   flex-direction: column;
   background: #ffffff;
   color: #0f172a;
   border-radius: 14px;
   border: 1px solid #cbd5e1;
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.28);
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
   overflow: hidden;
+}
+.dev-only { display: none; }
+.dialog[data-dev-mode="true"] .dev-only,
+.preview-bar[data-dev-mode="true"] .dev-only { display: inline-flex; }
+.dialog[data-dev-mode="true"] .dev-only-block { display: block; }
+.dev-only-block { display: none; }
+.fence-select {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1e293b;
+  background: #e2e8f0;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-top: 3px;
 }
 .header {
   display: flex;
@@ -448,6 +468,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     lastFocused = null;
     activeContext = null;
     activeArtifactId = null;
+    selectedFeatureId = null;
+    devMode = false;
     constructor() {
         super();
         if (typeof this.attachShadow === "function") {
@@ -459,8 +481,17 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         this.installConsoleCapture();
         this.bindSelectorTriggers();
         this.syncAttributesToForm();
+        this.restoreDevMode();
         this.restoreSessionHistory();
         void this.syncActivePreviewBar();
+        try {
+            if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(OPEN_STORAGE_KEY) === "1") {
+                this.open();
+            }
+        }
+        catch {
+            // Ignore storage access errors
+        }
     }
     disconnectedCallback() {
         this.restoreConsole?.();
@@ -534,6 +565,14 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (backdrop) {
             backdrop.hidden = false;
         }
+        try {
+            if (typeof sessionStorage !== "undefined") {
+                sessionStorage.setItem(OPEN_STORAGE_KEY, "1");
+            }
+        }
+        catch {
+            // Ignore storage errors
+        }
         this.updateContextSummary();
         const promptEl = this.shadow.getElementById("efw-prompt");
         promptEl?.focus();
@@ -546,6 +585,14 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         const backdrop = this.shadow.getElementById("efw-backdrop");
         if (backdrop) {
             backdrop.hidden = true;
+        }
+        try {
+            if (typeof sessionStorage !== "undefined") {
+                sessionStorage.removeItem(OPEN_STORAGE_KEY);
+            }
+        }
+        catch {
+            // Ignore storage errors
         }
         const apiKeyInput = this.shadow.getElementById("efw-apikey");
         if (apiKeyInput) {
@@ -562,10 +609,10 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         this.shadow.innerHTML = `
       <style>${WIDGET_STYLES}</style>
       <div id="efw-preview-bar" class="preview-bar" hidden>
-        <span id="efw-preview-bar-label">Previewing refinement</span>
-        <button id="efw-bar-chat" type="button" class="bar-btn">Chat &amp; Diff</button>
-        <button id="efw-bar-accept" type="button" class="bar-btn bar-btn-accept">Accept</button>
-        <button id="efw-bar-revert" type="button" class="bar-btn">Revert</button>
+        <span id="efw-preview-bar-label">Live Refinement Active</span>
+        <button id="efw-bar-chat" type="button" class="bar-btn">Refine More</button>
+        <button id="efw-bar-accept" type="button" class="bar-btn bar-btn-accept dev-only">Accept to Branch</button>
+        <button id="efw-bar-revert" type="button" class="bar-btn">Reset to Original</button>
       </div>
       <div class="pill-wrap">
         <slot name="trigger">
@@ -575,21 +622,31 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         </slot>
       </div>
       <div id="efw-backdrop" class="backdrop" hidden>
-        <div id="efw-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="efw-title">
+        <div id="efw-dialog" class="dialog" role="dialog" aria-modal="false" aria-labelledby="efw-title">
           <div class="header">
             <div>
               <h2 id="efw-title" class="title">${label}</h2>
-              <div id="efw-meta" class="subtitle">Feature: ${escapeHtml(this.featureId)}</div>
+              <div id="efw-meta" class="subtitle">Fenced to:
+                <select id="efw-feature-select" class="fence-select" aria-label="Fenced feature area">
+                  <option value="gov-org-view">Org Chart Workspace</option>
+                  <option value="gov-top-bar">Top Bar &amp; Filters</option>
+                  <option value="gov-inspector">Inspector Panel</option>
+                </select>
+              </div>
             </div>
             <div class="header-actions">
               <button id="efw-clear-chat" type="button" class="btn btn-secondary" aria-label="Clear chat history">Clear</button>
-              <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Model settings">&#9881;</button>
+              <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Settings">&#9881;</button>
               <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
             </div>
           </div>
 
           <div id="efw-settings" class="settings" hidden>
             <div id="efw-model-badge" class="settings-meta">Pre-configured model: <strong>${activeModel}</strong></div>
+            <label class="checkbox-row" for="efw-dev-mode-toggle">
+              <input id="efw-dev-mode-toggle" type="checkbox" />
+              <span>Developer mode (diffs &amp; git branches)</span>
+            </label>
             <label class="checkbox-row" for="efw-byok-toggle">
               <input id="efw-byok-toggle" type="checkbox" />
               <span>Use my own Gemini API key (BYOK)</span>
@@ -620,10 +677,11 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         });
         const settingsBtn = this.shadow.getElementById("efw-settings-toggle");
         const settingsPanel = this.shadow.getElementById("efw-settings");
+        const devModeToggle = this.shadow.getElementById("efw-dev-mode-toggle");
         const byokToggle = this.shadow.getElementById("efw-byok-toggle");
+        const featureSelect = this.shadow.getElementById("efw-feature-select");
         const clearBtn = this.shadow.getElementById("efw-clear-chat");
         const closeBtn = this.shadow.getElementById("efw-close");
-        const backdrop = this.shadow.getElementById("efw-backdrop");
         const dialog = this.shadow.getElementById("efw-dialog");
         const form = this.shadow.getElementById("efw-form");
         const promptEl = this.shadow.getElementById("efw-prompt");
@@ -633,6 +691,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             if (this.activeArtifactId) {
                 void this.mutateArtifactStatus(this.activeArtifactId, "accept");
             }
+        });
+        featureSelect?.addEventListener("change", () => {
+            this.selectedFeatureId = featureSelect.value || this.featureId;
+        });
+        devModeToggle?.addEventListener("change", () => {
+            this.setDevMode(Boolean(devModeToggle.checked));
         });
         clearBtn?.addEventListener("click", () => this.clearChatHistory());
         settingsBtn?.addEventListener("click", () => {
@@ -644,11 +708,6 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         });
         byokToggle?.addEventListener("change", () => this.toggleByokVisibility());
         closeBtn?.addEventListener("click", () => this.close());
-        backdrop?.addEventListener("click", (ev) => {
-            if (ev.target === backdrop) {
-                this.close();
-            }
-        });
         dialog?.addEventListener("keydown", (ev) => this.handleDialogKeydown(ev));
         promptEl?.addEventListener("keydown", (ev) => {
             if (ev.key === "Enter" && !ev.shiftKey) {
@@ -732,17 +791,44 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         }
         this.toggleByokVisibility();
     }
+    setDevMode(enabled) {
+        this.devMode = enabled;
+        const dialog = this.shadow?.getElementById("efw-dialog");
+        const bar = this.shadow?.getElementById("efw-preview-bar");
+        const toggle = this.shadow?.getElementById("efw-dev-mode-toggle");
+        if (dialog)
+            dialog.setAttribute("data-dev-mode", String(enabled));
+        if (bar)
+            bar.setAttribute("data-dev-mode", String(enabled));
+        if (toggle)
+            toggle.checked = enabled;
+        try {
+            if (typeof localStorage !== "undefined") {
+                localStorage.setItem(DEV_MODE_STORAGE_KEY, enabled ? "1" : "0");
+            }
+        }
+        catch {
+            // Ignore storage errors
+        }
+    }
+    restoreDevMode() {
+        try {
+            const saved = typeof localStorage !== "undefined" ? localStorage.getItem(DEV_MODE_STORAGE_KEY) : null;
+            this.setDevMode(saved === "1");
+        }
+        catch {
+            this.setDevMode(false);
+        }
+    }
     updateContextSummary() {
         if (!this.shadow || !this.activeContext) {
             return;
         }
-        const metaEl = this.shadow.getElementById("efw-meta");
-        if (!metaEl) {
-            return;
+        const select = this.shadow.getElementById("efw-feature-select");
+        const targetFeature = this.selectedFeatureId || this.activeContext.featureId || this.featureId;
+        if (select && Array.from(select.options).some((o) => o.value === targetFeature)) {
+            select.value = targetFeature;
         }
-        const { featureId, route } = this.activeContext;
-        const suffix = this.activeArtifactId ? ` · on ${this.activeArtifactId}` : "";
-        metaEl.textContent = `Feature: ${featureId} · ${route}${suffix}`;
     }
     saveSessionHistory() {
         try {
@@ -817,7 +903,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             if (data.activeArtifactId) {
                 this.activeArtifactId = data.activeArtifactId;
                 if (label) {
-                    label.innerHTML = `Live Preview: <strong>${escapeHtml(data.activeArtifactId)}</strong>`;
+                    label.innerHTML = `Showing updated UI <strong>(${escapeHtml(data.activeArtifactId)})</strong>`;
                 }
                 if (bar)
                     bar.hidden = false;
@@ -926,8 +1012,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                 const details = document.createElement("details");
                 details.className = "reasoning";
                 const summary = document.createElement("summary");
-                const fileCount = art.changedFiles?.length ?? 1;
-                summary.textContent = `Reasoning & Diagnostics (${fileCount} files)${art.healed ? " · self-healed" : ""}`;
+                summary.textContent = `What changed${art.healed ? " · self-fixed" : ""}`;
                 details.appendChild(summary);
                 if (art.reasoning) {
                     const p = document.createElement("div");
@@ -937,7 +1022,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                 }
                 if (art.changedFiles && art.changedFiles.length > 0) {
                     const filesEl = document.createElement("div");
-                    filesEl.className = "files-line";
+                    filesEl.className = "files-line dev-only-block";
                     filesEl.textContent = `Files: ${art.changedFiles.join(", ")}`;
                     details.appendChild(filesEl);
                 }
@@ -957,7 +1042,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                     }
                     if (diagParts.length > 0) {
                         const diagEl = document.createElement("div");
-                        diagEl.className = "files-line";
+                        diagEl.className = "files-line dev-only-block";
                         diagEl.textContent = diagParts.join(" · ");
                         details.appendChild(diagEl);
                     }
@@ -969,11 +1054,11 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             const previewBtn = document.createElement("button");
             previewBtn.type = "button";
             previewBtn.className = "mini-btn mini-btn-primary";
-            previewBtn.textContent = this.activeArtifactId === art.id ? "Preview Active ✓" : "Preview Live Here";
+            previewBtn.textContent = this.activeArtifactId === art.id ? "Live Now ✓" : "Switch to This Version";
             previewBtn.addEventListener("click", () => void this.activatePreviewInPlace(art.id));
             actionsRow.appendChild(previewBtn);
             const diffEl = document.createElement("pre");
-            diffEl.className = "diff-box";
+            diffEl.className = "diff-box dev-only-block";
             diffEl.hidden = true;
             diffEl.textContent = art.diff || "";
             const statusNote = document.createElement("div");
@@ -981,7 +1066,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             statusNote.hidden = true;
             const diffBtn = document.createElement("button");
             diffBtn.type = "button";
-            diffBtn.className = "mini-btn";
+            diffBtn.className = "mini-btn dev-only";
             diffBtn.textContent = "View Diff";
             diffBtn.addEventListener("click", async () => {
                 if (!diffEl.textContent) {
@@ -998,13 +1083,13 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             actionsRow.appendChild(diffBtn);
             const acceptBtn = document.createElement("button");
             acceptBtn.type = "button";
-            acceptBtn.className = "mini-btn mini-btn-accept";
+            acceptBtn.className = "mini-btn mini-btn-accept dev-only";
             acceptBtn.textContent = "Accept to Branch";
             acceptBtn.addEventListener("click", () => void this.mutateArtifactStatus(art.id, "accept", statusNote));
             actionsRow.appendChild(acceptBtn);
             const rejectBtn = document.createElement("button");
             rejectBtn.type = "button";
-            rejectBtn.className = "mini-btn mini-btn-danger";
+            rejectBtn.className = "mini-btn mini-btn-danger dev-only";
             rejectBtn.textContent = "Reject";
             rejectBtn.addEventListener("click", () => void this.mutateArtifactStatus(art.id, "reject", statusNote));
             actionsRow.appendChild(rejectBtn);
@@ -1069,15 +1154,20 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             mode,
             ...(apiKey ? { apiKey } : {}),
         };
+        const baseContext = this.activeContext ||
+            captureFeedbackContext({
+                fallbackFeatureId: this.featureId,
+                consoleErrors: this.errorRing.entries(),
+            });
+        const fencedContext = {
+            ...baseContext,
+            featureId: this.selectedFeatureId || baseContext.featureId || this.featureId,
+        };
         const payload = {
             prompt,
             history: this.history.slice(-8).map((t) => ({ role: t.role, text: t.text })),
             ...(this.activeArtifactId ? { baseArtifactId: this.activeArtifactId } : {}),
-            context: this.activeContext ||
-                captureFeedbackContext({
-                    fallbackFeatureId: this.featureId,
-                    consoleErrors: this.errorRing.entries(),
-                }),
+            context: fencedContext,
             modelConfig,
         };
         this.appendMessage("user", prompt);
@@ -1155,6 +1245,18 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                 bubbles: true,
                 composed: true,
             }));
+            // Immediately switch user to the new live UI generation while keeping chat open & cached
+            if (data.id) {
+                try {
+                    if (typeof sessionStorage !== "undefined") {
+                        sessionStorage.setItem(OPEN_STORAGE_KEY, "1");
+                    }
+                }
+                catch {
+                    // Ignore storage errors
+                }
+                await this.activatePreviewInPlace(data.id);
+            }
         }
         catch (err) {
             pendingBubble?.remove();

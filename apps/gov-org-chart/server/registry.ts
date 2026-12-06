@@ -67,6 +67,11 @@ function markSourcesCached(data: CountryGovernmentData): CountryGovernmentData {
   };
 }
 
+export function isDegradedFallbackSnapshot(data: CountryGovernmentData): boolean {
+  const externalSources = data.dataSources.filter((s) => s.kind !== 'baseline');
+  return externalSources.length > 0 && externalSources.every((s) => s.status === 'fallback');
+}
+
 export function getAvailableCountries(): CountrySummary[] {
   return ADAPTERS.map(({ countryCode, countryName, available, description }) => ({
     countryCode,
@@ -139,6 +144,20 @@ export async function getCountryData(
   if (!forceRefresh && govDataCache.getStatus(cacheKey).state === 'miss') {
     const snapshot = getCountrySnapshot(cacheKey);
     if (snapshot) {
+      if (isDegradedFallbackSnapshot(snapshot.data)) {
+        try {
+          const refreshed = await syncCountryConditional(cacheKey);
+          if (!isDegradedFallbackSnapshot(refreshed.data)) {
+            return {
+              status: 'ok',
+              cached: false,
+              data: refreshed.data,
+            };
+          }
+        } catch {
+          // Fall through to cached snapshot if network is unreachable
+        }
+      }
       govDataCache.set(cacheKey, snapshot.data);
       const lastCheckedMs = Date.parse(snapshot.lastCheckedAt || snapshot.fetchedAt);
       if (Number.isNaN(lastCheckedMs) || Date.now() - lastCheckedMs >= SNAPSHOT_MAX_AGE_MS) {
