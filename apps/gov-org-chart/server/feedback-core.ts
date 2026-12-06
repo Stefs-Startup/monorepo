@@ -56,18 +56,37 @@ export interface JobProgressStep {
   durationMs?: number;
 }
 
+export interface FeedbackJobMetrics {
+  promptChars: number;
+  fileCount: number;
+  attemptCount: number;
+  llmDurationMs: number;
+  buildDurationMs: number;
+  totalDurationMs: number;
+  promptTokens?: number;
+  thoughtsTokens?: number;
+  outputTokens?: number;
+  finishReason?: string;
+  errorCode?: string;
+}
+
 export interface FeedbackJobState {
   jobId: string;
+  featureId: string;
+  prompt: string;
   status: 'running' | 'completed' | 'failed';
   phase: string;
   steps: JobProgressStep[];
   result?: FeedbackSubmitResult;
   error?: string;
+  errorCode?: string;
+  metrics?: FeedbackJobMetrics;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface FeedbackSubmitResult {
+  jobId?: string;
   id: string;
   artifactId: string;
   reply: string;
@@ -81,6 +100,7 @@ export interface FeedbackSubmitResult {
   previewUrl: string;
   reviewUrl: string;
   diff: string;
+  metrics?: FeedbackJobMetrics;
 }
 
 export const DEFAULT_MODEL = 'gemini-3.8-flash';
@@ -422,4 +442,63 @@ export function extractPatchedFilesFromDiff(patchDiff: string): string[] {
   }
   return Array.from(files);
 }
+
+export interface ExtractedGeminiCandidate {
+  text: string;
+  finishReason?: string;
+  promptTokens?: number;
+  thoughtsTokens?: number;
+  outputTokens?: number;
+}
+
+interface RawGeminiPart {
+  text?: unknown;
+  thought?: unknown;
+}
+
+interface RawGeminiResponse {
+  candidates?: Array<{
+    finishReason?: unknown;
+    content?: {
+      parts?: RawGeminiPart[];
+    };
+  }>;
+  usageMetadata?: {
+    promptTokenCount?: unknown;
+    thoughtsTokenCount?: unknown;
+    candidatesTokenCount?: unknown;
+  };
+}
+
+/**
+ * Extracts non-thought JSON text and token/finish metadata from a Gemini generateContent payload.
+ */
+export function extractGeminiCandidateText(rawJson: unknown): ExtractedGeminiCandidate {
+  if (!rawJson || typeof rawJson !== 'object') {
+    return { text: '' };
+  }
+  const parsed = rawJson as RawGeminiResponse;
+  const candidate = parsed.candidates?.[0];
+  const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+  const textParts: string[] = [];
+
+  for (const part of parts) {
+    if (part && part.thought === true) {
+      continue;
+    }
+    if (part && typeof part.text === 'string' && part.text.trim().length > 0) {
+      textParts.push(part.text);
+    }
+  }
+
+  const usage = parsed.usageMetadata;
+  return {
+    text: textParts.join('\n').trim(),
+    finishReason: typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined,
+    promptTokens: typeof usage?.promptTokenCount === 'number' ? usage.promptTokenCount : undefined,
+    thoughtsTokens: typeof usage?.thoughtsTokenCount === 'number' ? usage.thoughtsTokenCount : undefined,
+    outputTokens: typeof usage?.candidatesTokenCount === 'number' ? usage.candidatesTokenCount : undefined,
+  };
+}
+
 

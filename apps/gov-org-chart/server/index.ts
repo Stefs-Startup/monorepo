@@ -119,7 +119,7 @@ async function tryServeStatic(
   const relServed = path.relative(staticRoot, fileToServe).replace(/\\/g, '/');
   const cacheControl = forceNoStore
     ? 'no-store'
-    : relServed === 'index.html'
+    : relServed === 'index.html' || relServed === 'cmp-feedback-widget.js'
       ? 'no-cache'
       : relServed.startsWith('assets/')
         ? 'public, max-age=31536000, immutable'

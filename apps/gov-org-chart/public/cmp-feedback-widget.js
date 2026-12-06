@@ -771,11 +771,15 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                     role: turn.role === "assistant" ? "assistant" : "user",
                     text: scrubSecrets(turn.text),
                     ...(turn.isError ? { isError: true } : {}),
+                    ...(turn.retryPrompt ? { retryPrompt: scrubSecrets(turn.retryPrompt) } : {}),
+                    ...(turn.failedSteps ? { failedSteps: turn.failedSteps } : {}),
                     ...(turn.artifact ? { artifact: turn.artifact } : {}),
                 };
                 this.history.push(cleanTurn);
                 this.appendMessage(cleanTurn.role, cleanTurn.text, {
                     isError: cleanTurn.isError,
+                    retryPrompt: cleanTurn.retryPrompt,
+                    failedSteps: cleanTurn.failedSteps,
                     artifact: cleanTurn.artifact,
                 });
             }
@@ -867,7 +871,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             this.appendMessage("assistant", msgText, { isError: !res.ok });
         }
     }
-    renderProgressBubble(bubble, phase, steps) {
+    renderStepsHtml(steps) {
         const items = steps
             .map((s) => {
             const icon = s.status === "done" ? "&#10003;" : s.status === "running" ? "&#8635;" : s.status === "failed" ? "&#10007;" : "&bull;";
@@ -876,7 +880,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             return `<li><span class="${cls}">${icon} ${escapeHtml(s.label)}</span><span>${ms}</span></li>`;
         })
             .join("");
-        bubble.innerHTML = `<div><strong>${escapeHtml(phase)}</strong></div><ul class="steps">${items}</ul>`;
+        return `<ul class="steps">${items}</ul>`;
+    }
+    renderProgressBubble(bubble, phase, steps, meta) {
+        const elapsedText = meta && typeof meta.elapsedMs === "number" ? ` (${(meta.elapsedMs / 1000).toFixed(1)}s)` : "";
+        const jobTag = meta?.jobId ? ` <span class="files-line">[${escapeHtml(meta.jobId)}]</span>` : "";
+        bubble.innerHTML = `<div><strong>${escapeHtml(phase)}${elapsedText}</strong>${jobTag}</div>${this.renderStepsHtml(steps)}`;
     }
     appendMessage(role, text, opts = {}) {
         if (!this.shadow)
@@ -889,14 +898,36 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         const textNode = document.createElement("div");
         textNode.textContent = text;
         bubble.appendChild(textNode);
+        if (opts.isError && opts.failedSteps && opts.failedSteps.length > 0) {
+            const stepsWrap = document.createElement("div");
+            stepsWrap.innerHTML = this.renderStepsHtml(opts.failedSteps);
+            bubble.appendChild(stepsWrap);
+        }
+        if (opts.isError && opts.retryPrompt) {
+            const retryRow = document.createElement("div");
+            retryRow.className = "actions-row";
+            const retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "mini-btn mini-btn-primary";
+            retryBtn.textContent = "Retry";
+            retryBtn.addEventListener("click", () => {
+                const promptEl = this.shadow?.getElementById("efw-prompt");
+                if (promptEl) {
+                    promptEl.value = opts.retryPrompt ?? "";
+                    void this.handleSubmit();
+                }
+            });
+            retryRow.appendChild(retryBtn);
+            bubble.appendChild(retryRow);
+        }
         if (opts.artifact) {
             const art = opts.artifact;
-            if (art.reasoning || (art.changedFiles && art.changedFiles.length > 0)) {
+            if (art.reasoning || (art.changedFiles && art.changedFiles.length > 0) || art.metrics) {
                 const details = document.createElement("details");
                 details.className = "reasoning";
                 const summary = document.createElement("summary");
                 const fileCount = art.changedFiles?.length ?? 1;
-                summary.textContent = `Reasoning & changed files (${fileCount})${art.healed ? " · self-healed" : ""}`;
+                summary.textContent = `Reasoning & Diagnostics (${fileCount} files)${art.healed ? " · self-healed" : ""}`;
                 details.appendChild(summary);
                 if (art.reasoning) {
                     const p = document.createElement("div");
@@ -909,6 +940,27 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                     filesEl.className = "files-line";
                     filesEl.textContent = `Files: ${art.changedFiles.join(", ")}`;
                     details.appendChild(filesEl);
+                }
+                if (art.metrics || art.jobId) {
+                    const diagParts = [];
+                    if (art.jobId)
+                        diagParts.push(`Job: ${art.jobId}`);
+                    if (typeof art.metrics?.llmDurationMs === "number") {
+                        diagParts.push(`LLM: ${(art.metrics.llmDurationMs / 1000).toFixed(1)}s`);
+                    }
+                    if (typeof art.metrics?.buildDurationMs === "number") {
+                        diagParts.push(`Build: ${(art.metrics.buildDurationMs / 1000).toFixed(1)}s`);
+                    }
+                    if (typeof art.metrics?.outputTokens === "number") {
+                        const thoughtPart = typeof art.metrics.thoughtsTokens === "number" ? `+${art.metrics.thoughtsTokens}th` : "";
+                        diagParts.push(`Tokens: ${art.metrics.promptTokens ?? 0}in / ${art.metrics.outputTokens}out${thoughtPart}`);
+                    }
+                    if (diagParts.length > 0) {
+                        const diagEl = document.createElement("div");
+                        diagEl.className = "files-line";
+                        diagEl.textContent = diagParts.join(" · ");
+                        details.appendChild(diagEl);
+                    }
                 }
                 bubble.appendChild(details);
             }
@@ -966,24 +1018,32 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     }
     async pollJobUntilDone(jobId, pendingBubble) {
         const start = Date.now();
-        while (Date.now() - start < 95_000) {
+        while (Date.now() - start < 150_000) {
             await new Promise((r) => setTimeout(r, 350));
             const res = await fetch(`${this.feedbackBasePath}/jobs/${encodeURIComponent(jobId)}`);
             if (!res.ok) {
-                return { error: `Job status HTTP ${res.status}` };
+                return { jobId, error: `Job status HTTP ${res.status}` };
             }
             const state = (await res.json());
             if (pendingBubble && state.phase && Array.isArray(state.steps)) {
-                this.renderProgressBubble(pendingBubble, state.phase, state.steps);
+                this.renderProgressBubble(pendingBubble, state.phase, state.steps, {
+                    jobId,
+                    elapsedMs: Date.now() - start,
+                });
             }
             if (state.status === "completed" && state.result) {
-                return state.result;
+                return { ...state.result, jobId };
             }
             if (state.status === "failed") {
-                return { error: state.error || "Refinement job failed" };
+                return {
+                    jobId,
+                    errorCode: state.errorCode,
+                    failedSteps: state.steps,
+                    error: state.error || "Refinement job failed",
+                };
             }
         }
-        return { error: "Refinement timed out waiting for build verification." };
+        return { jobId, errorCode: "poll_timeout", error: `Timed out polling job ${jobId} after 150s.` };
     }
     async handleSubmit() {
         if (!this.shadow) {
@@ -1057,9 +1117,21 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                 : startJson;
             pendingBubble?.remove();
             if ("error" in data && data.error) {
-                const cleanErr = scrubSecrets(data.error);
-                this.appendMessage("assistant", cleanErr, { isError: true });
-                this.history.push({ role: "assistant", text: cleanErr, isError: true });
+                const prefix = data.errorCode ? `[${data.errorCode}] ` : "";
+                const jobSuffix = data.jobId ? ` (job ${data.jobId})` : "";
+                const cleanErr = scrubSecrets(`${prefix}${data.error}${jobSuffix}`);
+                this.appendMessage("assistant", cleanErr, {
+                    isError: true,
+                    retryPrompt: prompt,
+                    failedSteps: data.failedSteps,
+                });
+                this.history.push({
+                    role: "assistant",
+                    text: cleanErr,
+                    isError: true,
+                    retryPrompt: prompt,
+                    failedSteps: data.failedSteps,
+                });
                 this.saveSessionHistory();
                 return;
             }
@@ -1067,10 +1139,12 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             const artifactData = data.id
                 ? {
                     id: data.id,
+                    jobId: data.jobId,
                     reasoning: data.reasoning ? scrubSecrets(data.reasoning) : undefined,
                     changedFiles: data.changedFiles,
                     healed: data.healed,
                     diff: data.diff ? scrubSecrets(data.diff) : undefined,
+                    metrics: data.metrics,
                 }
                 : undefined;
             this.appendMessage("assistant", replyText, { artifact: artifactData });

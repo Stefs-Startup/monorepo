@@ -7,6 +7,7 @@ import {
   buildSourceContextPrompt,
   DEFAULT_MODEL,
   escapeHtml,
+  extractGeminiCandidateText,
   extractPatchedFilesFromDiff,
   extractPreviewArtifactId,
   FEATURE_MANIFESTS,
@@ -18,12 +19,17 @@ import {
   scrubHistoryTurns,
   type ArtifactMeta,
   type ChatTurn,
+  type FeedbackJobMetrics,
   type FeedbackJobState,
   type FeedbackSubmitResult,
   type GovFeatureManifest,
   type JobProgressStep,
   type ParsedModelPatch,
 } from './feedback-core.js';
+import {
+  buildTelemetrySummary,
+  recordFeedbackEvent,
+} from './feedback-observability.js';
 import {
   findRepoRoot,
   promotePatchToBranch,
@@ -71,14 +77,38 @@ export interface ModelCallParams {
   model: string;
   systemInstruction: string;
   userPrompt: string;
+  timeoutMs?: number;
 }
 
-export type ModelCaller = (params: ModelCallParams) => Promise<string>;
+export interface ModelCallMetadata {
+  text: string;
+  finishReason?: string;
+  promptTokens?: number;
+  thoughtsTokens?: number;
+  outputTokens?: number;
+}
+
+export type ModelCaller = (params: ModelCallParams) => Promise<string | ModelCallMetadata>;
 
 export interface FeedbackHandlerDeps {
   repoRoot?: string;
   modelCaller?: ModelCaller;
   buildRunner?: TypecheckBuildRunner;
+  llmTimeoutMs?: number;
+}
+
+const DEFAULT_GEMINI_TIMEOUT_MS = 120_000;
+const GEMINI_THINKING_BUDGET = 2048;
+
+function resolveLlmTimeoutMs(overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs;
+  }
+  const envVal = Number(process.env.FEEDBACK_LLM_TIMEOUT_MS);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return envVal;
+  }
+  return DEFAULT_GEMINI_TIMEOUT_MS;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -189,9 +219,10 @@ async function readJsonBody(
   }
 }
 
-async function callGeminiModel(params: ModelCallParams): Promise<string> {
+async function callGeminiModel(params: ModelCallParams): Promise<ModelCallMetadata> {
+  const timeoutMs = params.timeoutMs ?? resolveLlmTimeoutMs();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`,
@@ -215,6 +246,9 @@ async function callGeminiModel(params: ModelCallParams): Promise<string> {
             temperature: 0.2,
             maxOutputTokens: 8192,
             responseMimeType: 'application/json',
+            thinkingConfig: {
+              thinkingBudget: GEMINI_THINKING_BUDGET,
+            },
           },
         }),
         signal: controller.signal,
@@ -222,16 +256,36 @@ async function callGeminiModel(params: ModelCallParams): Promise<string> {
     );
     const text = await res.text();
     if (!res.ok) {
-      throw new Error(`Gemini HTTP ${res.status}: ${scrubFeedbackText(text.slice(0, 240))}`);
+      throw new PipelineError(
+        res.status >= 400 && res.status < 600 ? res.status : 502,
+        `gemini_http_${res.status}`,
+        `Gemini HTTP ${res.status}: ${scrubFeedbackText(text.slice(0, 240))}`
+      );
     }
-    const json = JSON.parse(text) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-    if (!rawText) {
-      throw new Error('Gemini returned an empty completion');
+    const json = JSON.parse(text) as unknown;
+    const extracted = extractGeminiCandidateText(json);
+    if (!extracted.text) {
+      const reason = extracted.finishReason || 'EMPTY_RESPONSE';
+      throw new PipelineError(
+        502,
+        `gemini_${reason.toLowerCase()}`,
+        `Gemini returned an empty completion (finishReason=${reason}, thoughtsTokens=${extracted.thoughtsTokens ?? 0}).`
+      );
     }
-    return rawText;
+    return extracted;
+  } catch (err) {
+    if (err instanceof PipelineError) {
+      throw err;
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new PipelineError(
+        504,
+        'llm_timeout',
+        `Gemini request timed out after ${Math.round(timeoutMs / 1000)}s (model=${params.model}, promptChars=${params.userPrompt.length}).`
+      );
+    }
+    const msg = err instanceof Error ? scrubFeedbackText(err.message) : 'Gemini transport error';
+    throw new PipelineError(502, 'llm_transport_error', msg);
   } finally {
     clearTimeout(timer);
   }
@@ -307,6 +361,7 @@ class PipelineError extends Error {
 }
 
 interface ExecutePipelineParams {
+  jobId: string;
   manifest: GovFeatureManifest;
   cleanPrompt: string;
   cleanRoute: string;
@@ -315,15 +370,16 @@ interface ExecutePipelineParams {
   baseArtifactId?: string;
   modelConfig?: RawModelConfig;
   deps?: FeedbackHandlerDeps;
-  onStepUpdate?: (phase: string, steps: JobProgressStep[]) => void;
+  onStepUpdate?: (phase: string, steps: JobProgressStep[], metrics?: FeedbackJobMetrics) => void;
 }
 
 async function executeRefinementPipeline(params: ExecutePipelineParams): Promise<FeedbackSubmitResult> {
-  const { manifest, cleanPrompt, cleanRoute, cleanSelector, cleanHistory, deps } = params;
+  const { jobId, manifest, cleanPrompt, cleanRoute, cleanSelector, cleanHistory, deps } = params;
   const root = resolveArtifactsRoot();
   const repoRoot = deps?.repoRoot ?? findRepoRoot();
   const modelCaller = deps?.modelCaller ?? callGeminiModel;
   const usingCustomModelCaller = Boolean(deps?.modelCaller);
+  const pipelineStart = Date.now();
 
   const byokKey =
     params.modelConfig?.mode === 'byok' && typeof params.modelConfig.apiKey === 'string'
@@ -340,13 +396,36 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
     );
   }
 
+  const metrics: FeedbackJobMetrics = {
+    promptChars: 0,
+    fileCount: 0,
+    attemptCount: 0,
+    llmDurationMs: 0,
+    buildDurationMs: 0,
+    totalDurationMs: 0,
+  };
+
   const steps: JobProgressStep[] = [
     { label: 'Inspecting fenced source files', status: 'running' },
     { label: `Reasoning & planning patch (${DEFAULT_MODEL})`, status: 'pending' },
     { label: 'Compiling & verifying in isolated git worktree', status: 'pending' },
     { label: 'Packaging live in-place preview', status: 'pending' },
   ];
-  const emit = (phase: string) => params.onStepUpdate?.(phase, steps.map((s) => ({ ...s })));
+  const emit = (phase: string) => {
+    metrics.totalDurationMs = Date.now() - pipelineStart;
+    params.onStepUpdate?.(phase, steps.map((s) => ({ ...s })), { ...metrics });
+  };
+
+  recordFeedbackEvent(root, {
+    jobId,
+    event: 'job.started',
+    data: {
+      featureId: manifest.featureId,
+      model: DEFAULT_MODEL,
+      promptLen: cleanPrompt.length,
+      hasBaseArtifact: Boolean(params.baseArtifactId),
+    },
+  });
 
   // Step 1: Read actual source files (plus optional baseArtifactId diff for multi-turn chaining)
   const s1Start = Date.now();
@@ -361,6 +440,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
   }
 
   const sourceFiles = await readFencedSources(repoRoot, manifest, basePatchDiff);
+  metrics.fileCount = sourceFiles.length;
   steps[0].status = 'done';
   steps[0].durationMs = Date.now() - s1Start;
 
@@ -373,172 +453,298 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
   let finalParsed: ParsedModelPatch | null = null;
   let finalBuild: { changedFiles: string[]; patchDiff: string } | null = null;
   let healed = false;
+  const timeoutMs = resolveLlmTimeoutMs(deps?.llmTimeoutMs);
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    // Step 2: Reason with Gemini (initial or self-heal)
-    const s2Start = Date.now();
-    if (attempt === 2) {
-      steps[1].label = `Self-healing build error (${DEFAULT_MODEL})`;
-      steps[1].status = 'running';
-      steps[2].status = 'pending';
-      emit(steps[1].label);
-    } else {
-      steps[1].status = 'running';
-      emit(steps[1].label);
-    }
+  try {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      metrics.attemptCount = attempt;
+      const s2Start = Date.now();
+      if (attempt === 2) {
+        steps[1].label = `Self-healing build error (${DEFAULT_MODEL})`;
+        steps[1].status = 'running';
+        steps[2].status = 'pending';
+        emit(steps[1].label);
+      } else {
+        steps[1].status = 'running';
+        emit(steps[1].label);
+      }
 
-    const userPrompt = buildSourceContextPrompt({
-      manifest,
-      files: sourceFiles,
-      prompt: cleanPrompt,
-      route: cleanRoute,
-      cssSelector: cleanSelector,
-      history: cleanHistory,
-      compilerError: lastCompilerError,
-    });
+      const userPrompt = buildSourceContextPrompt({
+        manifest,
+        files: sourceFiles,
+        prompt: cleanPrompt,
+        route: cleanRoute,
+        cssSelector: cleanSelector,
+        history: cleanHistory,
+        compilerError: lastCompilerError,
+      });
+      metrics.promptChars = userPrompt.length;
 
-    const rawCompletion = await modelCaller({
-      apiKey: activeApiKey || 'test-key',
-      model: DEFAULT_MODEL,
-      systemInstruction,
-      userPrompt,
-    });
-    const parsed = parseModelPatchResponse(rawCompletion);
-    if (!parsed || parsed.edits.length === 0) {
-      steps[1].status = 'failed';
-      steps[1].durationMs = Date.now() - s2Start;
-      emit('Model did not produce structured code edits');
-      throw new PipelineError(
-        422,
-        'empty_patch',
-        'The model could not produce valid source edits for that request. Try describing the specific element or visual change.'
-      );
-    }
+      recordFeedbackEvent(root, {
+        jobId,
+        event: 'llm.request',
+        data: {
+          attempt,
+          model: DEFAULT_MODEL,
+          promptChars: userPrompt.length,
+          fileCount: sourceFiles.length,
+          timeoutMs,
+        },
+      });
 
-    // Immediate fence enforcement before touching worktree
-    for (const edit of parsed.edits) {
-      if (!isPathAllowedByManifest(edit.file, manifest)) {
+      let rawResponse: string | ModelCallMetadata;
+      try {
+        rawResponse = await modelCaller({
+          apiKey: activeApiKey || 'test-key',
+          model: DEFAULT_MODEL,
+          systemInstruction,
+          userPrompt,
+          timeoutMs,
+        });
+      } catch (llmErr) {
+        const llmMs = Date.now() - s2Start;
+        metrics.llmDurationMs += llmMs;
         steps[1].status = 'failed';
-        steps[1].durationMs = Date.now() - s2Start;
-        emit('Blocked out-of-fence path');
+        steps[1].durationMs = llmMs;
+        if (llmErr instanceof PipelineError) {
+          metrics.errorCode = llmErr.code;
+        } else if (llmErr instanceof Error && llmErr.name === 'AbortError') {
+          metrics.errorCode = 'llm_timeout';
+          emit('LLM request timed out');
+          throw new PipelineError(
+            504,
+            'llm_timeout',
+            `Gemini request timed out after ${Math.round(timeoutMs / 1000)}s (model=${DEFAULT_MODEL}, promptChars=${userPrompt.length}).`
+          );
+        } else {
+          metrics.errorCode = 'llm_error';
+        }
+        emit('LLM reasoning failed');
+        throw llmErr;
+      }
+
+      const llmMs = Date.now() - s2Start;
+      metrics.llmDurationMs += llmMs;
+
+      const rawCompletion = typeof rawResponse === 'string' ? rawResponse : rawResponse.text;
+      if (typeof rawResponse !== 'string') {
+        metrics.finishReason = rawResponse.finishReason;
+        metrics.promptTokens = rawResponse.promptTokens;
+        metrics.thoughtsTokens = rawResponse.thoughtsTokens;
+        metrics.outputTokens = rawResponse.outputTokens;
+      }
+
+      recordFeedbackEvent(root, {
+        jobId,
+        event: 'llm.response',
+        data: {
+          attempt,
+          llmDurationMs: llmMs,
+          responseChars: rawCompletion.length,
+          finishReason: metrics.finishReason ?? null,
+          promptTokens: metrics.promptTokens ?? null,
+          thoughtsTokens: metrics.thoughtsTokens ?? null,
+          outputTokens: metrics.outputTokens ?? null,
+        },
+      });
+
+      const parsed = parseModelPatchResponse(rawCompletion);
+      if (!parsed || parsed.edits.length === 0) {
+        steps[1].status = 'failed';
+        steps[1].durationMs = llmMs;
+        metrics.errorCode = 'empty_patch';
+        emit('Model did not produce structured code edits');
         throw new PipelineError(
           422,
-          'fence_violation',
-          `Rejected out-of-fence edit path "${scrubFeedbackText(edit.file)}" for feature ${manifest.featureId}`
+          'empty_patch',
+          `The model (${DEFAULT_MODEL}, finishReason=${metrics.finishReason ?? 'UNKNOWN'}) did not produce structured source edits.`
+        );
+      }
+
+      for (const edit of parsed.edits) {
+        if (!isPathAllowedByManifest(edit.file, manifest)) {
+          steps[1].status = 'failed';
+          steps[1].durationMs = llmMs;
+          metrics.errorCode = 'fence_violation';
+          emit('Blocked out-of-fence path');
+          throw new PipelineError(
+            422,
+            'fence_violation',
+            `Rejected out-of-fence edit path "${scrubFeedbackText(edit.file)}" for feature ${manifest.featureId}`
+          );
+        }
+      }
+
+      steps[1].status = 'done';
+      steps[1].durationMs = llmMs;
+
+      const s3Start = Date.now();
+      steps[2].status = 'running';
+      emit(steps[2].label);
+
+      fs.mkdirSync(previewDir, { recursive: true });
+      const buildOutcome = await runWorktreeBuild({
+        repoRoot,
+        manifest,
+        edits: parsed.edits,
+        previewDir,
+        basePatchDiff,
+        buildRunner: deps?.buildRunner,
+      });
+
+      const buildMs = Date.now() - s3Start;
+      metrics.buildDurationMs += buildMs;
+
+      recordFeedbackEvent(root, {
+        jobId,
+        event: 'worktree.build',
+        level: buildOutcome.ok ? 'info' : 'warn',
+        data: {
+          attempt,
+          ok: buildOutcome.ok,
+          stage: buildOutcome.stage,
+          buildDurationMs: buildMs,
+          fileCount: buildOutcome.changedFiles.length,
+          error: buildOutcome.ok ? null : (buildOutcome.error?.slice(0, 180) ?? null),
+        },
+      });
+
+      if (buildOutcome.ok) {
+        steps[2].status = 'done';
+        steps[2].durationMs = buildMs;
+        finalParsed = parsed;
+        finalBuild = {
+          changedFiles: buildOutcome.changedFiles,
+          patchDiff: buildOutcome.patchDiff,
+        };
+        if (attempt === 2) {
+          healed = true;
+        }
+        break;
+      }
+
+      steps[2].status = 'failed';
+      steps[2].durationMs = buildMs;
+
+      if (buildOutcome.stage === 'fence') {
+        fs.rmSync(artifactDir, { recursive: true, force: true });
+        metrics.errorCode = 'fence_violation';
+        emit('Feature fence violation');
+        throw new PipelineError(422, 'fence_violation', buildOutcome.error || 'Fence violation');
+      }
+
+      lastCompilerError = scrubFeedbackText(buildOutcome.error || 'Build failed');
+      if (attempt === 2) {
+        fs.rmSync(artifactDir, { recursive: true, force: true });
+        metrics.errorCode = 'build_failed';
+        emit('Build verification failed after self-heal retry');
+        throw new PipelineError(
+          422,
+          'build_failed',
+          `Candidate patch failed TypeScript/Vite build after retry: ${lastCompilerError.slice(0, 320)}`
         );
       }
     }
 
-    steps[1].status = 'done';
-    steps[1].durationMs = Date.now() - s2Start;
+    if (!finalParsed || !finalBuild) {
+      fs.rmSync(artifactDir, { recursive: true, force: true });
+      metrics.errorCode = 'pipeline_incomplete';
+      throw new PipelineError(500, 'pipeline_incomplete', 'Refinement pipeline did not complete.');
+    }
 
-    // Step 3: Isolated detached git worktree + tsc --noEmit + vite build
-    const s3Start = Date.now();
-    steps[2].status = 'running';
-    emit(steps[2].label);
+    const s4Start = Date.now();
+    steps[3].status = 'running';
+    emit(steps[3].label);
 
-    fs.mkdirSync(previewDir, { recursive: true });
-    const buildOutcome = await runWorktreeBuild({
-      repoRoot,
-      manifest,
-      edits: parsed.edits,
-      previewDir,
-      basePatchDiff,
-      buildRunner: deps?.buildRunner,
+    const now = new Date().toISOString();
+    const providerLabel = byokKey ? `byok:${DEFAULT_MODEL}` : `pool:${DEFAULT_MODEL}`;
+    const meta: ArtifactMeta = {
+      id,
+      featureId: manifest.featureId,
+      featureLabel: manifest.label,
+      targetFile: finalBuild.changedFiles[0] ?? manifest.targetFile,
+      changedFiles: finalBuild.changedFiles,
+      prompt: cleanPrompt,
+      route: cleanRoute,
+      cssSelector: cleanSelector,
+      reasoning: finalParsed.reasoning,
+      modelSummary: `${providerLabel}: ${finalParsed.reply}`,
+      model: DEFAULT_MODEL,
+      liveModelUsed: true,
+      healed,
+      ...(params.baseArtifactId ? { baseArtifactId: params.baseArtifactId } : {}),
+      status: 'pending_review',
+      createdAt: now,
+      updatedAt: now,
+      previewUrl: `/__feedback/artifacts/${id}/preview/index.html`,
+      reviewUrl: `/__feedback/review?id=${id}`,
+    };
+
+    fs.mkdirSync(artifactDir, { recursive: true });
+    fs.writeFileSync(path.join(artifactDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+    fs.writeFileSync(path.join(artifactDir, 'patch.diff'), finalBuild.patchDiff, 'utf8');
+
+    steps[3].status = 'done';
+    steps[3].durationMs = Date.now() - s4Start;
+    metrics.totalDurationMs = Date.now() - pipelineStart;
+    emit('Ready for live in-place preview');
+
+    recordFeedbackEvent(root, {
+      jobId,
+      event: 'job.completed',
+      data: {
+        artifactId: id,
+        featureId: manifest.featureId,
+        healed,
+        attemptCount: metrics.attemptCount,
+        llmDurationMs: metrics.llmDurationMs,
+        buildDurationMs: metrics.buildDurationMs,
+        totalDurationMs: metrics.totalDurationMs,
+      },
     });
 
-    if (buildOutcome.ok) {
-      steps[2].status = 'done';
-      steps[2].durationMs = Date.now() - s3Start;
-      finalParsed = parsed;
-      finalBuild = {
-        changedFiles: buildOutcome.changedFiles,
-        patchDiff: buildOutcome.patchDiff,
-      };
-      if (attempt === 2) {
-        healed = true;
+    return {
+      jobId,
+      id,
+      artifactId: id,
+      reply: finalParsed.reply,
+      reasoning: finalParsed.reasoning,
+      changedFiles: meta.changedFiles,
+      model: DEFAULT_MODEL,
+      liveModelUsed: true,
+      healed,
+      status: meta.status,
+      featureId: meta.featureId,
+      previewUrl: meta.previewUrl,
+      reviewUrl: meta.reviewUrl,
+      diff: finalBuild.patchDiff,
+      metrics: { ...metrics },
+    };
+  } catch (err) {
+    const code = err instanceof PipelineError ? err.code : metrics.errorCode ?? 'internal_error';
+    const msg = err instanceof Error ? scrubFeedbackText(err.message) : 'Refinement failed';
+    metrics.errorCode = code;
+    metrics.totalDurationMs = Date.now() - pipelineStart;
+    for (const s of steps) {
+      if (s.status === 'running') {
+        s.status = 'failed';
       }
-      break;
     }
-
-    steps[2].status = 'failed';
-    steps[2].durationMs = Date.now() - s3Start;
-
-    if (buildOutcome.stage === 'fence') {
-      fs.rmSync(artifactDir, { recursive: true, force: true });
-      emit('Feature fence violation');
-      throw new PipelineError(422, 'fence_violation', buildOutcome.error || 'Fence violation');
-    }
-
-    lastCompilerError = scrubFeedbackText(buildOutcome.error || 'Build failed');
-    if (attempt === 2) {
-      fs.rmSync(artifactDir, { recursive: true, force: true });
-      emit('Build verification failed after self-heal retry');
-      throw new PipelineError(
-        422,
-        'build_failed',
-        `Candidate patch failed TypeScript/Vite build after retry: ${lastCompilerError.slice(0, 320)}`
-      );
-    }
+    emit(`Failed (${code})`);
+    recordFeedbackEvent(root, {
+      jobId,
+      event: 'job.failed',
+      level: 'error',
+      data: {
+        errorCode: code,
+        message: msg.slice(0, 260),
+        llmDurationMs: metrics.llmDurationMs,
+        buildDurationMs: metrics.buildDurationMs,
+        totalDurationMs: metrics.totalDurationMs,
+      },
+    });
+    throw err;
   }
-
-  if (!finalParsed || !finalBuild) {
-    fs.rmSync(artifactDir, { recursive: true, force: true });
-    throw new PipelineError(500, 'pipeline_incomplete', 'Refinement pipeline did not complete.');
-  }
-
-  // Step 4: Save artifact metadata + real git diff
-  const s4Start = Date.now();
-  steps[3].status = 'running';
-  emit(steps[3].label);
-
-  const now = new Date().toISOString();
-  const providerLabel = byokKey ? `byok:${DEFAULT_MODEL}` : `pool:${DEFAULT_MODEL}`;
-  const meta: ArtifactMeta = {
-    id,
-    featureId: manifest.featureId,
-    featureLabel: manifest.label,
-    targetFile: finalBuild.changedFiles[0] ?? manifest.targetFile,
-    changedFiles: finalBuild.changedFiles,
-    prompt: cleanPrompt,
-    route: cleanRoute,
-    cssSelector: cleanSelector,
-    reasoning: finalParsed.reasoning,
-    modelSummary: `${providerLabel}: ${finalParsed.reply}`,
-    model: DEFAULT_MODEL,
-    liveModelUsed: true,
-    healed,
-    ...(params.baseArtifactId ? { baseArtifactId: params.baseArtifactId } : {}),
-    status: 'pending_review',
-    createdAt: now,
-    updatedAt: now,
-    previewUrl: `/__feedback/artifacts/${id}/preview/index.html`,
-    reviewUrl: `/__feedback/review?id=${id}`,
-  };
-
-  fs.mkdirSync(artifactDir, { recursive: true });
-  fs.writeFileSync(path.join(artifactDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
-  fs.writeFileSync(path.join(artifactDir, 'patch.diff'), finalBuild.patchDiff, 'utf8');
-
-  steps[3].status = 'done';
-  steps[3].durationMs = Date.now() - s4Start;
-  emit('Ready for live in-place preview');
-
-  return {
-    id,
-    artifactId: id,
-    reply: finalParsed.reply,
-    reasoning: finalParsed.reasoning,
-    changedFiles: meta.changedFiles,
-    model: DEFAULT_MODEL,
-    liveModelUsed: true,
-    healed,
-    status: meta.status,
-    featureId: meta.featureId,
-    previewUrl: meta.previewUrl,
-    reviewUrl: meta.reviewUrl,
-    diff: finalBuild.patchDiff,
-  };
 }
 
 function validateAndNormalizePayload(payload: RawSubmitPayload): {
@@ -623,7 +829,9 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
 
       try {
         const validated = validateAndNormalizePayload(bodyResult.data);
+        const syncJobId = `sync-${crypto.randomBytes(4).toString('hex')}`;
         const result = await executeRefinementPipeline({
+          jobId: syncJobId,
           ...validated,
           modelConfig: bodyResult.data.modelConfig,
           deps,
@@ -644,7 +852,19 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
       return true;
     }
 
-    // 2. Async job endpoint for real-time progress steps in the chat drawer
+    // 2. Async job endpoint + observability listings
+    if (method === 'GET' && pathname === '/__feedback/telemetry') {
+      const jobsList = Array.from(jobsStore.values()).reverse();
+      sendJson(res, 200, buildTelemetrySummary(root, jobsList));
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/__feedback/jobs') {
+      const jobs = Array.from(jobsStore.values()).slice(-50).reverse();
+      sendJson(res, 200, { jobs });
+      return true;
+    }
+
     if (method === 'POST' && pathname === '/__feedback/jobs') {
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) {
@@ -667,6 +887,8 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
       const now = new Date().toISOString();
       const job: FeedbackJobState = {
         jobId,
+        featureId: validated.manifest.featureId,
+        prompt: validated.cleanPrompt,
         status: 'running',
         phase: 'Inspecting fenced source files',
         steps: [
@@ -684,22 +906,29 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
       void (async () => {
         try {
           const result = await executeRefinementPipeline({
+            jobId,
             ...validated,
             modelConfig: bodyResult.data.modelConfig,
             deps,
-            onStepUpdate: (phase, steps) => {
+            onStepUpdate: (phase, steps, metrics) => {
               job.phase = phase;
               job.steps = steps;
+              if (metrics) job.metrics = metrics;
               job.updatedAt = new Date().toISOString();
             },
           });
           job.status = 'completed';
           job.result = result;
+          job.metrics = result.metrics;
           job.updatedAt = new Date().toISOString();
         } catch (err) {
           job.status = 'failed';
+          job.errorCode = err instanceof PipelineError ? err.code : job.metrics?.errorCode ?? 'internal_error';
           job.error = err instanceof Error ? scrubFeedbackText(err.message) : 'Refinement job failed';
-          job.phase = 'Failed';
+          job.phase = `Failed (${job.errorCode})`;
+          for (const s of job.steps) {
+            if (s.status === 'running') s.status = 'failed';
+          }
           job.updatedAt = new Date().toISOString();
         }
       })();

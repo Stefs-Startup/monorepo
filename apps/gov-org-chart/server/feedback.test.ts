@@ -9,6 +9,7 @@ import { createFeedbackRequestHandler } from './feedback.js';
 import {
   applyEditToContent,
   DEFAULT_MODEL,
+  extractGeminiCandidateText,
   extractPatchedFilesFromDiff,
   extractPreviewArtifactId,
   FEATURE_MANIFESTS,
@@ -110,6 +111,32 @@ describe('EXP-006 pure core unit tests', () => {
       'diff --git a/apps/gov-org-chart/src/components/TopBar.tsx b/apps/gov-org-chart/src/components/TopBar.tsx\n--- a/x\n+++ b/x\n'
     );
     expect(files).toEqual(['apps/gov-org-chart/src/components/TopBar.tsx']);
+  });
+
+  it('extracts Gemini candidate JSON text while ignoring thought parts and capturing token metadata', () => {
+    const extracted = extractGeminiCandidateText({
+      candidates: [
+        {
+          finishReason: 'STOP',
+          content: {
+            parts: [
+              { thought: true, text: 'Internal thinking...' },
+              { text: '{"reasoning":"Ok","reply":"Done","edits":[]}' },
+            ],
+          },
+        },
+      ],
+      usageMetadata: {
+        promptTokenCount: 1200,
+        thoughtsTokenCount: 450,
+        candidatesTokenCount: 180,
+      },
+    });
+    expect(extracted.text).toBe('{"reasoning":"Ok","reply":"Done","edits":[]}');
+    expect(extracted.finishReason).toBe('STOP');
+    expect(extracted.promptTokens).toBe(1200);
+    expect(extracted.thoughtsTokens).toBe(450);
+    expect(extracted.outputTokens).toBe(180);
   });
 });
 
@@ -428,6 +455,73 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
     } finally {
       await srv.close();
       await srvDefault.close();
+    }
+  });
+
+  it('records telemetry, marks failed step cleanly on AbortError timeout, and serves /__feedback/jobs & /telemetry', async () => {
+    const feedbackHandler = createFeedbackRequestHandler({
+      llmTimeoutMs: 1200,
+      modelCaller: async () => {
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      },
+    });
+
+    const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
+    try {
+      const startRes = await fetch(`${srv.baseUrl}/__feedback/jobs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Timeout diagnostic check with secret AQ.Ab8RN6SecretLeak123456',
+          context: { featureId: 'gov-org-view', route: '/' },
+        }),
+      });
+      expect(startRes.status).toBe(202);
+      const { jobId } = (await startRes.json()) as { jobId: string };
+
+      let failedJob: {
+        status: string;
+        errorCode?: string;
+        error?: string;
+        steps: Array<{ status: string }>;
+        metrics?: { llmDurationMs: number; errorCode?: string };
+      } | null = null;
+      for (let i = 0; i < 40; i += 1) {
+        const res = await fetch(`${srv.baseUrl}/__feedback/jobs/${jobId}`);
+        failedJob = (await res.json()) as typeof failedJob;
+        if (failedJob?.status === 'failed' || failedJob?.status === 'completed') break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+
+      expect(failedJob?.status).toBe('failed');
+      expect(failedJob?.errorCode).toBe('llm_timeout');
+      expect(failedJob?.error).toContain('timed out');
+      expect(failedJob?.steps.some((s) => s.status === 'running')).toBe(false);
+      expect(failedJob?.steps.some((s) => s.status === 'failed')).toBe(true);
+
+      const listRes = await fetch(`${srv.baseUrl}/__feedback/jobs`);
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as { jobs: Array<{ jobId: string }> };
+      expect(listJson.jobs.some((j) => j.jobId === jobId)).toBe(true);
+
+      const telRes = await fetch(`${srv.baseUrl}/__feedback/telemetry`);
+      expect(telRes.status).toBe(200);
+      const telJson = (await telRes.json()) as {
+        failedJobs: number;
+        lastError: { jobId: string; errorCode: string } | null;
+        recentEvents: Array<{ jobId: string; event: string }>;
+      };
+      expect(telJson.failedJobs).toBeGreaterThanOrEqual(1);
+      expect(telJson.lastError?.errorCode).toBe('llm_timeout');
+      expect(telJson.recentEvents.some((e) => e.jobId === jobId && e.event === 'job.failed')).toBe(true);
+
+      const telemetryFile = fs.readFileSync(path.join(tmpDir, 'telemetry.jsonl'), 'utf8');
+      expect(telemetryFile).toContain('job.failed');
+      expect(telemetryFile).not.toContain('AQ.Ab8RN6SecretLeak123456');
+    } finally {
+      await srv.close();
     }
   });
 });
