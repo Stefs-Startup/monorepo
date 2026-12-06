@@ -7,11 +7,14 @@ import { createApiServer } from './index.js';
 describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
   let tmpDir: string;
   let prevArtifactsDir: string | undefined;
+  let prevGeminiKey: string | undefined;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-feedback-test-'));
     prevArtifactsDir = process.env.FEEDBACK_ARTIFACTS_DIR;
+    prevGeminiKey = process.env.GEMINI_API_KEY;
     process.env.FEEDBACK_ARTIFACTS_DIR = tmpDir;
+    delete process.env.GEMINI_API_KEY;
   });
 
   afterEach(() => {
@@ -19,6 +22,11 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
       delete process.env.FEEDBACK_ARTIFACTS_DIR;
     } else {
       process.env.FEEDBACK_ARTIFACTS_DIR = prevArtifactsDir;
+    }
+    if (prevGeminiKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevGeminiKey;
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -37,22 +45,27 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           prompt: 'Make the cabinet cards crimson with sk-proj-supersecret123456 and user@example.com',
+          history: [
+            { role: 'user', text: 'Previous turn with Bearer secret_hist_token' },
+          ],
           context: {
             featureId: 'gov-org-view',
             route: '/?Bearer=secret_tok_999',
             cssSelector: 'main.main-workspace',
           },
           modelConfig: {
-            mode: 'byok',
-            provider: 'ollama',
-            model: 'smollm2:135m',
-            apiKey: 'sk-ant-never-persist-9999',
+            mode: 'pool',
+            provider: 'gemini',
+            model: 'gemini-2.5-flash',
           },
         }),
       });
       expect(submitRes.status).toBe(201);
       const created = (await submitRes.json()) as {
         id: string;
+        reply: string;
+        model: string;
+        liveModelUsed: boolean;
         status: string;
         featureId: string;
         previewUrl: string;
@@ -60,6 +73,9 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
       };
       expect(created.featureId).toBe('gov-org-view');
       expect(created.status).toBe('pending_review');
+      expect(created.model).toBe('gemini-2.5-flash');
+      expect(created.liveModelUsed).toBe(false);
+      expect(created.reply).toContain('GEMINI_API_KEY');
 
       // Ensure 0 leaked secrets on disk
       const metaRaw = fs.readFileSync(path.join(tmpDir, created.id, 'meta.json'), 'utf8');

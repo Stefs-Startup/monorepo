@@ -193,12 +193,20 @@ export function captureFeedbackContext(input) {
 
 export const WIDGET_TAG_NAME = "exp-feedback-widget";
 export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
+export const DEFAULT_MODEL_PROVIDER = "gemini";
+export const DEFAULT_MODEL_NAME = "gemini-2.5-flash";
 function escapeHtml(text) {
     return text
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
+}
+function sanitizeHref(rawUrl) {
+    if (rawUrl.startsWith("/")) {
+        return escapeHtml(rawUrl);
+    }
+    return "";
 }
 const WIDGET_STYLES = `
 :host {
@@ -226,7 +234,7 @@ const WIDGET_STYLES = `
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
 }
 .pill:hover { background: #1e40af; }
-.pill:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+.pill:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible {
   outline: 3px solid #1d4ed8;
   outline-offset: 2px;
 }
@@ -234,80 +242,130 @@ const WIDGET_STYLES = `
   position: fixed;
   inset: 0;
   z-index: 2147483001;
-  background: rgba(15, 23, 42, 0.56);
+  background: rgba(15, 23, 42, 0.42);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 20px;
 }
 .backdrop[hidden] { display: none; }
 .dialog {
   width: 100%;
-  max-width: 480px;
-  max-height: 90vh;
-  overflow-y: auto;
+  max-width: 420px;
+  height: min(600px, 86vh);
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   color: #0f172a;
-  border-radius: 12px;
-  padding: 20px;
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.35);
+  border-radius: 14px;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
 }
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 8px;
+  padding: 12px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
 }
-.title { margin: 0; font-size: 18px; font-weight: 700; color: #0f172a; }
-.desc { margin: 0 0 14px; font-size: 13px; color: #334155; }
-.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-label { font-size: 13px; font-weight: 600; color: #0f172a; }
-textarea, input, select {
+.title { margin: 0; font-size: 16px; font-weight: 700; color: #0f172a; }
+.subtitle { font-size: 11px; color: #475569; margin-top: 2px; }
+.header-actions { display: flex; align-items: center; gap: 6px; }
+.settings {
+  padding: 12px 16px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+  font-size: 13px;
+}
+.settings[hidden] { display: none; }
+.settings-meta { font-size: 12px; color: #334155; margin-bottom: 8px; }
+.checkbox-row { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; min-height: 32px; }
+.field { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.field[hidden] { display: none; }
+.field label { font-size: 12px; font-weight: 600; color: #0f172a; }
+input[type="password"], textarea {
   font: inherit;
   font-size: 14px;
   color: #0f172a;
   background: #ffffff;
   border: 1px solid #64748b;
   border-radius: 8px;
-  padding: 10px;
-}
-textarea { min-height: 96px; resize: vertical; }
-.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.meta {
-  font-size: 12px;
-  color: #334155;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
   padding: 8px 10px;
-  margin-bottom: 12px;
+}
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #ffffff;
+}
+.msg {
+  max-width: 88%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
   word-break: break-word;
 }
-.status {
-  min-height: 20px;
-  font-size: 13px;
-  margin-bottom: 10px;
-  color: #0f172a;
+.msg-user {
+  align-self: flex-end;
+  background: #1d4ed8;
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
 }
-.status[data-state="error"] { color: #b91c1c; background: #fef2f2; padding: 8px; border-radius: 6px; }
-.status[data-state="success"] { color: #166534; background: #f0fdf4; padding: 8px; border-radius: 6px; }
-.actions { display: flex; justify-content: flex-end; gap: 10px; }
+.msg-assistant {
+  align-self: flex-start;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-bottom-left-radius: 4px;
+}
+.msg-error {
+  background: #fef2f2;
+  color: #991b1b;
+  border-color: #fecaca;
+}
+.msg-link {
+  display: inline-block;
+  margin-top: 8px;
+  color: #1d4ed8;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+.composer textarea {
+  flex: 1;
+  min-height: 44px;
+  max-height: 120px;
+  resize: none;
+}
 .btn {
   min-width: 44px;
   min-height: 44px;
-  padding: 8px 16px;
+  padding: 8px 14px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
-.btn-secondary { background: #f8fafc; color: #0f172a; border: 1px solid #64748b; }
+.btn-secondary { background: #ffffff; color: #0f172a; border: 1px solid #64748b; }
 .btn-primary { background: #1d4ed8; color: #ffffff; border: 1px solid #1d4ed8; }
 .btn-primary:hover { background: #1e40af; }
 .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
 `;
-const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const BaseHTMLElement = typeof HTMLElement !== "undefined"
     ? HTMLElement
     : class {
@@ -320,6 +378,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     errorRing = new ConsoleErrorRing();
     externalTriggerCleanups = [];
     selectorTriggerCleanups = [];
+    history = [];
     restoreConsole = null;
     isOpen = false;
     lastFocused = null;
@@ -413,7 +472,6 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (backdrop) {
             backdrop.hidden = true;
         }
-        // Always clear ephemeral BYOK key on close.
         const apiKeyInput = this.shadow.getElementById("efw-apikey");
         if (apiKeyInput) {
             apiKeyInput.value = "";
@@ -424,7 +482,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (!this.shadow) {
             return;
         }
-        const label = escapeHtml(this.getAttribute?.("label") || "Beta Feedback");
+        const label = escapeHtml(this.getAttribute?.("label") || "Refine UI");
+        const activeModel = escapeHtml(this.getAttribute?.("model") || DEFAULT_MODEL_NAME);
         this.shadow.innerHTML = `
       <style>${WIDGET_STYLES}</style>
       <div class="pill-wrap">
@@ -435,49 +494,39 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         </slot>
       </div>
       <div id="efw-backdrop" class="backdrop" hidden>
-        <div id="efw-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="efw-title" aria-describedby="efw-desc">
+        <div id="efw-dialog" class="dialog" role="dialog" aria-modal="true" aria-labelledby="efw-title">
           <div class="header">
-            <h2 id="efw-title" class="title">Suggest a Beta Refinement</h2>
-            <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close feedback dialog">Close</button>
+            <div>
+              <h2 id="efw-title" class="title">${label}</h2>
+              <div id="efw-meta" class="subtitle">Feature: ${escapeHtml(this.featureId)}</div>
+            </div>
+            <div class="header-actions">
+              <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Model settings">&#9881;</button>
+              <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
+            </div>
           </div>
-          <p id="efw-desc" class="desc">Your prompt generates an isolated preview artifact without touching Git until reviewed.</p>
-          <div id="efw-meta" class="meta" aria-label="Captured context"></div>
-          <form id="efw-form">
-            <div class="field">
-              <label for="efw-prompt">What should change?</label>
-              <textarea id="efw-prompt" name="prompt" required placeholder="Describe the UI or behavior refinement..."></textarea>
-            </div>
-            <div class="row">
-              <div class="field">
-                <label for="efw-mode">Model Mode</label>
-                <select id="efw-mode" name="mode">
-                  <option value="pool">Server Pool</option>
-                  <option value="byok">BYOK (In-Memory)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="efw-provider">Provider</label>
-                <select id="efw-provider" name="provider">
-                  <option value="ollama">Ollama (Local)</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Gemini</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="efw-model">Model</label>
-              <input id="efw-model" name="model" type="text" value="qwen2.5-coder:7b" />
-            </div>
+
+          <div id="efw-settings" class="settings" hidden>
+            <div id="efw-model-badge" class="settings-meta">Pre-configured model: <strong>${activeModel}</strong></div>
+            <label class="checkbox-row" for="efw-byok-toggle">
+              <input id="efw-byok-toggle" type="checkbox" />
+              <span>Use my own Gemini API key (BYOK)</span>
+            </label>
             <div id="efw-apikey-wrap" class="field" hidden>
-              <label for="efw-apikey">API Key (ephemeral, never stored)</label>
-              <input id="efw-apikey" name="apiKey" type="password" autocomplete="off" spellcheck="false" />
+              <label for="efw-apikey">Gemini API Key (in-memory only)</label>
+              <input id="efw-apikey" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." />
             </div>
-            <div id="efw-status" class="status" role="status" aria-live="polite"></div>
-            <div class="actions">
-              <button id="efw-cancel" type="button" class="btn btn-secondary">Cancel</button>
-              <button id="efw-submit" type="submit" class="btn btn-primary">Generate Preview</button>
+          </div>
+
+          <div id="efw-messages" class="messages" role="log" aria-live="polite" aria-label="Refinement conversation">
+            <div class="msg msg-assistant">
+              Tell me what you'd like to refine on this screen. I'll generate an isolated preview artifact without touching main.
             </div>
+          </div>
+
+          <form id="efw-form" class="composer">
+            <textarea id="efw-prompt" name="prompt" required placeholder="Describe a UI refinement (Enter to send)..."></textarea>
+            <button id="efw-submit" type="submit" class="btn btn-primary">Send</button>
           </form>
         </div>
       </div>
@@ -487,21 +536,35 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             const target = ev.target instanceof HTMLElement ? ev.target : null;
             this.open(target);
         });
+        const settingsBtn = this.shadow.getElementById("efw-settings-toggle");
+        const settingsPanel = this.shadow.getElementById("efw-settings");
+        const byokToggle = this.shadow.getElementById("efw-byok-toggle");
         const closeBtn = this.shadow.getElementById("efw-close");
-        const cancelBtn = this.shadow.getElementById("efw-cancel");
         const backdrop = this.shadow.getElementById("efw-backdrop");
         const dialog = this.shadow.getElementById("efw-dialog");
-        const modeSelect = this.shadow.getElementById("efw-mode");
         const form = this.shadow.getElementById("efw-form");
+        const promptEl = this.shadow.getElementById("efw-prompt");
+        settingsBtn?.addEventListener("click", () => {
+            if (!settingsPanel)
+                return;
+            const nextHidden = !settingsPanel.hidden;
+            settingsPanel.hidden = nextHidden;
+            settingsBtn.setAttribute("aria-expanded", String(!nextHidden));
+        });
+        byokToggle?.addEventListener("change", () => this.toggleByokVisibility());
         closeBtn?.addEventListener("click", () => this.close());
-        cancelBtn?.addEventListener("click", () => this.close());
         backdrop?.addEventListener("click", (ev) => {
             if (ev.target === backdrop) {
                 this.close();
             }
         });
         dialog?.addEventListener("keydown", (ev) => this.handleDialogKeydown(ev));
-        modeSelect?.addEventListener("change", () => this.toggleByokVisibility());
+        promptEl?.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && !ev.shiftKey) {
+                ev.preventDefault();
+                void this.handleSubmit();
+            }
+        });
         form?.addEventListener("submit", (ev) => {
             ev.preventDefault();
             void this.handleSubmit();
@@ -542,10 +605,15 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (!this.shadow) {
             return;
         }
-        const mode = this.shadow.getElementById("efw-mode")?.value;
+        const byokToggle = this.shadow.getElementById("efw-byok-toggle");
         const wrap = this.shadow.getElementById("efw-apikey-wrap");
+        const apiKeyInput = this.shadow.getElementById("efw-apikey");
+        const enabled = Boolean(byokToggle?.checked);
         if (wrap) {
-            wrap.hidden = mode !== "byok";
+            wrap.hidden = !enabled;
+        }
+        if (!enabled && apiKeyInput) {
+            apiKeyInput.value = "";
         }
     }
     syncAttributesToForm() {
@@ -553,21 +621,24 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             return;
         }
         const mode = this.getAttribute?.("mode");
-        const provider = this.getAttribute?.("provider");
-        const model = this.getAttribute?.("model");
+        const model = this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
         const label = this.getAttribute?.("label");
-        const modeEl = this.shadow.getElementById("efw-mode");
-        const providerEl = this.shadow.getElementById("efw-provider");
-        const modelEl = this.shadow.getElementById("efw-model");
+        const byokToggle = this.shadow.getElementById("efw-byok-toggle");
+        const badgeEl = this.shadow.getElementById("efw-model-badge");
         const triggerEl = this.shadow.getElementById("efw-default-trigger");
-        if (mode && modeEl)
-            modeEl.value = mode;
-        if (provider && providerEl)
-            providerEl.value = provider;
-        if (model && modelEl)
-            modelEl.value = model;
-        if (label && triggerEl)
+        const titleEl = this.shadow.getElementById("efw-title");
+        if (byokToggle && mode) {
+            byokToggle.checked = mode === "byok";
+        }
+        if (badgeEl) {
+            badgeEl.innerHTML = `Pre-configured model: <strong>${escapeHtml(model)}</strong>`;
+        }
+        if (label && triggerEl) {
             triggerEl.textContent = label;
+        }
+        if (label && titleEl) {
+            titleEl.textContent = label;
+        }
         this.toggleByokVisibility();
     }
     updateContextSummary() {
@@ -578,30 +649,52 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (!metaEl) {
             return;
         }
-        const { featureId, route, selector, consoleErrors } = this.activeContext;
-        metaEl.textContent = `Feature: ${featureId} | Route: ${route} | Target: ${selector} | Console Errors: ${consoleErrors.length}`;
+        const { featureId, route } = this.activeContext;
+        metaEl.textContent = `Feature: ${featureId} · ${route}`;
+    }
+    appendMessage(role, text, opts = {}) {
+        if (!this.shadow)
+            return null;
+        const log = this.shadow.getElementById("efw-messages");
+        if (!log)
+            return null;
+        const bubble = document.createElement("div");
+        bubble.className = `msg msg-${role}${opts.isError ? " msg-error" : ""}`;
+        bubble.textContent = text;
+        if (opts.reviewUrl) {
+            const safeUrl = sanitizeHref(opts.reviewUrl);
+            if (safeUrl) {
+                const br = document.createElement("br");
+                const link = document.createElement("a");
+                link.className = "msg-link";
+                link.href = opts.reviewUrl;
+                link.textContent = "Open Live Preview & Triage →";
+                bubble.appendChild(br);
+                bubble.appendChild(link);
+            }
+        }
+        log.appendChild(bubble);
+        log.scrollTop = log.scrollHeight;
+        return bubble;
     }
     async handleSubmit() {
         if (!this.shadow) {
             return;
         }
         const promptEl = this.shadow.getElementById("efw-prompt");
-        const modeEl = this.shadow.getElementById("efw-mode");
-        const providerEl = this.shadow.getElementById("efw-provider");
-        const modelEl = this.shadow.getElementById("efw-model");
+        const byokToggle = this.shadow.getElementById("efw-byok-toggle");
         const apiKeyEl = this.shadow.getElementById("efw-apikey");
         const submitBtn = this.shadow.getElementById("efw-submit");
-        const statusEl = this.shadow.getElementById("efw-status");
         const prompt = scrubSecrets(promptEl?.value.trim() || "");
         if (!prompt) {
-            this.setStatus(statusEl, "error", "Please describe the refinement before submitting.");
             promptEl?.focus();
             return;
         }
-        const mode = (modeEl?.value === "byok" ? "byok" : "pool");
-        const provider = (providerEl?.value || "ollama");
-        const model = modelEl?.value.trim() || "qwen2.5-coder:7b";
-        const apiKey = mode === "byok" ? apiKeyEl?.value.trim() || undefined : undefined;
+        const byokEnabled = Boolean(byokToggle?.checked);
+        const mode = byokEnabled ? "byok" : "pool";
+        const provider = (this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER);
+        const model = this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
+        const apiKey = byokEnabled ? apiKeyEl?.value.trim() || undefined : undefined;
         const modelConfig = {
             provider,
             model,
@@ -610,6 +703,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         };
         const payload = {
             prompt,
+            history: this.history.slice(-8),
             context: this.activeContext ||
                 captureFeedbackContext({
                     fallbackFeatureId: this.featureId,
@@ -617,9 +711,13 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
                 }),
             modelConfig,
         };
+        this.appendMessage("user", prompt);
+        this.history.push({ role: "user", text: prompt });
+        if (promptEl)
+            promptEl.value = "";
+        const pendingBubble = this.appendMessage("assistant", "Generating isolated preview artifact...");
         if (submitBtn)
             submitBtn.disabled = true;
-        this.setStatus(statusEl, "pending", "Generating isolated runtime artifact...");
         try {
             const response = await fetch(this.endpoint, {
                 method: "POST",
@@ -628,13 +726,16 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             });
             if (!response.ok) {
                 const errBody = await response.text().catch(() => "");
-                this.setStatus(statusEl, "error", `Submission failed (HTTP ${response.status})${errBody ? `: ${scrubSecrets(errBody.slice(0, 160))}` : ""}`);
+                pendingBubble?.remove();
+                this.appendMessage("assistant", `Request failed (HTTP ${response.status})${errBody ? `: ${scrubSecrets(errBody.slice(0, 160))}` : ""}`, { isError: true });
                 return;
             }
             const data = (await response.json().catch(() => ({})));
-            if (promptEl)
-                promptEl.value = "";
-            this.setStatus(statusEl, "success", `Preview artifact created${data.id ? ` (${data.id})` : ""}. Ready for triage.`);
+            pendingBubble?.remove();
+            const replyText = scrubSecrets(data.reply?.trim() ||
+                `Preview artifact ready${data.id ? ` (${data.id})` : ""}.`);
+            this.appendMessage("assistant", replyText, { reviewUrl: data.reviewUrl });
+            this.history.push({ role: "assistant", text: replyText });
             this.dispatchEvent?.(new CustomEvent("exp-feedback-submitted", {
                 detail: { id: data.id, reviewUrl: data.reviewUrl },
                 bubbles: true,
@@ -642,22 +743,14 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
             }));
         }
         catch (err) {
+            pendingBubble?.remove();
             const msg = err instanceof Error ? err.message : String(err);
-            this.setStatus(statusEl, "error", `Network error: ${scrubSecrets(msg)}`);
+            this.appendMessage("assistant", `Network error: ${scrubSecrets(msg)}`, { isError: true });
         }
         finally {
-            // Ephemeral BYOK key is wiped immediately after request completion.
-            if (apiKeyEl)
-                apiKeyEl.value = "";
             if (submitBtn)
                 submitBtn.disabled = false;
         }
-    }
-    setStatus(el, state, message) {
-        if (!el)
-            return;
-        el.dataset.state = state;
-        el.textContent = message;
     }
     bindSelectorTriggers() {
         this.clearSelectorTriggers();

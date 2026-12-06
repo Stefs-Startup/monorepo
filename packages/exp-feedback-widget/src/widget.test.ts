@@ -129,7 +129,7 @@ describe("@cmp/exp-feedback-widget standalone bundle dist/widget.js", () => {
     // Zero framework or node:* imports
     assert.equal(/\bimport\s+/.test(code), false, "Standalone dist/widget.js must have 0 external imports");
 
-    // Shadow DOM, slot trigger, WCAG 2.2 AA markers, BYOK/pool controls
+    // Shadow DOM, slot trigger, WCAG 2.2 AA markers, chat drawer + hidden BYOK settings
     for (const marker of [
       "attachShadow",
       '<slot name="trigger">',
@@ -139,8 +139,11 @@ describe("@cmp/exp-feedback-widget standalone bundle dist/widget.js", () => {
       'aria-live="polite"',
       'ev.key === "Escape"',
       'ev.key === "Tab"',
-      'value="byok"',
-      'value="pool"',
+      'id="efw-settings"',
+      'id="efw-byok-toggle"',
+      'id="efw-apikey-wrap"',
+      'id="efw-messages"',
+      "gemini-2.5-flash",
       "attachFeedbackTrigger",
     ]) {
       assert.ok(code.includes(marker), `Expected dist/widget.js to include ${marker}`);

@@ -44,12 +44,20 @@ interface RawFeedbackContext {
   consoleErrors?: unknown[];
 }
 
+interface RawChatTurn {
+  role?: string;
+  text?: string;
+}
+
 interface RawSubmitPayload {
   featureId?: string;
   prompt?: string;
+  history?: RawChatTurn[];
   context?: RawFeedbackContext;
   modelConfig?: RawModelConfig;
 }
+
+const DEFAULT_MODEL = 'gemini-2.5-flash';
 
 const FEATURE_MANIFESTS: Record<string, GovFeatureManifest> = {
   'gov-top-bar': {
@@ -164,11 +172,13 @@ async function readJsonBody(req: http.IncomingMessage): Promise<{ ok: true; data
 }
 
 interface SynthesizedRefinement {
+  reply: string;
   headline: string;
   badgeText: string;
   accentHex: string;
   rationale: string;
   providerLabel: string;
+  liveModelUsed: boolean;
 }
 
 function pickAccentColor(prompt: string): string {
@@ -180,59 +190,125 @@ function pickAccentColor(prompt: string): string {
   return '#1d4ed8';
 }
 
-async function synthesizeWithOptionalByok(
+function sanitizeHexColor(candidate: unknown, fallbackHex: string): string {
+  if (typeof candidate === 'string' && /^#[0-9a-fA-F]{6}$/.test(candidate.trim())) {
+    return candidate.trim();
+  }
+  return fallbackHex;
+}
+
+function scrubHistoryTurns(rawHistory: RawChatTurn[] | undefined): Array<{ role: 'user' | 'assistant'; text: string }> {
+  if (!Array.isArray(rawHistory)) return [];
+  return rawHistory
+    .slice(-8)
+    .map((turn): { role: 'user' | 'assistant'; text: string } | null => {
+      const text = typeof turn?.text === 'string' ? scrubFeedbackText(turn.text.trim()) : '';
+      if (!text) return null;
+      const role = turn.role === 'assistant' ? 'assistant' : 'user';
+      return { role, text: text.slice(0, 400) };
+    })
+    .filter((t): t is { role: 'user' | 'assistant'; text: string } => t !== null);
+}
+
+async function synthesizeWithGemini(
   manifest: GovFeatureManifest,
   cleanPrompt: string,
   cleanRoute: string,
+  cleanHistory: Array<{ role: 'user' | 'assistant'; text: string }>,
   modelConfig?: RawModelConfig
 ): Promise<SynthesizedRefinement> {
+  const defaultAccent = pickAccentColor(cleanPrompt);
+  const byokKey = modelConfig?.mode === 'byok' && typeof modelConfig.apiKey === 'string' ? modelConfig.apiKey.trim() : '';
+  const envKey = process.env.GEMINI_API_KEY?.trim() || '';
+  const activeApiKey = byokKey || envKey;
+  const targetModel = DEFAULT_MODEL;
+
+  const fallbackReply = activeApiKey
+    ? 'Generated local fallback preview after Gemini request did not complete.'
+    : `Preview artifact ready (local fallback). Set GEMINI_API_KEY or paste your Gemini key in ⚙ Settings to test live ${targetModel}.`;
+
   const fallback: SynthesizedRefinement = {
+    reply: fallbackReply,
     headline: `${manifest.label} — Beta Refinement`,
-    badgeText: 'Deterministic Preview',
-    accentHex: pickAccentColor(cleanPrompt),
+    badgeText: 'Local Preview',
+    accentHex: defaultAccent,
     rationale: `Applied requested change to ${manifest.targetFile} inside fence (${manifest.allowedGlobs.join(', ')}): "${cleanPrompt.slice(0, 180)}"`,
-    providerLabel: modelConfig?.mode === 'byok' && modelConfig.provider ? `${modelConfig.provider} (fallback)` : 'built-in-pool',
+    providerLabel: activeApiKey ? `${targetModel} (fallback)` : `${targetModel} (unconfigured-fallback)`,
+    liveModelUsed: false,
   };
 
-  if (modelConfig?.mode !== 'byok' || !modelConfig.apiKey || !modelConfig.provider) {
+  if (!activeApiKey) {
     return fallback;
   }
 
-  const systemText =
-    `You propose concise UI refinements for a Canadian Government Org Chart slice (${manifest.featureId}). ` +
-    `Respond in 1 short sentence describing the visual adjustment.`;
-  const userText = `Route: ${cleanRoute}\nFeature: ${manifest.label}\nRequested change: ${cleanPrompt}`;
+  const contents = [
+    ...cleanHistory.map((turn) => ({
+      role: turn.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: turn.text }],
+    })),
+    {
+      role: 'user',
+      parts: [{
+        text: `Route: ${cleanRoute}\nFeature: ${manifest.label} (${manifest.targetFile})\nUser request: ${cleanPrompt}`,
+      }],
+    },
+  ];
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8_000);
+    const timer = setTimeout(() => controller.abort(), 12_000);
     try {
-      if (modelConfig.provider === 'openai') {
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`,
+        {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${modelConfig.apiKey}`,
+            'x-goog-api-key': activeApiKey,
           },
           body: JSON.stringify({
-            model: modelConfig.model || 'gpt-4o-mini',
-            messages: [
-              { role: 'system', content: systemText },
-              { role: 'user', content: userText },
-            ],
-            max_tokens: 90,
+            systemInstruction: {
+              parts: [{
+                text:
+                  `You are a UI refinement assistant for the Canadian Government Org Chart (${manifest.featureId}, fenced to ${manifest.targetFile}). ` +
+                  `Return ONLY JSON with keys: "reply" (concise 1-2 sentence chat reply), "headline" (short title <= 60 chars), "accentHex" (valid #RRGGBB color), and "summary" (1-sentence implementation note <= 180 chars).`,
+              }],
+            },
+            contents,
+            generationConfig: {
+              temperature: 0.3,
+              maxOutputTokens: 256,
+              responseMimeType: 'application/json',
+            },
           }),
           signal: controller.signal,
-        });
-        if (res.ok) {
-          const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-          const text = scrubFeedbackText(json.choices?.[0]?.message?.content?.trim() || '');
-          if (text) {
+        }
+      );
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+        if (rawText) {
+          let parsed: { reply?: string; headline?: string; accentHex?: string; summary?: string } = {};
+          try {
+            parsed = JSON.parse(rawText) as typeof parsed;
+          } catch {
+            parsed = { reply: rawText, summary: rawText };
+          }
+          const cleanReply = scrubFeedbackText((parsed.reply || rawText).trim()).slice(0, 280);
+          const cleanSummary = scrubFeedbackText((parsed.summary || cleanReply).trim()).slice(0, 220);
+          const cleanHeadline = scrubFeedbackText((parsed.headline || fallback.headline).trim()).slice(0, 80);
+          if (cleanReply) {
             return {
-              ...fallback,
-              badgeText: `BYOK (${modelConfig.model || 'openai'})`,
-              rationale: text.slice(0, 220),
-              providerLabel: `openai:${modelConfig.model || 'gpt-4o-mini'}`,
+              reply: cleanReply,
+              headline: cleanHeadline || fallback.headline,
+              badgeText: `Live ${targetModel}`,
+              accentHex: sanitizeHexColor(parsed.accentHex, defaultAccent),
+              rationale: cleanSummary || cleanReply,
+              providerLabel: byokKey ? `byok:${targetModel}` : `pool:${targetModel}`,
+              liveModelUsed: true,
             };
           }
         }
@@ -241,7 +317,7 @@ async function synthesizeWithOptionalByok(
       clearTimeout(timer);
     }
   } catch {
-    // Fall back safely without surfacing API key or blocking beta preview generation.
+    // Fall back cleanly without exposing activeApiKey.
   }
 
   return fallback;
@@ -534,7 +610,8 @@ export async function handleFeedbackRequest(
 
     const cleanRoute = scrubFeedbackText(payload.context?.route ?? '/');
     const cleanSelector = scrubFeedbackText(payload.context?.cssSelector ?? '');
-    const synth = await synthesizeWithOptionalByok(manifest, cleanPrompt, cleanRoute, payload.modelConfig);
+    const cleanHistory = scrubHistoryTurns(payload.history);
+    const synth = await synthesizeWithGemini(manifest, cleanPrompt, cleanRoute, cleanHistory, payload.modelConfig);
 
     const id = `art-${crypto.randomBytes(5).toString('hex')}`;
     const artifactDir = path.join(root, id);
@@ -567,6 +644,9 @@ export async function handleFeedbackRequest(
     sendJson(res, 201, {
       id,
       artifactId: id,
+      reply: synth.reply,
+      model: DEFAULT_MODEL,
+      liveModelUsed: synth.liveModelUsed,
       status: meta.status,
       featureId: meta.featureId,
       previewUrl: meta.previewUrl,
