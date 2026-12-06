@@ -3,6 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDb, initDb, listChangeEvents } from './db.js';
+import { handleFeedbackRequest } from './feedback.js';
 import { getAvailableCountries, getCountryData } from './registry.js';
 import { startDailyScheduler } from './scheduler.js';
 import { fetchBillSupportersDetail, fetchMemberCareerHistory } from './sources/canada.js';
@@ -326,6 +327,10 @@ export function createApiServer(options: ApiServerOptions = {}): http.Server {
         sendJson(res, 200, detail, {
           'Cache-Control': 'public, max-age=300, stale-while-revalidate=600',
         });
+        return;
+      }
+
+      if (await handleFeedbackRequest(req, res, pathname, url.searchParams)) {
         return;
       }
 
