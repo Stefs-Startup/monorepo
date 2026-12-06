@@ -283,8 +283,16 @@ export function parseModelPatchResponse(rawText: string): ParsedModelPatch | nul
   if (!trimmed) {
     return null;
   }
-  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidateJson = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  let candidateJson = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  if (!candidateJson.startsWith('{')) {
+    const firstBrace = candidateJson.indexOf('{');
+    const lastBrace = candidateJson.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      candidateJson = candidateJson.slice(firstBrace, lastBrace + 1);
+    }
+  }
 
   let parsed: unknown;
   try {
@@ -299,25 +307,44 @@ export function parseModelPatchResponse(rawText: string): ParsedModelPatch | nul
     reasoning?: unknown;
     reply?: unknown;
     edits?: unknown;
+    changes?: unknown;
   };
 
   const reasoning = scrubFeedbackText(typeof obj.reasoning === 'string' ? obj.reasoning.trim() : '');
   const reply = scrubFeedbackText(typeof obj.reply === 'string' ? obj.reply.trim() : '');
-  const rawEdits = Array.isArray(obj.edits) ? obj.edits : [];
+  const rawEdits = Array.isArray(obj.edits)
+    ? obj.edits
+    : Array.isArray(obj.changes)
+      ? obj.changes
+      : [];
   const edits: PatchEdit[] = [];
 
   for (const entry of rawEdits) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const item = entry as {
       file?: unknown;
+      path?: unknown;
       search?: unknown;
+      old?: unknown;
       replace?: unknown;
+      new?: unknown;
       append?: unknown;
     };
-    const file = typeof item.file === 'string' ? item.file.trim() : '';
-    const replace = typeof item.replace === 'string' ? scrubFeedbackText(item.replace) : '';
+    const file =
+      typeof item.file === 'string'
+        ? item.file.trim()
+        : typeof item.path === 'string'
+          ? item.path.trim()
+          : '';
+    const replaceRaw = typeof item.replace === 'string' ? item.replace : typeof item.new === 'string' ? item.new : '';
+    const replace = scrubFeedbackText(replaceRaw);
     const append = item.append === true;
-    const search = typeof item.search === 'string' ? item.search : undefined;
+    const search =
+      typeof item.search === 'string'
+        ? item.search
+        : typeof item.old === 'string'
+          ? item.old
+          : undefined;
     if (!file || (!append && typeof search !== 'string')) continue;
     if (!append && !search) continue;
     edits.push({

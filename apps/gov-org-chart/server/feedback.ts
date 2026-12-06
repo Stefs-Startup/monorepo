@@ -534,6 +534,8 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
         metrics.outputTokens = rawResponse.outputTokens;
       }
 
+      const parsed = parseModelPatchResponse(rawCompletion);
+
       recordFeedbackEvent(root, {
         jobId,
         event: 'llm.response',
@@ -545,20 +547,26 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
           promptTokens: metrics.promptTokens ?? null,
           thoughtsTokens: metrics.thoughtsTokens ?? null,
           outputTokens: metrics.outputTokens ?? null,
+          parsedOk: Boolean(parsed),
+          editCount: parsed?.edits.length ?? 0,
         },
       });
 
-      const parsed = parseModelPatchResponse(rawCompletion);
       if (!parsed || parsed.edits.length === 0) {
         steps[1].status = 'failed';
         steps[1].durationMs = llmMs;
-        metrics.errorCode = 'empty_patch';
-        emit('Model did not produce structured code edits');
-        throw new PipelineError(
-          422,
-          'empty_patch',
-          `The model (${DEFAULT_MODEL}, finishReason=${metrics.finishReason ?? 'UNKNOWN'}) did not produce structured source edits.`
-        );
+        lastCompilerError =
+          'Your previous JSON output did not contain any valid { file, search, replace } or { file, append: true, replace } edits. Return ONLY valid JSON matching the exact schema with at least 1 concrete source edit.';
+        if (attempt === 2) {
+          metrics.errorCode = 'empty_patch';
+          emit('Model did not produce structured code edits');
+          throw new PipelineError(
+            422,
+            'empty_patch',
+            `The model (${DEFAULT_MODEL}, finishReason=${metrics.finishReason ?? 'UNKNOWN'}) did not produce structured source edits after retry.`
+          );
+        }
+        continue;
       }
 
       for (const edit of parsed.edits) {
