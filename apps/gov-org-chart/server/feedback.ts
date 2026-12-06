@@ -57,7 +57,7 @@ interface RawSubmitPayload {
   modelConfig?: RawModelConfig;
 }
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 const FEATURE_MANIFESTS: Record<string, GovFeatureManifest> = {
   'gov-top-bar': {
@@ -108,6 +108,7 @@ export function scrubFeedbackText(input: string): string {
     .replace(/sk-ant-[A-Za-z0-9_-]{6,}/g, '[REDACTED_ANTHROPIC_KEY]')
     .replace(/sk-(?:proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{6,}/g, '[REDACTED_API_KEY]')
     .replace(/AIza[0-9A-Za-z_-]{12,}/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/AQ\.[A-Za-z0-9._-]{12,}/g, '[REDACTED_GEMINI_KEY]')
     .replace(/(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}/g, '[REDACTED_GITHUB_TOKEN]')
     .replace(/github_pat_[A-Za-z0-9_]{10,}/g, '[REDACTED_GITHUB_TOKEN]')
     .replace(/(api[_-]?key\s*[:=]\s*["']?)[A-Za-z0-9._-]{6,}/gi, '$1[REDACTED_KEY]')

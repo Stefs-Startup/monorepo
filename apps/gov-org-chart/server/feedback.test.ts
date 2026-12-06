@@ -56,7 +56,7 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
           modelConfig: {
             mode: 'pool',
             provider: 'gemini',
-            model: 'gemini-2.5-flash',
+            model: 'gemini-3.5-flash-lite',
           },
         }),
       });
@@ -73,7 +73,7 @@ describe('gov-org-chart /__feedback runtime artifact endpoints', () => {
       };
       expect(created.featureId).toBe('gov-org-view');
       expect(created.status).toBe('pending_review');
-      expect(created.model).toBe('gemini-2.5-flash');
+      expect(created.model).toBe('gemini-3.5-flash-lite');
       expect(created.liveModelUsed).toBe(false);
       expect(created.reply).toContain('GEMINI_API_KEY');
 

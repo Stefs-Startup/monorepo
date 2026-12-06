@@ -143,7 +143,7 @@ describe("@cmp/exp-feedback-widget standalone bundle dist/widget.js", () => {
       'id="efw-byok-toggle"',
       'id="efw-apikey-wrap"',
       'id="efw-messages"',
-      "gemini-2.5-flash",
+      "gemini-3.5-flash-lite",
       "attachFeedbackTrigger",
     ]) {
       assert.ok(code.includes(marker), `Expected dist/widget.js to include ${marker}`);

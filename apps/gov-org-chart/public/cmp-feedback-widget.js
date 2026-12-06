@@ -194,7 +194,7 @@ export function captureFeedbackContext(input) {
 export const WIDGET_TAG_NAME = "exp-feedback-widget";
 export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
 export const DEFAULT_MODEL_PROVIDER = "gemini";
-export const DEFAULT_MODEL_NAME = "gemini-2.5-flash";
+export const DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite";
 function escapeHtml(text) {
     return text
         .replace(/&/g, "&amp;")

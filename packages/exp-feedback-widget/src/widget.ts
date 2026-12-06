@@ -11,7 +11,7 @@ import { captureFeedbackContext, ConsoleErrorRing } from "./context.js";
 export const WIDGET_TAG_NAME = "exp-feedback-widget";
 export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = "gemini";
-export const DEFAULT_MODEL_NAME = "gemini-2.5-flash";
+export const DEFAULT_MODEL_NAME = "gemini-3.5-flash-lite";
 
 interface ChatMessage {
   role: "user" | "assistant";
