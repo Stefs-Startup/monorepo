@@ -1,0 +1,15 @@
+spring:
+  h2:
+    console:
+      enabled: false
+  jpa:
+    show-sql: false
+
+management:
+  endpoint:
+    health:
+      show-details: never
+
+app:
+  environment: prod
+  greeting: Hello from the prod profile!

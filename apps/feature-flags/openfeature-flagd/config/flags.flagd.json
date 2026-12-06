@@ -1,0 +1,99 @@
+{
+  "$schema": "https://flagd.dev/schema/v0/flags.json",
+  "flags": {
+    "task-summary-banner": {
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "on"
+    },
+    "task-priority-sorting": {
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off",
+      "targeting": {
+        "if": [
+          {
+            "==": [
+              { "var": "tier" },
+              "enterprise"
+            ]
+          },
+          "on",
+          {
+            "and": [
+              {
+                "ends_with": [
+                  { "var": "email" },
+                  "@beta.org"
+                ]
+              },
+              {
+                "if": [
+                  { "var": "targetingKey" },
+                  true,
+                  { "!!": [{ "var": "userId" }] }
+                ]
+              }
+            ]
+          },
+          {
+            "fractional": [
+              {
+                "if": [
+                  { "var": "targetingKey" },
+                  { "cat": [{ "var": "$flagd.flagKey" }, { "var": "targetingKey" }] },
+                  { "cat": [{ "var": "$flagd.flagKey" }, { "var": "userId" }] }
+                ]
+              },
+              ["on", 50],
+              ["off", 50]
+            ]
+          },
+          null
+        ]
+      }
+    },
+    "beta-bulk-complete": {
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off"
+    },
+    "welcome-message": {
+      "state": "ENABLED",
+      "variants": {
+        "default": "Welcome to Feature Flags Lab!",
+        "enterprise": "Welcome, Enterprise Partner! Priority task sorting is active.",
+        "beta": "Welcome to the Beta Program! Early access features are being rolled out."
+      },
+      "defaultVariant": "default",
+      "targeting": {
+        "if": [
+          {
+            "==": [
+              { "var": "tier" },
+              "enterprise"
+            ]
+          },
+          "enterprise",
+          {
+            "==": [
+              { "var": "tier" },
+              "beta"
+            ]
+          },
+          "beta",
+          null
+        ]
+      }
+    }
+  }
+}

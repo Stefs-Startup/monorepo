@@ -1,0 +1,14 @@
+services:
+  flagd:
+    image: ghcr.io/open-feature/flagd:latest
+    command:
+      - start
+      - --uri
+      - file:/etc/flagd/flags.flagd.json
+    ports:
+      - "8013:8013"
+      - "8014:8014"
+      - "8015:8015"
+    volumes:
+      - ./config/flags.flagd.json:/etc/flagd/flags.flagd.json:ro
+    restart: unless-stopped

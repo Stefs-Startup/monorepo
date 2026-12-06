@@ -1,0 +1,5 @@
+app:
+  feature-flags:
+    resolver: rpc
+    host: localhost
+    port: 8013

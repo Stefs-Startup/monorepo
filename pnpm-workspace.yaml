@@ -31,6 +31,8 @@ packages:
   - 'apps/*'
   - '!apps/pulse'
   - '!apps/pulse/**'
+  - '!apps/feature-flags'
+  - '!apps/feature-flags/**'
 
   # Shared libraries consumed by apps and other packages.
   # Examples: ui components, utility functions, shared types, config presets.
