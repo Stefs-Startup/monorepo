@@ -481,6 +481,7 @@ export function buildSourceContextPrompt(params: {
   synthesizedPrompt?: string;
   retentionStrategy?: string;
   compilerError?: string;
+  previousEdits?: PatchEdit[];
 }): string {
   const fileBlocks = params.files
     .map((f) => {
@@ -500,8 +501,13 @@ export function buildSourceContextPrompt(params: {
   }
   const strategySection = strategyLines.length > 0 ? `\n${strategyLines.join('\n\n')}\n` : '';
 
+  const prevEditsText =
+    params.previousEdits && params.previousEdits.length > 0
+      ? `\nYour previous edits that caused the error (against line numbers of the patched file):\n${JSON.stringify(params.previousEdits, null, 2).slice(0, 6000)}\n`
+      : '';
+
   const errorSection = params.compilerError
-    ? `\n\nPREVIOUS PATCH FAILED COMPILATION/VALIDATION. FIX THIS ERROR CAREFULLY:\n${scrubFeedbackText(params.compilerError).slice(0, 2000)}\n`
+    ? `\n\nPREVIOUS PATCH FAILED COMPILATION/VALIDATION. FIX THIS ERROR CAREFULLY AND RETURN COMPLETE CORRECTED EDITS AGAINST THE ORIGINAL SOURCE FILES ABOVE:\n${scrubFeedbackText(params.compilerError).slice(0, 2000)}${prevEditsText}\n`
     : '';
 
   return [

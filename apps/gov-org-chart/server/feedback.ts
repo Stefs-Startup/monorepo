@@ -28,6 +28,7 @@ import {
   type GovFeatureManifest,
   type JobProgressStep,
   type ParsedModelPatch,
+  type PatchEdit,
   type SubmittedFeedbackReport,
 } from './feedback-core.js';
 import {
@@ -536,6 +537,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
   const systemInstruction = buildPatchSystemInstruction(manifest);
 
   let lastCompilerError: string | undefined;
+  let lastFailedEdits: PatchEdit[] | undefined;
   let finalParsed: ParsedModelPatch | null = null;
   let finalBuild: { changedFiles: string[]; patchDiff: string } | null = null;
   let healed = false;
@@ -565,6 +567,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
         synthesizedPrompt: params.synthesizedPrompt,
         retentionStrategy: params.retentionStrategy,
         compilerError: lastCompilerError,
+        previousEdits: lastFailedEdits,
       });
       metrics.promptChars = userPrompt.length;
 
@@ -740,6 +743,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
         throw new PipelineError(422, 'fence_violation', buildOutcome.error || 'Fence violation');
       }
 
+      lastFailedEdits = parsed.edits;
       lastCompilerError = scrubFeedbackText(buildOutcome.error || 'Build failed');
       if (attempt === 2) {
         fs.rmSync(artifactDir, { recursive: true, force: true });
