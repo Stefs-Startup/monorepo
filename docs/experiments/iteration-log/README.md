@@ -39,3 +39,4 @@ Every entry evaluates a cycle through two lenses and closes with an investor-sty
 | Cycle | Dates | Wall-Clock | Build→User Cycles | User-Found Defects | Outcome | Verdict |
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
 | **[EXP-004: `YTMusicBar` (macOS YouTube Music Menu Bar Player)](./2026-11-exp-004-ytm-menubar.md)** | 2026-11-12 – 2026-11-13 | ~10h 40m (overnight; ~48m active) | 4 | 4 | `PARKED` (code committed at `apps/ytm-menubar/`) | Conditional — back only if next cycle isolates session persistence or pivots to an existing-browser bridge |
+| **[EXP-005: Sovereign Autocomplete Mesh](./2026-12-exp-005-autocomplete-mesh.md)** | 2026-12-02 | ~7m (autonomous swarm) | 0 (MLP ready) | 0 | `ACTIVE` / `MLP READY` (awaiting human Accessibility/UI verification) | Yes — all automated gates passed (`0.48ms` UDS RTT, `221.55ms` 20MB sync, `0` swap drops); run `./scripts/run-mlp.sh` with Accessibility enabled next |

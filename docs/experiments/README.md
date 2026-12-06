@@ -20,6 +20,7 @@ These experiments are currently running or proposed. No code from these experime
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **EXP-001** | *Example: Backstage Self-Registration* | `45.5` | @sheldoncrosss | 2026-06-01 | `ACTIVE` |
 | **EXP-003** | **[[STE-16] Target Persona Dogfooding Experiment](active/exp-003-target-persona.md)** | `90.0` | @sheldoncrosss | 2026-06-01 | `ACTIVE` |
+| **EXP-005** | **[[STE-68] Sovereign Autocomplete Mesh](active/exp-005-sovereign-autocomplete-mesh.md)** ([Linear](https://linear.app/stefswork/issue/STE-68/exp-005-sovereign-cross-platform-autocomplete-mesh-macos-mlp)) | `34.0` | @sheldoncrosss | 2026-12-16 | `ACTIVE` |
 
 ---
 

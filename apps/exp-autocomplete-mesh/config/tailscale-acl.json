@@ -1,0 +1,27 @@
+{
+  "tagOwners": {
+    "tag:autocomplete-mesh": ["autogroup:member"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:autocomplete-mesh"],
+      "dst": ["tag:autocomplete-mesh:9098"]
+    }
+  ],
+  "grants": [
+    {
+      "src": ["tag:autocomplete-mesh"],
+      "dst": ["tag:autocomplete-mesh"],
+      "ip": ["tcp:9098"],
+      "app": {
+        "autocomplete.mesh/sync": [
+          {
+            "maxChunkBytes": 1048576,
+            "allowAdapterHotSwap": true
+          }
+        ]
+      }
+    }
+  ]
+}

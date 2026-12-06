@@ -7,6 +7,11 @@ nav:
       - '0001: pnpm Workspaces': adr/0001-use-pnpm-workspaces.md
       - '0002: Monorepo vs Polyrepo': adr/0002-monorepo-over-polyrepo.md
       - '0003: Monorepo CI/CD & Dependabot': adr/0003-monorepo-ci-cd-and-dependabot.md
+  - RFCs:
+      - Overview: rfc/README.md
+      - 'RFC-0001: macOS Onboarding & TCC UX': rfc/RFC-0001-macos-onboarding-and-tcc-ux.md
+      - 'RFC-0002: Local AI Desktop Privacy & Guardrails': rfc/RFC-0002-local-ai-desktop-privacy-and-guardrails.md
+      - 'RFC-0003: Tiny Transformer & Confidence Gating': rfc/RFC-0003-tiny-transformer-confidence-gated-autocomplete.md
   - Local Validation (CI Parity): local-validation.md
   - Agentic Software Factory:
       - Overview: software-factory/README.md
@@ -52,6 +57,8 @@ nav:
               - Developer Persona: experiments/active/exp-003-target-persona/documentation/developer-persona.md
               - Platform Lead: experiments/active/exp-003-target-persona/documentation/lead-persona.md
               - ICP Framework: experiments/active/exp-003-target-persona/documentation/icp-framework.md
+          - 'EXP-005: Sovereign Autocomplete Mesh':
+              - Proposal & Log: experiments/active/exp-005-sovereign-autocomplete-mesh.md
       - Archived Experiments:
           - 'EXP-002: Market Audit':
               - Proposal & Log: experiments/active/exp-002-market-audit.md
