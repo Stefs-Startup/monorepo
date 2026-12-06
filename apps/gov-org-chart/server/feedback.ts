@@ -88,6 +88,7 @@ export interface ModelCallParams {
   timeoutMs?: number;
   thinkingBudget?: number;
   maxOutputTokens?: number;
+  responseSchema?: Record<string, unknown>;
 }
 
 export interface ModelCallMetadata {
@@ -229,6 +230,68 @@ async function readJsonBody(
   }
 }
 
+const PATCH_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: 'OBJECT',
+  required: ['reasoning', 'reply', 'edits'],
+  properties: {
+    reasoning: { type: 'STRING' },
+    reply: { type: 'STRING' },
+    edits: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        required: ['file', 'replace'],
+        properties: {
+          file: { type: 'STRING' },
+          search: { type: 'STRING' },
+          replace: { type: 'STRING' },
+          append: { type: 'BOOLEAN' },
+        },
+      },
+    },
+  },
+};
+
+const ANALYSIS_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: 'OBJECT',
+  required: ['sentiment', 'category', 'severity', 'retentionInsight', 'reply', 'synthesizedPrompt', 'bugReportDraft'],
+  properties: {
+    sentiment: {
+      type: 'OBJECT',
+      required: ['polarity', 'score', 'summary'],
+      properties: {
+        polarity: { type: 'STRING' },
+        score: { type: 'NUMBER' },
+        summary: { type: 'STRING' },
+        signals: { type: 'ARRAY', items: { type: 'STRING' } },
+      },
+    },
+    category: { type: 'STRING' },
+    severity: { type: 'STRING' },
+    retentionInsight: {
+      type: 'OBJECT',
+      required: ['problem', 'stickinessStrategy', 'expectedImpact'],
+      properties: {
+        problem: { type: 'STRING' },
+        stickinessStrategy: { type: 'STRING' },
+        expectedImpact: { type: 'STRING' },
+      },
+    },
+    reply: { type: 'STRING' },
+    synthesizedPrompt: { type: 'STRING' },
+    bugReportDraft: {
+      type: 'OBJECT',
+      required: ['title', 'summary', 'stepsOrContext', 'recommendedFix'],
+      properties: {
+        title: { type: 'STRING' },
+        summary: { type: 'STRING' },
+        stepsOrContext: { type: 'STRING' },
+        recommendedFix: { type: 'STRING' },
+      },
+    },
+  },
+};
+
 async function callGeminiModel(params: ModelCallParams): Promise<ModelCallMetadata> {
   const timeoutMs = params.timeoutMs ?? resolveLlmTimeoutMs();
   const controller = new AbortController();
@@ -256,6 +319,7 @@ async function callGeminiModel(params: ModelCallParams): Promise<ModelCallMetada
             temperature: 0.2,
             maxOutputTokens: params.maxOutputTokens ?? 8192,
             responseMimeType: 'application/json',
+            ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
             thinkingConfig: {
               thinkingBudget: params.thinkingBudget ?? GEMINI_THINKING_BUDGET,
             },
@@ -309,7 +373,8 @@ function buildPatchSystemInstruction(manifest: GovFeatureManifest): string {
     `Strict code rules:`,
     `- Never use unsafe TypeScript "any" casts or ts-ignore comments. Preserve all existing component prop interfaces and exports.`,
     `- Use valid React 19 TSX syntax and accessible WCAG 2.2 AA contrast.`,
-    `- When editing TSX files, provide exact verbatim "search" strings that exist in the file and minimal clean "replace" strings.`,
+    `- Keep changes high-impact yet surgical (1-4 concise edits total) rather than rewriting huge files.`,
+    `- When editing TSX files, provide exact verbatim "search" strings that exist in the file and clean "replace" strings.`,
     `- When adding CSS rules to "apps/gov-org-chart/src/styles.css", prefer { "file": "apps/gov-org-chart/src/styles.css", "append": true, "replace": "..." } so your new rules cleanly override earlier styles without search mismatches.`,
     `Return ONLY valid JSON with exact keys:`,
     `{`,
@@ -523,6 +588,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
           systemInstruction,
           userPrompt,
           timeoutMs,
+          responseSchema: PATCH_RESPONSE_SCHEMA,
         });
       } catch (llmErr) {
         const llmMs = Date.now() - s2Start;
@@ -558,6 +624,15 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
       }
 
       const parsed = parseModelPatchResponse(rawCompletion);
+      let parseErrMsg: string | null = null;
+      if (!parsed) {
+        try {
+          JSON.parse(rawCompletion.trim());
+          parseErrMsg = 'Missing reply or edits array';
+        } catch (jsonErr) {
+          parseErrMsg = jsonErr instanceof Error ? jsonErr.message.slice(0, 120) : 'JSON parse failure';
+        }
+      }
 
       recordFeedbackEvent(root, {
         jobId,
@@ -572,6 +647,7 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
           outputTokens: metrics.outputTokens ?? null,
           parsedOk: Boolean(parsed),
           editCount: parsed?.edits.length ?? 0,
+          ...(parseErrMsg ? { parseError: parseErrMsg } : {}),
         },
       });
 
@@ -985,6 +1061,7 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
           timeoutMs,
           thinkingBudget: 1024,
           maxOutputTokens: 4096,
+          responseSchema: ANALYSIS_RESPONSE_SCHEMA,
         });
         const rawText = typeof rawResp === 'string' ? rawResp : rawResp.text;
         const parsed = parseFeatureAnalysisResponse(
