@@ -1,8 +1,20 @@
+export type FeatureCustomizabilityLevel = 'full_prototype' | 'layout_and_style' | 'copy_only';
+
+export interface GovFeatureCustomizability {
+  level: FeatureCustomizabilityLevel;
+  allowSimulatedData: boolean;
+  guardrails: string[];
+  suggestedPrompts: string[];
+}
+
 export interface GovFeatureManifest {
   featureId: string;
   label: string;
+  description: string;
+  selector: string;
   targetFile: string;
   allowedGlobs: string[];
+  customizability: GovFeatureCustomizability;
 }
 
 export type ArtifactStatus = 'pending_review' | 'accepted' | 'rejected';
@@ -164,30 +176,72 @@ export const FEATURE_MANIFESTS: Record<string, GovFeatureManifest> = {
   'gov-top-bar': {
     featureId: 'gov-top-bar',
     label: 'Top Bar & Filters',
+    description: 'Header branding, country switcher, view-mode tabs, search bar, and responsibility/branch filters.',
+    selector: '[data-feature-id="gov-top-bar"]',
     targetFile: 'apps/gov-org-chart/src/components/TopBar.tsx',
     allowedGlobs: [
       'apps/gov-org-chart/src/components/TopBar.tsx',
       'apps/gov-org-chart/src/styles.css',
     ],
+    customizability: {
+      level: 'full_prototype',
+      allowSimulatedData: true,
+      guardrails: [
+        'Preserve TopBarProps signature and all existing search/branch/topic/viewMode callbacks.',
+        'Keep header controls responsive and WCAG 2.2 AA contrast compliant.',
+      ],
+      suggestedPrompts: [
+        'Add quick preset filter chips like "Cabinet Priorities" or "Close Votes"',
+        'Highlight active filters with live match counts & Canadian crimson styling',
+      ],
+    },
   },
   'gov-org-view': {
     featureId: 'gov-org-view',
     label: 'Org Chart Workspace',
+    description: 'Main Cabinet Hub feed, interactive Visual Map, Legislative Radar, and Branch hierarchy columns.',
+    selector: '[data-feature-id="gov-org-view"]',
     targetFile: 'apps/gov-org-chart/src/views/CabinetHubView.tsx',
     allowedGlobs: [
       'apps/gov-org-chart/src/views/**',
       'apps/gov-org-chart/src/components/TopBar.tsx',
       'apps/gov-org-chart/src/styles.css',
     ],
+    customizability: {
+      level: 'full_prototype',
+      allowSimulatedData: true,
+      guardrails: [
+        'Preserve GovViewProps interface compatibility across CabinetHubView, VisualMapView, and BranchColumnsView.',
+        'Clearly badge any client-side simulated/demo metrics or estimators as Demo.',
+      ],
+      suggestedPrompts: [
+        'Add a "How Does This Bill Affect Me?" province impact simulator on feed cards',
+        'Turn the live feed into a high-energy Civic Momentum Pulse with polls & streaks',
+      ],
+    },
   },
   'gov-inspector': {
     featureId: 'gov-inspector',
     label: 'Detail Inspector Panel',
+    description: 'Right-hand slide-out panel showing selected MP/Senator career history, sponsored bills, updates, and news.',
+    selector: '[data-feature-id="gov-inspector"]',
     targetFile: 'apps/gov-org-chart/src/components/InspectorPanel.tsx',
     allowedGlobs: [
       'apps/gov-org-chart/src/components/InspectorPanel.tsx',
       'apps/gov-org-chart/src/styles.css',
     ],
+    customizability: {
+      level: 'full_prototype',
+      allowSimulatedData: true,
+      guardrails: [
+        'Preserve InspectorPanel prop contract and accessible tab navigation.',
+        'Do not fabricate official factual claims without marking simulated extras as Demo.',
+      ],
+      suggestedPrompts: [
+        'Add an interactive "Key Voting Alignment" scorecard for each member',
+        'Add one-click bill comparison & plain-language explainer summary in the inspector',
+      ],
+    },
   },
 };
 
@@ -512,8 +566,10 @@ export function buildSourceContextPrompt(params: {
 
   return [
     `Active route: ${params.route || '/'}`,
-    `Triggered selector: ${params.cssSelector || '(widget)'}`,
-    `Feature fence (${params.manifest.featureId} - ${params.manifest.label}):`,
+    `Triggered selector: ${params.cssSelector || params.manifest.selector}`,
+    `Feature fence (${params.manifest.featureId} - ${params.manifest.label}): ${params.manifest.description}`,
+    `Developer customizability contract: level=${params.manifest.customizability.level}, allowSimulatedData=${params.manifest.customizability.allowSimulatedData}`,
+    `Developer guardrails:\n${params.manifest.customizability.guardrails.map((g) => `- ${g}`).join('\n')}`,
     `Allowed paths: ${params.manifest.allowedGlobs.join(', ')}`,
     `Recent turns: ${params.history.length > 0 ? params.history.map((h) => `${h.role}: ${h.text}`).join(' | ') : '(first turn)'}`,
     strategySection,
@@ -554,8 +610,10 @@ export function buildAnalysisContextPrompt(params: {
 
   return [
     `Active route: ${params.route || '/'}`,
-    `Triggered selector: ${params.cssSelector || '(widget)'}`,
-    `Fenced feature: ${params.manifest.featureId} (${params.manifest.label})`,
+    `Triggered selector: ${params.cssSelector || params.manifest.selector}`,
+    `Fenced feature: ${params.manifest.featureId} (${params.manifest.label}) — ${params.manifest.description}`,
+    `Developer customizability contract: level=${params.manifest.customizability.level}, allowSimulatedData=${params.manifest.customizability.allowSimulatedData}`,
+    `Developer guardrails:\n${params.manifest.customizability.guardrails.map((g) => `- ${g}`).join('\n')}`,
     `Editable files in fence: ${params.files.map((f) => f.relPath).join(', ')}`,
     `Recent chat turns: ${params.history.length > 0 ? params.history.map((h) => `${h.role}: ${h.text}`).join(' | ') : '(first turn)'}`,
     `Recent console errors:\n${errorsText}`,

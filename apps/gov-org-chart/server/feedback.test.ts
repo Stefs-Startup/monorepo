@@ -615,6 +615,21 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
 
     const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
     try {
+      // 0. Discover customizable feature manifests via /__feedback/features
+      const featuresRes = await fetch(`${srv.baseUrl}/__feedback/features`);
+      expect(featuresRes.status).toBe(200);
+      const featuresJson = (await featuresRes.json()) as {
+        features: Array<{
+          featureId: string;
+          customizability: { level: string; guardrails: string[]; suggestedPrompts: string[] };
+        }>;
+      };
+      expect(featuresJson.features.length).toBe(3);
+      const topBarFeat = featuresJson.features.find((f) => f.featureId === 'gov-top-bar');
+      expect(topBarFeat?.customizability.level).toBe('full_prototype');
+      expect(topBarFeat?.customizability.guardrails.length).toBeGreaterThan(0);
+      expect(topBarFeat?.customizability.suggestedPrompts.length).toBeGreaterThan(0);
+
       // 1. Analyze sentiment & retention
       const analyzeRes = await fetch(`${srv.baseUrl}/__feedback/analyze`, {
         method: 'POST',
@@ -671,6 +686,8 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
       expect(jobRes.status).toBe(201);
       expect(seenGenPrompt).toContain('Synthesized generation brief');
       expect(seenGenPrompt).toContain('Pin sticky quick-filter pills');
+      expect(seenGenPrompt).toContain('Developer customizability contract');
+      expect(seenGenPrompt).toContain('Preserve TopBarProps signature');
     } finally {
       await srv.close();
     }

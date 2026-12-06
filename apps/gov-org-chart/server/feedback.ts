@@ -995,6 +995,11 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
     const method = req.method ?? 'GET';
     const root = resolveArtifactsRoot();
 
+    if (method === 'GET' && pathname === '/__feedback/features') {
+      sendJson(res, 200, { features: Object.values(FEATURE_MANIFESTS) });
+      return true;
+    }
+
     // 0. Sentiment & Retention Analysis endpoint (research before generate-vs-report choice)
     if (method === 'POST' && pathname === '/__feedback/analyze') {
       const bodyResult = await readJsonBody(req);

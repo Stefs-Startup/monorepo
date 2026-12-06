@@ -16,6 +16,19 @@ const CHAT_STORAGE_KEY = "cmp_feedback_chat_v1";
 const OPEN_STORAGE_KEY = "cmp_feedback_open_v1";
 const DEV_MODE_STORAGE_KEY = "cmp_feedback_dev_mode_v1";
 
+interface FeatureManifestMeta {
+  featureId: string;
+  label: string;
+  description?: string;
+  selector?: string;
+  customizability?: {
+    level?: string;
+    allowSimulatedData?: boolean;
+    guardrails?: string[];
+    suggestedPrompts?: string[];
+  };
+}
+
 interface ChatMessage {
   role: "user" | "assistant";
   text: string;
@@ -185,6 +198,56 @@ const WIDGET_STYLES = `
   padding: 2px 6px;
   margin-top: 3px;
 }
+.fence-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; }
+.pick-btn {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.pick-btn.is-picking { background: #1d4ed8; color: #ffffff; border-color: #1d4ed8; }
+.fence-desc { font-size: 11px; color: #475569; padding: 6px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; }
+.chips-row[hidden] { display: none; }
+.chip {
+  font: inherit;
+  font-size: 11px;
+  color: #1e293b;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 4px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.chip:hover { border-color: #1d4ed8; background: #eff6ff; }
+.highlight-box {
+  position: fixed;
+  z-index: 2147482998;
+  pointer-events: none;
+  border: 2px solid #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  border-radius: 8px;
+  transition: all 80ms ease-out;
+}
+.highlight-box[hidden] { display: none; }
+.highlight-tag {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .header {
   display: flex;
   align-items: center;
@@ -352,6 +415,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   private activeArtifactId: string | null = null;
   private selectedFeatureId: string | null = null;
   private devMode = false;
+  private features: FeatureManifestMeta[] = [];
+  private pickCleanup: (() => void) | null = null;
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     super();
@@ -367,6 +433,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     this.syncAttributesToForm();
     this.restoreDevMode();
     this.restoreSessionHistory();
+    void this.syncFeatures();
     void this.syncActivePreviewBar();
     try {
       if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(OPEN_STORAGE_KEY) === "1") {
@@ -378,6 +445,11 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.stopPickMode();
+    if (this.highlightTimer) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = null;
+    }
     this.restoreConsole?.();
     this.restoreConsole = null;
     this.clearSelectorTriggers();
@@ -505,6 +577,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
     this.shadow.innerHTML = `
       <style>${WIDGET_STYLES}</style>
+      <div id="efw-highlight-box" class="highlight-box" hidden>
+        <span id="efw-highlight-tag" class="highlight-tag"></span>
+      </div>
       <div id="efw-preview-bar" class="preview-bar" hidden>
         <span id="efw-preview-bar-label">Showing Live Prototype</span>
         <button id="efw-bar-chat" type="button" class="bar-btn">Keep Iterating</button>
@@ -523,12 +598,11 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           <div class="header">
             <div>
               <h2 id="efw-title" class="title">${label}</h2>
-              <div id="efw-meta" class="subtitle">Fenced to:
+              <div id="efw-meta" class="fence-row">
                 <select id="efw-feature-select" class="fence-select" aria-label="Fenced feature area">
-                  <option value="gov-org-view">Org Chart Workspace</option>
-                  <option value="gov-top-bar">Top Bar &amp; Filters</option>
-                  <option value="gov-inspector">Inspector Panel</option>
+                  <option value="${escapeHtml(this.featureId)}">${escapeHtml(this.featureId)}</option>
                 </select>
+                <button id="efw-pick-fence" type="button" class="pick-btn" title="Click a region on the page to target it">&#127919; Pick Area</button>
               </div>
             </div>
             <div class="header-actions">
@@ -537,6 +611,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
               <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
             </div>
           </div>
+
+          <div id="efw-fence-desc" class="fence-desc" hidden></div>
 
           <div id="efw-settings" class="settings" hidden>
             <div id="efw-model-badge" class="settings-meta">Pre-configured model: <strong>${activeModel}</strong></div>
@@ -559,6 +635,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
               Tell me what feels frustrating, missing, or could make this feature awesome. I'll research the approach and let you build a live interactive prototype right here or file a detailed report.
             </div>
           </div>
+
+          <div id="efw-chips" class="chips-row" hidden></div>
 
           <form id="efw-form" class="composer">
             <textarea id="efw-prompt" name="prompt" required placeholder="Describe an idea, friction, or new capability (Enter to send)..."></textarea>
@@ -595,6 +673,16 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
     featureSelect?.addEventListener("change", () => {
       this.selectedFeatureId = featureSelect.value || this.featureId;
+      this.renderSelectedFeatureMeta();
+      this.flashFeatureHighlight(this.selectedFeatureId);
+    });
+
+    this.shadow.getElementById("efw-pick-fence")?.addEventListener("click", () => {
+      if (this.pickCleanup) {
+        this.stopPickMode();
+      } else {
+        this.startPickMode();
+      }
     });
 
     devModeToggle?.addEventListener("change", () => {
@@ -736,6 +824,233 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const targetFeature = this.selectedFeatureId || this.activeContext.featureId || this.featureId;
     if (select && Array.from(select.options).some((o) => o.value === targetFeature)) {
       select.value = targetFeature;
+    }
+    this.renderSelectedFeatureMeta();
+  }
+
+  private getEffectiveElementRect(el: Element): DOMRect | null {
+    const direct = el.getBoundingClientRect();
+    if (direct.width > 0 && direct.height > 0) {
+      return direct;
+    }
+    // Support wrapper elements with `display: contents`
+    const first = el.firstElementChild;
+    return first ? first.getBoundingClientRect() : null;
+  }
+
+  private highlightFeatureElement(featureId: string, el?: Element | null): void {
+    if (!this.shadow || typeof document === "undefined") return;
+    const box = this.shadow.getElementById("efw-highlight-box");
+    const tag = this.shadow.getElementById("efw-highlight-tag");
+    if (!box || !tag) return;
+    const target = el || document.querySelector(`[data-feature-id="${featureId}"]`);
+    if (!target) {
+      box.hidden = true;
+      return;
+    }
+    const rect = this.getEffectiveElementRect(target);
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      box.hidden = true;
+      return;
+    }
+    const meta = this.features.find((f) => f.featureId === featureId);
+    box.style.left = `${Math.max(2, rect.left)}px`;
+    box.style.top = `${Math.max(2, rect.top)}px`;
+    box.style.width = `${Math.max(20, rect.width)}px`;
+    box.style.height = `${Math.max(20, rect.height)}px`;
+    tag.textContent = meta ? `${meta.label} (${featureId})` : featureId;
+    box.hidden = false;
+  }
+
+  private flashFeatureHighlight(featureId: string): void {
+    this.highlightFeatureElement(featureId);
+    if (this.highlightTimer) clearTimeout(this.highlightTimer);
+    this.highlightTimer = setTimeout(() => {
+      if (!this.pickCleanup && this.shadow) {
+        const box = this.shadow.getElementById("efw-highlight-box");
+        if (box) box.hidden = true;
+      }
+    }, 1200);
+  }
+
+  private resolveFeatureAtPoint(clientX: number, clientY: number, rawTarget: EventTarget | null): { featureId: string; el: Element } | null {
+    if (rawTarget instanceof Element) {
+      const closest = rawTarget.closest("[data-feature-id]");
+      const fid = closest?.getAttribute("data-feature-id");
+      if (closest && fid) {
+        return { featureId: fid, el: closest };
+      }
+    }
+    if (typeof document !== "undefined") {
+      const candidates = Array.from(document.querySelectorAll("[data-feature-id]"));
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        const el = candidates[i];
+        const fid = el.getAttribute("data-feature-id");
+        if (!fid) continue;
+        const rect = this.getEffectiveElementRect(el);
+        if (rect && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+          return { featureId: fid, el };
+        }
+      }
+    }
+    return null;
+  }
+
+  private startPickMode(): void {
+    if (!this.shadow || typeof document === "undefined") return;
+    this.stopPickMode();
+    const pickBtn = this.shadow.getElementById("efw-pick-fence");
+    if (pickBtn) {
+      pickBtn.classList.add("is-picking");
+      pickBtn.textContent = "Click a page area...";
+    }
+
+    const onMove = (ev: MouseEvent) => {
+      const path = ev.composedPath?.() ?? [];
+      if (path.includes(this)) return;
+      const match = this.resolveFeatureAtPoint(ev.clientX, ev.clientY, ev.target);
+      if (match) {
+        this.highlightFeatureElement(match.featureId, match.el);
+      }
+    };
+
+    const onClick = (ev: MouseEvent) => {
+      const path = ev.composedPath?.() ?? [];
+      if (path.includes(this)) return;
+      const match = this.resolveFeatureAtPoint(ev.clientX, ev.clientY, ev.target);
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.stopPickMode();
+      if (match) {
+        this.selectedFeatureId = match.featureId;
+        const select = this.shadow?.getElementById("efw-feature-select") as HTMLSelectElement | null;
+        if (select) {
+          if (!Array.from(select.options).some((o) => o.value === match.featureId)) {
+            const opt = document.createElement("option");
+            opt.value = match.featureId;
+            opt.textContent = match.featureId;
+            select.appendChild(opt);
+          }
+          select.value = match.featureId;
+        }
+        this.activeContext = captureFeedbackContext({
+          target: ev.target instanceof HTMLElement ? ev.target : (match.el as HTMLElement),
+          fallbackFeatureId: match.featureId,
+          route: typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/",
+          consoleErrors: this.errorRing.entries(),
+        });
+        this.renderSelectedFeatureMeta();
+        this.flashFeatureHighlight(match.featureId);
+      }
+    };
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.stopPickMode();
+      }
+    };
+
+    document.addEventListener("mousemove", onMove, true);
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("keydown", onKey, true);
+    this.pickCleanup = () => {
+      document.removeEventListener("mousemove", onMove, true);
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }
+
+  private stopPickMode(): void {
+    this.pickCleanup?.();
+    this.pickCleanup = null;
+    if (!this.shadow) return;
+    const pickBtn = this.shadow.getElementById("efw-pick-fence");
+    if (pickBtn) {
+      pickBtn.classList.remove("is-picking");
+      pickBtn.innerHTML = "&#127919; Pick Area";
+    }
+    const box = this.shadow.getElementById("efw-highlight-box");
+    if (box) box.hidden = true;
+  }
+
+  private renderSelectedFeatureMeta(): void {
+    if (!this.shadow) return;
+    const activeId = this.selectedFeatureId || this.activeContext?.featureId || this.featureId;
+    const meta = this.features.find((f) => f.featureId === activeId);
+    const descEl = this.shadow.getElementById("efw-fence-desc");
+    const chipsEl = this.shadow.getElementById("efw-chips");
+    if (descEl) {
+      if (meta?.description) {
+        const level = meta.customizability?.level === "full_prototype" ? "Full Prototype + Demo Data" : (meta.customizability?.level || "Scoped");
+        descEl.textContent = `${meta.description} (${level})`;
+        descEl.hidden = false;
+      } else {
+        descEl.hidden = true;
+      }
+    }
+    if (chipsEl) {
+      chipsEl.innerHTML = "";
+      const prompts = meta?.customizability?.suggestedPrompts ?? [];
+      for (const p of prompts.slice(0, 2)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        btn.textContent = p;
+        btn.addEventListener("click", () => {
+          const promptInput = this.shadow?.getElementById("efw-prompt") as HTMLTextAreaElement | null;
+          if (promptInput) {
+            promptInput.value = p;
+            promptInput.focus();
+          }
+        });
+        chipsEl.appendChild(btn);
+      }
+      chipsEl.hidden = prompts.length === 0;
+    }
+  }
+
+  private async syncFeatures(): Promise<void> {
+    if (!this.shadow || typeof fetch !== "function") return;
+    const found: FeatureManifestMeta[] = [];
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/features`);
+      if (res.ok) {
+        const data = (await res.json()) as { features?: FeatureManifestMeta[] };
+        if (Array.isArray(data.features)) {
+          found.push(...data.features);
+        }
+      }
+    } catch {
+      // Fall back to DOM discovery below
+    }
+    if (found.length === 0 && typeof document !== "undefined") {
+      const seen = new Set<string>();
+      for (const el of Array.from(document.querySelectorAll("[data-feature-id]"))) {
+        const fid = el.getAttribute("data-feature-id");
+        if (fid && !seen.has(fid)) {
+          seen.add(fid);
+          found.push({ featureId: fid, label: fid });
+        }
+      }
+    }
+    if (found.length > 0) {
+      this.features = found;
+      const select = this.shadow.getElementById("efw-feature-select") as HTMLSelectElement | null;
+      if (select) {
+        const current = this.selectedFeatureId || this.activeContext?.featureId || this.featureId;
+        select.innerHTML = "";
+        for (const f of found) {
+          const opt = document.createElement("option");
+          opt.value = f.featureId;
+          opt.textContent = f.label;
+          select.appendChild(opt);
+        }
+        if (Array.from(select.options).some((o) => o.value === current)) {
+          select.value = current;
+        }
+      }
+      this.renderSelectedFeatureMeta();
     }
   }
 
