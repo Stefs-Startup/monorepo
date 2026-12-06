@@ -14,6 +14,7 @@ import {
   extractPreviewArtifactId,
   FEATURE_MANIFESTS,
   isPathAllowedByManifest,
+  parseFeatureAnalysisResponse,
   parseModelPatchResponse,
   scrubFeedbackText,
 } from './feedback-core.js';
@@ -137,6 +138,44 @@ describe('EXP-006 pure core unit tests', () => {
     expect(extracted.promptTokens).toBe(1200);
     expect(extracted.thoughtsTokens).toBe(450);
     expect(extracted.outputTokens).toBe(180);
+  });
+
+  it('parses sentiment, retention strategy, synthesizedPrompt, and bugReportDraft while scrubbing secrets', () => {
+    const raw = JSON.stringify({
+      sentiment: {
+        polarity: 'frustrated',
+        score: -0.7,
+        summary: 'User finds the live feed boring with Bearer secret_123.',
+        signals: ['boring as hell'],
+      },
+      category: 'retention_opportunity',
+      severity: 'high',
+      retentionInsight: {
+        problem: 'Static text density causes users to skim and bounce.',
+        stickinessStrategy: 'Add color-coded vote margin bars and interactive stage filters.',
+        expectedImpact: '+25% click-through into bills',
+      },
+      reply: 'Let us turn the feed into a live vote & bill radar.',
+      synthesizedPrompt: 'Upgrade CabinetHubView feed with high-contrast chamber badges and stage bars.',
+      bugReportDraft: {
+        title: 'Live feed lacks scannable hierarchy',
+        summary: 'Low visual signal in CabinetHubView',
+        stepsOrContext: 'Open home workspace',
+        recommendedFix: 'Add chamber pills and vote margin progress bars',
+      },
+    });
+    const parsed = parseFeatureAnalysisResponse(
+      raw,
+      FEATURE_MANIFESTS['gov-org-view'],
+      'The live feed is boring',
+      'anl-1234',
+      DEFAULT_MODEL
+    );
+    expect(parsed?.sentiment.polarity).toBe('frustrated');
+    expect(parsed?.sentiment.summary).not.toContain('secret_123');
+    expect(parsed?.retentionInsight.stickinessStrategy).toContain('vote margin bars');
+    expect(parsed?.synthesizedPrompt).toContain('chamber badges');
+    expect(parsed?.bugReportDraft.title).toBe('Live feed lacks scannable hierarchy');
   });
 });
 
@@ -520,6 +559,118 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
       const telemetryFile = fs.readFileSync(path.join(tmpDir, 'telemetry.jsonl'), 'utf8');
       expect(telemetryFile).toContain('job.failed');
       expect(telemetryFile).not.toContain('AQ.Ab8RN6SecretLeak123456');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('analyzes sentiment + retention strategy, submits scrubbed bug reports, and feeds synthesizedPrompt into generation', async () => {
+    let seenGenPrompt = '';
+    const feedbackHandler = createFeedbackRequestHandler({
+      modelCaller: async ({ systemInstruction, userPrompt }) => {
+        if (systemInstruction.includes('Principal Product Researcher')) {
+          return JSON.stringify({
+            sentiment: {
+              polarity: 'confused',
+              score: -0.4,
+              summary: 'User wants clearer filtering and stickiness.',
+              signals: ['hard to scan'],
+            },
+            category: 'ux_friction',
+            severity: 'medium',
+            retentionInsight: {
+              problem: 'Users miss active chamber filters.',
+              stickinessStrategy: 'Pin sticky quick-filter pills and show live matching counts.',
+              expectedImpact: 'Boosts repeat filter engagement',
+            },
+            reply: 'I can add sticky quick-filter pills with counts, or log this as a report.',
+            synthesizedPrompt: 'Add sticky quick-filter pills with match count in TopBar.tsx',
+            bugReportDraft: {
+              title: 'Quick filter discoverability gap',
+              summary: 'Filters lack count indicators',
+              stepsOrContext: 'Top bar filter row',
+              recommendedFix: 'Display live matching counts',
+            },
+          });
+        }
+        seenGenPrompt = userPrompt;
+        return JSON.stringify({
+          reasoning: 'Added synthesized count hint.',
+          reply: 'Updated TopBar using synthesized retention strategy.',
+          edits: [
+            {
+              file: 'apps/gov-org-chart/src/components/TopBar.tsx',
+              search: '<h1 className="brand-title">Government Org Chart</h1>',
+              replace: '<h1 className="brand-title">Government Org Chart · Sticky</h1>',
+            },
+          ],
+        });
+      },
+      buildRunner: async ({ appDir }) => {
+        fs.mkdirSync(path.join(appDir, 'dist', 'client'), { recursive: true });
+        fs.writeFileSync(path.join(appDir, 'dist', 'client', 'index.html'), '<html>ok</html>');
+        return { ok: true };
+      },
+    });
+
+    const srv = await listenServer(createApiServer({ staticDir, feedbackHandler }));
+    try {
+      // 1. Analyze sentiment & retention
+      const analyzeRes = await fetch(`${srv.baseUrl}/__feedback/analyze`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Hard to scan top filters with sk-proj-secretkey999',
+          context: { featureId: 'gov-top-bar', route: '/', cssSelector: '.topbar' },
+        }),
+      });
+      expect(analyzeRes.status).toBe(200);
+      const analysis = (await analyzeRes.json()) as {
+        sentiment: { polarity: string };
+        retentionInsight: { stickinessStrategy: string };
+        synthesizedPrompt: string;
+        bugReportDraft: { title: string };
+      };
+      expect(analysis.sentiment.polarity).toBe('confused');
+      expect(analysis.retentionInsight.stickinessStrategy).toContain('quick-filter pills');
+
+      // 2. Submit detailed bug report without generating
+      const reportRes = await fetch(`${srv.baseUrl}/__feedback/reports`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Hard to scan top filters with sk-proj-secretkey999',
+          context: { featureId: 'gov-top-bar', route: '/' },
+          analysis,
+        }),
+      });
+      expect(reportRes.status).toBe(201);
+      const repJson = (await reportRes.json()) as { id: string; status: string };
+      expect(repJson.id).toMatch(/^rep-/);
+      expect(repJson.status).toBe('submitted');
+
+      const reportFile = fs.readFileSync(path.join(tmpDir, 'reports', `${repJson.id}.json`), 'utf8');
+      expect(reportFile).not.toContain('sk-proj-secretkey999');
+
+      const listRepRes = await fetch(`${srv.baseUrl}/__feedback/reports`);
+      expect(listRepRes.status).toBe(200);
+      const listRep = (await listRepRes.json()) as { reports: Array<{ id: string }> };
+      expect(listRep.reports.some((r) => r.id === repJson.id)).toBe(true);
+
+      // 3. Submit generation job using synthesizedPrompt & retentionStrategy
+      const jobRes = await fetch(`${srv.baseUrl}/__feedback/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Hard to scan top filters',
+          synthesizedPrompt: analysis.synthesizedPrompt,
+          retentionStrategy: analysis.retentionInsight.stickinessStrategy,
+          context: { featureId: 'gov-top-bar', route: '/' },
+        }),
+      });
+      expect(jobRes.status).toBe(201);
+      expect(seenGenPrompt).toContain('Synthesized generation brief');
+      expect(seenGenPrompt).toContain('Pin sticky quick-filter pills');
     } finally {
       await srv.close();
     }

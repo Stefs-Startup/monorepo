@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import {
   ARTIFACT_ID_RE,
+  buildAnalysisContextPrompt,
   buildSourceContextPrompt,
   DEFAULT_MODEL,
   escapeHtml,
@@ -13,18 +14,21 @@ import {
   FEATURE_MANIFESTS,
   isPathAllowedByManifest,
   MAX_BODY_BYTES,
+  parseFeatureAnalysisResponse,
   parseModelPatchResponse,
   PREVIEW_COOKIE_NAME,
   scrubFeedbackText,
   scrubHistoryTurns,
   type ArtifactMeta,
   type ChatTurn,
+  type FeatureAnalysisResult,
   type FeedbackJobMetrics,
   type FeedbackJobState,
   type FeedbackSubmitResult,
   type GovFeatureManifest,
   type JobProgressStep,
   type ParsedModelPatch,
+  type SubmittedFeedbackReport,
 } from './feedback-core.js';
 import {
   buildTelemetrySummary,
@@ -65,8 +69,12 @@ interface RawChatTurn {
 interface RawSubmitPayload {
   featureId?: string;
   prompt?: string;
+  synthesizedPrompt?: string;
+  retentionStrategy?: string;
   baseArtifactId?: string;
   artifactId?: string;
+  analysis?: FeatureAnalysisResult;
+  consoleErrors?: Array<{ level?: string; message?: string }>;
   history?: RawChatTurn[];
   context?: RawFeedbackContext;
   modelConfig?: RawModelConfig;
@@ -78,6 +86,8 @@ export interface ModelCallParams {
   systemInstruction: string;
   userPrompt: string;
   timeoutMs?: number;
+  thinkingBudget?: number;
+  maxOutputTokens?: number;
 }
 
 export interface ModelCallMetadata {
@@ -244,10 +254,10 @@ async function callGeminiModel(params: ModelCallParams): Promise<ModelCallMetada
           ],
           generationConfig: {
             temperature: 0.2,
-            maxOutputTokens: 8192,
+            maxOutputTokens: params.maxOutputTokens ?? 8192,
             responseMimeType: 'application/json',
             thinkingConfig: {
-              thinkingBudget: GEMINI_THINKING_BUDGET,
+              thinkingBudget: params.thinkingBudget ?? GEMINI_THINKING_BUDGET,
             },
           },
         }),
@@ -312,20 +322,29 @@ function buildPatchSystemInstruction(manifest: GovFeatureManifest): string {
   ].join('\n');
 }
 
-function resolveArtifactBundleSafe(root: string, id: string): { meta: ArtifactMeta; diff: string; dir: string } | null {
-  if (!ARTIFACT_ID_RE.test(id)) return null;
-  if (!fs.existsSync(root)) return null;
-  const realRoot = fs.realpathSync(root);
-  const dir = path.join(realRoot, id);
-  if (!dir.startsWith(realRoot + path.sep) || !fs.existsSync(dir)) return null;
-  const realDir = fs.realpathSync(dir);
-  if (!realDir.startsWith(realRoot + path.sep)) return null;
-  const metaPath = path.join(realDir, 'meta.json');
-  if (!fs.existsSync(metaPath)) return null;
-  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ArtifactMeta;
-  const diffPath = path.join(realDir, 'patch.diff');
-  const diff = fs.existsSync(diffPath) ? fs.readFileSync(diffPath, 'utf8') : '';
-  return { meta, diff, dir: realDir };
+function buildAnalysisSystemInstruction(manifest: GovFeatureManifest): string {
+  return [
+    `You are a Principal Product Researcher & UX Retention Architect evaluating user feedback on the Canadian Government Org Chart app.`,
+    `The feedback is scoped strictly to feature "${manifest.featureId}" (${manifest.label}).`,
+    `Your goals:`,
+    `1. Capture the user's true sentiment (polarity: "frustrated" | "confused" | "neutral" | "positive", numeric score -1..1, brief signals & summary).`,
+    `2. Categorize the issue ("bug" | "ux_friction" | "retention_opportunity" | "feature_request") and severity ("low" | "medium" | "high").`,
+    `3. Research and articulate a high-leverage retention / stickiness strategy for THIS specific feature (why users bounce or skim, what concrete UI/interaction change creates engagement, progressive discovery, or repeat usefulness, and expected impact).`,
+    `4. Craft two artifacts grounded in the actual source files you see:`,
+    `   - "synthesizedPrompt": A crystal-clear, actionable UI engineering instruction referencing the exact visual/interactive improvements needed inside ${manifest.allowedGlobs.join(', ')} so an AI builder can implement it cleanly.`,
+    `   - "bugReportDraft": { "title", "summary", "stepsOrContext", "recommendedFix" } in case the user prefers filing a detailed issue instead of generating UI right now.`,
+    `   - "reply": 1-2 conversational sentences acknowledging how they feel and proposing the concrete retention improvement before asking whether they want to Create Live UI or Submit Bug Report.`,
+    `Return ONLY valid JSON with exact shape:`,
+    `{`,
+    `  "sentiment": { "polarity": "frustrated|confused|neutral|positive", "score": -0.5, "summary": "...", "signals": ["..."] },`,
+    `  "category": "bug|ux_friction|retention_opportunity|feature_request",`,
+    `  "severity": "low|medium|high",`,
+    `  "retentionInsight": { "problem": "...", "stickinessStrategy": "...", "expectedImpact": "..." },`,
+    `  "reply": "...",`,
+    `  "synthesizedPrompt": "...",`,
+    `  "bugReportDraft": { "title": "...", "summary": "...", "stepsOrContext": "...", "recommendedFix": "..." }`,
+    `}`,
+  ].join('\n');
 }
 
 function listArtifactMetas(root: string): ArtifactMeta[] {
@@ -367,6 +386,8 @@ interface ExecutePipelineParams {
   cleanRoute: string;
   cleanSelector: string;
   cleanHistory: ChatTurn[];
+  synthesizedPrompt?: string;
+  retentionStrategy?: string;
   baseArtifactId?: string;
   modelConfig?: RawModelConfig;
   deps?: FeedbackHandlerDeps;
@@ -476,6 +497,8 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
         route: cleanRoute,
         cssSelector: cleanSelector,
         history: cleanHistory,
+        synthesizedPrompt: params.synthesizedPrompt,
+        retentionStrategy: params.retentionStrategy,
         compilerError: lastCompilerError,
       });
       metrics.promptChars = userPrompt.length;
@@ -755,12 +778,63 @@ async function executeRefinementPipeline(params: ExecutePipelineParams): Promise
   }
 }
 
+function resolveArtifactBundleSafe(root: string, id: string): { meta: ArtifactMeta; diff: string; dir: string } | null {
+  if (!ARTIFACT_ID_RE.test(id)) return null;
+  if (!fs.existsSync(root)) return null;
+  const realRoot = fs.realpathSync(root);
+  const dir = path.join(realRoot, id);
+  if (!dir.startsWith(realRoot + path.sep) || !fs.existsSync(dir)) return null;
+  const realDir = fs.realpathSync(dir);
+  if (!realDir.startsWith(realRoot + path.sep)) return null;
+  const metaPath = path.join(realDir, 'meta.json');
+  if (!fs.existsSync(metaPath)) return null;
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ArtifactMeta;
+  const diffPath = path.join(realDir, 'patch.diff');
+  const diff = fs.existsSync(diffPath) ? fs.readFileSync(diffPath, 'utf8') : '';
+  return { meta, diff, dir: realDir };
+}
+
+function listReports(root: string): SubmittedFeedbackReport[] {
+  const reportsDir = path.join(root, 'reports');
+  if (!fs.existsSync(reportsDir)) return [];
+  const entries = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.json'));
+  const items: SubmittedFeedbackReport[] = [];
+  for (const file of entries) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(reportsDir, file), 'utf8')) as SubmittedFeedbackReport;
+      items.push(parsed);
+    } catch {
+      // Skip malformed entry
+    }
+  }
+  items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  return items.slice(0, 50);
+}
+
+function scrubConsoleErrorsList(raw: unknown): Array<{ level: string; message: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-10)
+    .map((entry) => {
+      const obj = entry && typeof entry === 'object' ? (entry as { level?: unknown; message?: unknown }) : {};
+      const msg = typeof obj.message === 'string' ? scrubFeedbackText(obj.message.trim()) : '';
+      if (!msg) return null;
+      return {
+        level: obj.level === 'warn' ? 'warn' : 'error',
+        message: msg.slice(0, 400),
+      };
+    })
+    .filter((x): x is { level: string; message: string } => x !== null);
+}
+
 function validateAndNormalizePayload(payload: RawSubmitPayload): {
   manifest: GovFeatureManifest;
   cleanPrompt: string;
   cleanRoute: string;
   cleanSelector: string;
   cleanHistory: ChatTurn[];
+  synthesizedPrompt?: string;
+  retentionStrategy?: string;
   baseArtifactId?: string;
 } {
   const rawPrompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
@@ -781,6 +855,14 @@ function validateAndNormalizePayload(payload: RawSubmitPayload): {
 
   const rawBaseId = typeof payload.baseArtifactId === 'string' ? payload.baseArtifactId.trim() : '';
   const baseArtifactId = rawBaseId && ARTIFACT_ID_RE.test(rawBaseId) ? rawBaseId : undefined;
+  const synthesizedPrompt =
+    typeof payload.synthesizedPrompt === 'string' && payload.synthesizedPrompt.trim()
+      ? scrubFeedbackText(payload.synthesizedPrompt.trim()).slice(0, 3000)
+      : undefined;
+  const retentionStrategy =
+    typeof payload.retentionStrategy === 'string' && payload.retentionStrategy.trim()
+      ? scrubFeedbackText(payload.retentionStrategy.trim()).slice(0, 1500)
+      : undefined;
 
   return {
     manifest,
@@ -788,6 +870,8 @@ function validateAndNormalizePayload(payload: RawSubmitPayload): {
     cleanRoute: scrubFeedbackText(payload.context?.route ?? '/'),
     cleanSelector: scrubFeedbackText(payload.context?.cssSelector ?? ''),
     cleanHistory: scrubHistoryTurns(payload.history),
+    synthesizedPrompt,
+    retentionStrategy,
     baseArtifactId,
   };
 }
@@ -826,6 +910,233 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
 
     const method = req.method ?? 'GET';
     const root = resolveArtifactsRoot();
+
+    // 0. Sentiment & Retention Analysis endpoint (research before generate-vs-report choice)
+    if (method === 'POST' && pathname === '/__feedback/analyze') {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return true;
+      }
+
+      let validated: ReturnType<typeof validateAndNormalizePayload>;
+      try {
+        validated = validateAndNormalizePayload(bodyResult.data);
+      } catch (err) {
+        if (err instanceof PipelineError) {
+          sendJson(res, err.status, {
+            error: err.code,
+            message: err.message,
+            ...(err.code === 'fence_violation' ? { allowedFeatures: Object.keys(FEATURE_MANIFESTS) } : {}),
+          });
+          return true;
+        }
+        throw err;
+      }
+
+      const byokKey =
+        bodyResult.data.modelConfig?.mode === 'byok' && typeof bodyResult.data.modelConfig.apiKey === 'string'
+          ? bodyResult.data.modelConfig.apiKey.trim()
+          : '';
+      const activeApiKey = byokKey || process.env.GEMINI_API_KEY?.trim() || '';
+      const modelCaller = deps.modelCaller ?? callGeminiModel;
+      if (!deps.modelCaller && !activeApiKey) {
+        sendJson(res, 422, {
+          error: 'missing_api_key',
+          message: 'No GEMINI_API_KEY configured. Set GEMINI_API_KEY or paste your Gemini key in ⚙ Settings.',
+        });
+        return true;
+      }
+
+      const analysisId = `anl-${crypto.randomBytes(4).toString('hex')}`;
+      const repoRoot = deps.repoRoot ?? findRepoRoot();
+      const t0 = Date.now();
+      recordFeedbackEvent(root, {
+        jobId: analysisId,
+        event: 'analysis.started',
+        data: { featureId: validated.manifest.featureId, promptLen: validated.cleanPrompt.length },
+      });
+
+      try {
+        let basePatchDiff: string | undefined;
+        if (validated.baseArtifactId) {
+          const baseBundle = resolveArtifactBundleSafe(root, validated.baseArtifactId);
+          if (baseBundle && baseBundle.diff.trim()) basePatchDiff = baseBundle.diff;
+        }
+        const sourceFiles = await readFencedSources(repoRoot, validated.manifest, basePatchDiff);
+        const consoleErrors = scrubConsoleErrorsList(
+          bodyResult.data.context?.consoleErrors ?? bodyResult.data.consoleErrors
+        );
+        const userPrompt = buildAnalysisContextPrompt({
+          manifest: validated.manifest,
+          files: sourceFiles,
+          prompt: validated.cleanPrompt,
+          route: validated.cleanRoute,
+          cssSelector: validated.cleanSelector,
+          consoleErrors,
+          history: validated.cleanHistory,
+        });
+        const timeoutMs = resolveLlmTimeoutMs(deps.llmTimeoutMs);
+        const rawResp = await modelCaller({
+          apiKey: activeApiKey || 'test-key',
+          model: DEFAULT_MODEL,
+          systemInstruction: buildAnalysisSystemInstruction(validated.manifest),
+          userPrompt,
+          timeoutMs,
+          thinkingBudget: 1024,
+          maxOutputTokens: 4096,
+        });
+        const rawText = typeof rawResp === 'string' ? rawResp : rawResp.text;
+        const parsed = parseFeatureAnalysisResponse(
+          rawText,
+          validated.manifest,
+          validated.cleanPrompt,
+          analysisId,
+          DEFAULT_MODEL
+        );
+        if (!parsed) {
+          throw new PipelineError(422, 'analysis_parse_failed', 'Unable to parse structured sentiment & retention analysis.');
+        }
+        const durationMs = Date.now() - t0;
+        if (typeof rawResp !== 'string') {
+          parsed.metrics = {
+            llmDurationMs: durationMs,
+            promptTokens: rawResp.promptTokens,
+            thoughtsTokens: rawResp.thoughtsTokens,
+            outputTokens: rawResp.outputTokens,
+            finishReason: rawResp.finishReason,
+          };
+        } else {
+          parsed.metrics = { llmDurationMs: durationMs };
+        }
+        recordFeedbackEvent(root, {
+          jobId: analysisId,
+          event: 'analysis.completed',
+          data: {
+            featureId: validated.manifest.featureId,
+            polarity: parsed.sentiment.polarity,
+            category: parsed.category,
+            llmDurationMs: durationMs,
+          },
+        });
+        sendJson(res, 200, parsed);
+      } catch (err) {
+        const msg = err instanceof Error ? scrubFeedbackText(err.message) : 'Analysis failed';
+        const code = err instanceof PipelineError ? err.code : 'analysis_failed';
+        recordFeedbackEvent(root, {
+          jobId: analysisId,
+          event: 'analysis.failed',
+          level: 'error',
+          data: { errorCode: code, message: msg.slice(0, 220) },
+        });
+        sendJson(res, err instanceof PipelineError ? err.status : 500, { error: code, message: msg });
+      }
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/__feedback/reports') {
+      sendJson(res, 200, { reports: listReports(root) });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/__feedback/reports') {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return true;
+      }
+
+      let validated: ReturnType<typeof validateAndNormalizePayload>;
+      try {
+        validated = validateAndNormalizePayload(bodyResult.data);
+      } catch (err) {
+        if (err instanceof PipelineError) {
+          sendJson(res, err.status, { error: err.code, message: err.message });
+          return true;
+        }
+        throw err;
+      }
+
+      const id = `rep-${crypto.randomBytes(5).toString('hex')}`;
+      const rawAnalysis = bodyResult.data.analysis;
+      const analysis: FeatureAnalysisResult = rawAnalysis
+        ? parseFeatureAnalysisResponse(
+            JSON.stringify(rawAnalysis),
+            validated.manifest,
+            validated.cleanPrompt,
+            scrubFeedbackText(rawAnalysis.analysisId || id),
+            scrubFeedbackText(rawAnalysis.model || DEFAULT_MODEL)
+          ) ?? {
+            analysisId: id,
+            featureId: validated.manifest.featureId,
+            featureLabel: validated.manifest.label,
+            sentiment: { polarity: 'neutral', score: 0, summary: validated.cleanPrompt, signals: [] },
+            category: 'bug',
+            severity: 'medium',
+            retentionInsight: {
+              problem: validated.cleanPrompt,
+              stickinessStrategy: validated.retentionStrategy || 'Improve usability and clarity.',
+              expectedImpact: 'Reduced user friction.',
+            },
+            reply: validated.cleanPrompt,
+            synthesizedPrompt: validated.synthesizedPrompt || validated.cleanPrompt,
+            bugReportDraft: {
+              title: `[${validated.manifest.featureId}] ${validated.cleanPrompt.slice(0, 64)}`,
+              summary: validated.cleanPrompt,
+              stepsOrContext: `Route: ${validated.cleanRoute}`,
+              recommendedFix: validated.retentionStrategy || 'Investigate and refine fenced UI.',
+            },
+            model: DEFAULT_MODEL,
+          }
+        : {
+            analysisId: id,
+            featureId: validated.manifest.featureId,
+            featureLabel: validated.manifest.label,
+            sentiment: { polarity: 'neutral', score: 0, summary: validated.cleanPrompt, signals: [] },
+            category: 'bug',
+            severity: 'medium',
+            retentionInsight: {
+              problem: validated.cleanPrompt,
+              stickinessStrategy: validated.retentionStrategy || 'Improve usability and clarity.',
+              expectedImpact: 'Reduced user friction.',
+            },
+            reply: validated.cleanPrompt,
+            synthesizedPrompt: validated.synthesizedPrompt || validated.cleanPrompt,
+            bugReportDraft: {
+              title: `[${validated.manifest.featureId}] ${validated.cleanPrompt.slice(0, 64)}`,
+              summary: validated.cleanPrompt,
+              stepsOrContext: `Route: ${validated.cleanRoute}`,
+              recommendedFix: validated.retentionStrategy || 'Investigate and refine fenced UI.',
+            },
+            model: DEFAULT_MODEL,
+          };
+
+      const report: SubmittedFeedbackReport = {
+        id,
+        featureId: validated.manifest.featureId,
+        featureLabel: validated.manifest.label,
+        userPrompt: validated.cleanPrompt,
+        route: validated.cleanRoute,
+        cssSelector: validated.cleanSelector,
+        consoleErrors: scrubConsoleErrorsList(
+          bodyResult.data.context?.consoleErrors ?? bodyResult.data.consoleErrors
+        ),
+        analysis,
+        status: 'submitted',
+        createdAt: new Date().toISOString(),
+      };
+
+      const reportsDir = path.join(root, 'reports');
+      fs.mkdirSync(reportsDir, { recursive: true });
+      fs.writeFileSync(path.join(reportsDir, `${id}.json`), JSON.stringify(report, null, 2), 'utf8');
+      recordFeedbackEvent(root, {
+        jobId: id,
+        event: 'report.submitted',
+        data: { featureId: report.featureId, polarity: report.analysis.sentiment.polarity, category: report.analysis.category },
+      });
+      sendJson(res, 201, { id, status: report.status, report });
+      return true;
+    }
 
     // 1. Synchronous submission endpoint
     if (method === 'POST' && (pathname === '/__feedback/submit' || pathname === '/__feedback/submissions')) {

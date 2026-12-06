@@ -103,6 +103,58 @@ export interface FeedbackSubmitResult {
   metrics?: FeedbackJobMetrics;
 }
 
+export type SentimentPolarity = 'frustrated' | 'confused' | 'neutral' | 'positive';
+export type ReportCategory = 'bug' | 'ux_friction' | 'retention_opportunity' | 'feature_request';
+export type ReportSeverity = 'low' | 'medium' | 'high';
+
+export interface FeatureAnalysisResult {
+  analysisId: string;
+  featureId: string;
+  featureLabel: string;
+  sentiment: {
+    polarity: SentimentPolarity;
+    score: number;
+    summary: string;
+    signals: string[];
+  };
+  category: ReportCategory;
+  severity: ReportSeverity;
+  retentionInsight: {
+    problem: string;
+    stickinessStrategy: string;
+    expectedImpact: string;
+  };
+  reply: string;
+  synthesizedPrompt: string;
+  bugReportDraft: {
+    title: string;
+    summary: string;
+    stepsOrContext: string;
+    recommendedFix: string;
+  };
+  model: string;
+  metrics?: {
+    llmDurationMs: number;
+    promptTokens?: number;
+    thoughtsTokens?: number;
+    outputTokens?: number;
+    finishReason?: string;
+  };
+}
+
+export interface SubmittedFeedbackReport {
+  id: string;
+  featureId: string;
+  featureLabel: string;
+  userPrompt: string;
+  route: string;
+  cssSelector: string;
+  consoleErrors: Array<{ level: string; message: string }>;
+  analysis: FeatureAnalysisResult;
+  status: 'submitted';
+  createdAt: string;
+}
+
 export const DEFAULT_MODEL = 'gemini-3.8-flash';
 export const PREVIEW_COOKIE_NAME = 'cmp_preview_artifact';
 export const ARTIFACT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{3,63}$/;
@@ -426,6 +478,8 @@ export function buildSourceContextPrompt(params: {
   route: string;
   cssSelector: string;
   history: ChatTurn[];
+  synthesizedPrompt?: string;
+  retentionStrategy?: string;
   compilerError?: string;
 }): string {
   const fileBlocks = params.files
@@ -437,6 +491,15 @@ export function buildSourceContextPrompt(params: {
     })
     .join('\n\n');
 
+  const strategyLines: string[] = [];
+  if (params.retentionStrategy) {
+    strategyLines.push(`Researched retention & stickiness strategy:\n${scrubFeedbackText(params.retentionStrategy)}`);
+  }
+  if (params.synthesizedPrompt) {
+    strategyLines.push(`Synthesized generation brief:\n${scrubFeedbackText(params.synthesizedPrompt)}`);
+  }
+  const strategySection = strategyLines.length > 0 ? `\n${strategyLines.join('\n\n')}\n` : '';
+
   const errorSection = params.compilerError
     ? `\n\nPREVIOUS PATCH FAILED COMPILATION/VALIDATION. FIX THIS ERROR CAREFULLY:\n${scrubFeedbackText(params.compilerError).slice(0, 2000)}\n`
     : '';
@@ -447,12 +510,189 @@ export function buildSourceContextPrompt(params: {
     `Feature fence (${params.manifest.featureId} - ${params.manifest.label}):`,
     `Allowed paths: ${params.manifest.allowedGlobs.join(', ')}`,
     `Recent turns: ${params.history.length > 0 ? params.history.map((h) => `${h.role}: ${h.text}`).join(' | ') : '(first turn)'}`,
-    '',
+    strategySection,
     'Current source files:',
     fileBlocks,
     errorSection,
     `User refinement request: ${params.prompt}`,
   ].join('\n');
+}
+
+function compactFileForAnalysis(relPath: string, content: string): string {
+  const lines = content.split('\n');
+  if (lines.length <= 140) {
+    return content;
+  }
+  const head = lines.slice(0, 100).join('\n');
+  const tail = lines.slice(-30).join('\n');
+  return `${head}\n/* ... (${lines.length - 130} lines omitted in overview for ${relPath}) ... */\n${tail}`;
+}
+
+export function buildAnalysisContextPrompt(params: {
+  manifest: GovFeatureManifest;
+  files: Array<{ relPath: string; content: string }>;
+  prompt: string;
+  route: string;
+  cssSelector: string;
+  consoleErrors: Array<{ level: string; message: string }>;
+  history: ChatTurn[];
+}): string {
+  const fileOverviews = params.files
+    .map((f) => `=== FILE: ${f.relPath} ===\n${compactFileForAnalysis(f.relPath, f.content)}`)
+    .join('\n\n');
+
+  const errorsText =
+    params.consoleErrors.length > 0
+      ? params.consoleErrors.slice(-5).map((e) => `[${e.level}] ${scrubFeedbackText(e.message)}`).join('\n')
+      : '(none captured)';
+
+  return [
+    `Active route: ${params.route || '/'}`,
+    `Triggered selector: ${params.cssSelector || '(widget)'}`,
+    `Fenced feature: ${params.manifest.featureId} (${params.manifest.label})`,
+    `Editable files in fence: ${params.files.map((f) => f.relPath).join(', ')}`,
+    `Recent chat turns: ${params.history.length > 0 ? params.history.map((h) => `${h.role}: ${h.text}`).join(' | ') : '(first turn)'}`,
+    `Recent console errors:\n${errorsText}`,
+    '',
+    'Fenced source structure (summary):',
+    fileOverviews,
+    '',
+    `User feedback / prompt: ${params.prompt}`,
+  ].join('\n');
+}
+
+function parseJsonObjectFromLlm(rawText: string): Record<string, unknown> | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  let candidateJson = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  if (!candidateJson.startsWith('{')) {
+    const first = candidateJson.indexOf('{');
+    const last = candidateJson.lastIndexOf('}');
+    if (first >= 0 && last > first) {
+      candidateJson = candidateJson.slice(first, last + 1);
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(candidateJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export function parseFeatureAnalysisResponse(
+  rawText: string,
+  manifest: GovFeatureManifest,
+  cleanPrompt: string,
+  analysisId: string,
+  model: string
+): FeatureAnalysisResult | null {
+  const obj = parseJsonObjectFromLlm(rawText);
+  if (!obj) return null;
+
+  const sentRaw = (obj.sentiment && typeof obj.sentiment === 'object' ? obj.sentiment : {}) as Record<string, unknown>;
+  const rawPolarity = typeof sentRaw.polarity === 'string' ? sentRaw.polarity.toLowerCase() : '';
+  const polarity: SentimentPolarity =
+    rawPolarity === 'frustrated' || rawPolarity === 'confused' || rawPolarity === 'positive'
+      ? rawPolarity
+      : 'neutral';
+  const rawScore = typeof sentRaw.score === 'number' && Number.isFinite(sentRaw.score) ? sentRaw.score : 0;
+  const score = Math.max(-1, Math.min(1, rawScore));
+  const signals = Array.isArray(sentRaw.signals)
+    ? sentRaw.signals.filter((s): s is string => typeof s === 'string').map((s) => scrubFeedbackText(s.trim())).filter(Boolean).slice(0, 5)
+    : [];
+  const sentimentSummary = scrubFeedbackText(
+    typeof sentRaw.summary === 'string' && sentRaw.summary.trim()
+      ? sentRaw.summary.trim()
+      : `User expressed ${polarity} sentiment regarding ${manifest.label}.`
+  );
+
+  const rawCat = typeof obj.category === 'string' ? obj.category.toLowerCase() : '';
+  const category: ReportCategory =
+    rawCat === 'bug' || rawCat === 'ux_friction' || rawCat === 'feature_request'
+      ? rawCat
+      : 'retention_opportunity';
+
+  const rawSev = typeof obj.severity === 'string' ? obj.severity.toLowerCase() : '';
+  const severity: ReportSeverity = rawSev === 'high' || rawSev === 'low' ? rawSev : 'medium';
+
+  const retRaw = (obj.retentionInsight && typeof obj.retentionInsight === 'object' ? obj.retentionInsight : {}) as Record<string, unknown>;
+  const problem = scrubFeedbackText(
+    typeof retRaw.problem === 'string' && retRaw.problem.trim()
+      ? retRaw.problem.trim()
+      : `Friction or low engagement around ${manifest.label}.`
+  );
+  const stickinessStrategy = scrubFeedbackText(
+    typeof retRaw.stickinessStrategy === 'string' && retRaw.stickinessStrategy.trim()
+      ? retRaw.stickinessStrategy.trim()
+      : `Increase visual scannability, immediate feedback, and clear next-step affordances inside ${manifest.label}.`
+  );
+  const expectedImpact = scrubFeedbackText(
+    typeof retRaw.expectedImpact === 'string' && retRaw.expectedImpact.trim()
+      ? retRaw.expectedImpact.trim()
+      : 'Higher session engagement and repeat return usage.'
+  );
+
+  const bugRaw = (obj.bugReportDraft && typeof obj.bugReportDraft === 'object' ? obj.bugReportDraft : {}) as Record<string, unknown>;
+  const title = scrubFeedbackText(
+    typeof bugRaw.title === 'string' && bugRaw.title.trim()
+      ? bugRaw.title.trim()
+      : `[${manifest.featureId}] ${cleanPrompt.slice(0, 64)}`
+  );
+  const bugSummary = scrubFeedbackText(
+    typeof bugRaw.summary === 'string' && bugRaw.summary.trim() ? bugRaw.summary.trim() : problem
+  );
+  const stepsOrContext = scrubFeedbackText(
+    typeof bugRaw.stepsOrContext === 'string' && bugRaw.stepsOrContext.trim()
+      ? bugRaw.stepsOrContext.trim()
+      : `Feature: ${manifest.featureId}; User input: ${cleanPrompt}`
+  );
+  const recommendedFix = scrubFeedbackText(
+    typeof bugRaw.recommendedFix === 'string' && bugRaw.recommendedFix.trim()
+      ? bugRaw.recommendedFix.trim()
+      : stickinessStrategy
+  );
+
+  const synthesizedPrompt = scrubFeedbackText(
+    typeof obj.synthesizedPrompt === 'string' && obj.synthesizedPrompt.trim()
+      ? obj.synthesizedPrompt.trim()
+      : `${cleanPrompt}\nApproach: ${stickinessStrategy}`
+  );
+  const reply = scrubFeedbackText(
+    typeof obj.reply === 'string' && obj.reply.trim()
+      ? obj.reply.trim()
+      : `${sentimentSummary} ${stickinessStrategy}`
+  );
+
+  return {
+    analysisId,
+    featureId: manifest.featureId,
+    featureLabel: manifest.label,
+    sentiment: {
+      polarity,
+      score,
+      summary: sentimentSummary,
+      signals,
+    },
+    category,
+    severity,
+    retentionInsight: {
+      problem,
+      stickinessStrategy,
+      expectedImpact,
+    },
+    reply,
+    synthesizedPrompt,
+    bugReportDraft: {
+      title,
+      summary: bugSummary,
+      stepsOrContext,
+      recommendedFix,
+    },
+    model,
+  };
 }
 
 /**

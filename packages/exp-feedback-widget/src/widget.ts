@@ -42,11 +42,27 @@ interface ArtifactBubbleData {
   branchName?: string;
 }
 
+interface AnalysisBubbleData {
+  analysisId: string;
+  featureId: string;
+  featureLabel?: string;
+  userPrompt: string;
+  sentiment: { polarity: string; score?: number; summary: string; signals?: string[] };
+  category: string;
+  severity: string;
+  retentionInsight: { problem: string; stickinessStrategy: string; expectedImpact?: string };
+  reply: string;
+  synthesizedPrompt: string;
+  bugReportDraft: { title: string; summary: string; stepsOrContext?: string; recommendedFix?: string };
+  reportedId?: string;
+}
+
 interface StoredTurn extends ChatMessage {
   isError?: boolean;
   retryPrompt?: string;
   failedSteps?: JobStep[];
   artifact?: ArtifactBubbleData;
+  analysis?: AnalysisBubbleData;
 }
 
 interface JobStep {
@@ -244,6 +260,13 @@ input[type="password"], textarea {
 .step-failed { color: #991b1b; font-weight: 600; }
 .reasoning { margin-top: 8px; font-size: 12px; color: #334155; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 8px; }
 .reasoning summary { cursor: pointer; font-weight: 600; color: #0f172a; }
+.sent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.sent-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.sent-frustrated { background: #fee2e2; color: #991b1b; }
+.sent-confused { background: #fef3c7; color: #92400e; }
+.sent-positive { background: #dcfce7; color: #166534; }
+.sent-neutral { background: #e2e8f0; color: #1e293b; }
+.retention-card { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 3px solid #1d4ed8; font-size: 12px; color: #1e293b; }
 .files-line { margin-top: 6px; font-size: 11px; color: #475569; }
 .actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .mini-btn {
@@ -742,6 +765,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           ...(turn.retryPrompt ? { retryPrompt: scrubSecrets(turn.retryPrompt) } : {}),
           ...(turn.failedSteps ? { failedSteps: turn.failedSteps } : {}),
           ...(turn.artifact ? { artifact: turn.artifact } : {}),
+          ...(turn.analysis ? { analysis: turn.analysis } : {}),
         };
         this.history.push(cleanTurn);
         this.appendMessage(cleanTurn.role, cleanTurn.text, {
@@ -749,6 +773,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           retryPrompt: cleanTurn.retryPrompt,
           failedSteps: cleanTurn.failedSteps,
           artifact: cleanTurn.artifact,
+          analysis: cleanTurn.analysis,
         });
       }
     } catch {
@@ -872,7 +897,13 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   private appendMessage(
     role: "user" | "assistant",
     text: string,
-    opts: { isError?: boolean; retryPrompt?: string; failedSteps?: JobStep[]; artifact?: ArtifactBubbleData } = {},
+    opts: {
+      isError?: boolean;
+      retryPrompt?: string;
+      failedSteps?: JobStep[];
+      artifact?: ArtifactBubbleData;
+      analysis?: AnalysisBubbleData;
+    } = {},
   ): HTMLElement | null {
     if (!this.shadow) return null;
     const log = this.shadow.getElementById("efw-messages");
@@ -881,9 +912,74 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const bubble = document.createElement("div");
     bubble.className = `msg msg-${role}${opts.isError ? " msg-error" : ""}`;
 
+    if (opts.analysis) {
+      const an = opts.analysis;
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "sent-row";
+      const sentClass =
+        an.sentiment.polarity === "frustrated" ||
+        an.sentiment.polarity === "confused" ||
+        an.sentiment.polarity === "positive"
+          ? `sent-${an.sentiment.polarity}`
+          : "sent-neutral";
+      badgeRow.innerHTML = `<span class="sent-badge ${sentClass}">${escapeHtml(an.sentiment.polarity)}</span><span class="files-line" style="margin:0">${escapeHtml(an.category)} &middot; ${escapeHtml(an.severity)} priority</span>`;
+      bubble.appendChild(badgeRow);
+    }
+
     const textNode = document.createElement("div");
     textNode.textContent = text;
     bubble.appendChild(textNode);
+
+    if (opts.analysis) {
+      const an = opts.analysis;
+      const retentionBox = document.createElement("div");
+      retentionBox.className = "retention-card";
+      retentionBox.innerHTML = `<strong>Retention &amp; Stickiness Approach</strong><div style="margin-top:4px">${escapeHtml(an.retentionInsight.stickinessStrategy)}</div><div class="files-line">Expected impact: ${escapeHtml(an.retentionInsight.expectedImpact || "Improved repeat engagement")}</div>`;
+      bubble.appendChild(retentionBox);
+
+      const devDetails = document.createElement("details");
+      devDetails.className = "reasoning dev-only-block";
+      devDetails.innerHTML = `<summary>Synthesized Prompt &amp; Report Draft</summary><div style="margin-top:6px"><strong>Build Prompt:</strong> ${escapeHtml(an.synthesizedPrompt)}</div><div class="files-line"><strong>Report:</strong> ${escapeHtml(an.bugReportDraft.title)} — ${escapeHtml(an.bugReportDraft.summary)}</div>`;
+      bubble.appendChild(devDetails);
+
+      const statusEl = document.createElement("div");
+      statusEl.className = "status-note";
+      statusEl.hidden = !an.reportedId;
+      if (an.reportedId) {
+        statusEl.textContent = `Report submitted (${an.reportedId})`;
+      }
+
+      const choiceRow = document.createElement("div");
+      choiceRow.className = "actions-row";
+      const createBtn = document.createElement("button");
+      createBtn.type = "button";
+      createBtn.className = "mini-btn mini-btn-primary";
+      createBtn.textContent = "Create Live UI";
+      createBtn.addEventListener("click", () => {
+        createBtn.disabled = true;
+        reportBtn.disabled = true;
+        void this.startGeneration(an.userPrompt, {
+          synthesizedPrompt: an.synthesizedPrompt,
+          retentionStrategy: an.retentionInsight.stickinessStrategy,
+          featureId: an.featureId,
+        });
+      });
+
+      const reportBtn = document.createElement("button");
+      reportBtn.type = "button";
+      reportBtn.className = "mini-btn";
+      reportBtn.textContent = an.reportedId ? "Submitted ✓" : "Submit Bug Report";
+      reportBtn.disabled = Boolean(an.reportedId);
+      reportBtn.addEventListener("click", () => {
+        reportBtn.disabled = true;
+        void this.submitBugReport(an, statusEl, reportBtn);
+      });
+
+      choiceRow.appendChild(createBtn);
+      choiceRow.appendChild(reportBtn);
+      bubble.appendChild(choiceRow);
+      bubble.appendChild(statusEl);
+    }
 
     if (opts.isError && opts.failedSteps && opts.failedSteps.length > 0) {
       const stepsWrap = document.createElement("div");
@@ -1076,33 +1172,18 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     return { jobId, errorCode: "poll_timeout", error: `Timed out polling job ${jobId} after 150s.` };
   }
 
-  private async handleSubmit(): Promise<void> {
-    if (!this.shadow) {
-      return;
-    }
-    const promptEl = this.shadow.getElementById("efw-prompt") as HTMLTextAreaElement | null;
-    const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
-    const apiKeyEl = this.shadow.getElementById("efw-apikey") as HTMLInputElement | null;
-    const submitBtn = this.shadow.getElementById("efw-submit") as HTMLButtonElement | null;
-
-    const prompt = scrubSecrets(promptEl?.value.trim() || "");
-    if (!prompt) {
-      promptEl?.focus();
-      return;
-    }
-
+  private buildModelConfigAndContext(overrideFeatureId?: string): {
+    model: string;
+    modelConfig: ModelConfig;
+    fencedContext: FeedbackContext;
+  } {
+    const byokToggle = this.shadow?.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    const apiKeyEl = this.shadow?.getElementById("efw-apikey") as HTMLInputElement | null;
     const byokEnabled = Boolean(byokToggle?.checked);
     const mode: ModelAuthMode = byokEnabled ? "byok" : "pool";
     const provider = (this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER) as ModelProvider;
     const model = this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
     const apiKey = byokEnabled ? apiKeyEl?.value.trim() || undefined : undefined;
-
-    const modelConfig: ModelConfig = {
-      provider,
-      model,
-      mode,
-      ...(apiKey ? { apiKey } : {}),
-    };
 
     const baseContext =
       this.activeContext ||
@@ -1112,23 +1193,81 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       });
     const fencedContext: FeedbackContext = {
       ...baseContext,
-      featureId: this.selectedFeatureId || baseContext.featureId || this.featureId,
+      featureId: overrideFeatureId || this.selectedFeatureId || baseContext.featureId || this.featureId,
     };
 
-    const payload: FeedbackSubmission & { history?: ChatMessage[]; baseArtifactId?: string } = {
+    return {
+      model,
+      modelConfig: {
+        provider,
+        model,
+        mode,
+        ...(apiKey ? { apiKey } : {}),
+      },
+      fencedContext,
+    };
+  }
+
+  private async submitBugReport(
+    analysis: AnalysisBubbleData,
+    statusEl: HTMLElement,
+    reportBtn: HTMLButtonElement,
+  ): Promise<void> {
+    const { modelConfig, fencedContext } = this.buildModelConfigAndContext(analysis.featureId);
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/reports`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          prompt: analysis.userPrompt,
+          context: fencedContext,
+          analysis,
+          modelConfig,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; message?: string };
+      if (!res.ok) {
+        statusEl.textContent = `Report failed (${res.status}): ${body.message || body.error || "Error"}`;
+        statusEl.hidden = false;
+        reportBtn.disabled = false;
+        return;
+      }
+      analysis.reportedId = body.id || "submitted";
+      reportBtn.textContent = "Submitted ✓";
+      statusEl.textContent = `Detailed bug report submitted (${analysis.reportedId})`;
+      statusEl.hidden = false;
+      this.saveSessionHistory();
+    } catch (err) {
+      statusEl.textContent = `Report failed: ${err instanceof Error ? err.message : String(err)}`;
+      statusEl.hidden = false;
+      reportBtn.disabled = false;
+    }
+  }
+
+  private async startGeneration(
+    prompt: string,
+    extras: { synthesizedPrompt?: string; retentionStrategy?: string; featureId?: string } = {},
+  ): Promise<void> {
+    if (!this.shadow) return;
+    const submitBtn = this.shadow.getElementById("efw-submit") as HTMLButtonElement | null;
+    const { model, modelConfig, fencedContext } = this.buildModelConfigAndContext(extras.featureId);
+
+    const payload: FeedbackSubmission & {
+      history?: ChatMessage[];
+      baseArtifactId?: string;
+      synthesizedPrompt?: string;
+      retentionStrategy?: string;
+    } = {
       prompt,
       history: this.history.slice(-8).map((t) => ({ role: t.role, text: t.text })),
       ...(this.activeArtifactId ? { baseArtifactId: this.activeArtifactId } : {}),
+      ...(extras.synthesizedPrompt ? { synthesizedPrompt: extras.synthesizedPrompt } : {}),
+      ...(extras.retentionStrategy ? { retentionStrategy: extras.retentionStrategy } : {}),
       context: fencedContext,
       modelConfig,
     };
 
-    this.appendMessage("user", prompt);
-    this.history.push({ role: "user", text: prompt });
-    this.saveSessionHistory();
-    if (promptEl) promptEl.value = "";
-
-    const pendingBubble = this.appendMessage("assistant", "Starting refinement...");
+    const pendingBubble = this.appendMessage("assistant", "Building refinement...");
     if (pendingBubble) {
       this.renderProgressBubble(pendingBubble, "Inspecting fenced source files", [
         { label: "Inspecting fenced source files", status: "running" },
@@ -1221,7 +1360,6 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         }),
       );
 
-      // Immediately switch user to the new live UI generation while keeping chat open & cached
       if (data.id) {
         try {
           if (typeof sessionStorage !== "undefined") {
@@ -1238,6 +1376,79 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       const cleanErr = `Network error: ${scrubSecrets(msg)}`;
       this.appendMessage("assistant", cleanErr, { isError: true });
       this.history.push({ role: "assistant", text: cleanErr, isError: true });
+      this.saveSessionHistory();
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  private async handleSubmit(): Promise<void> {
+    if (!this.shadow) {
+      return;
+    }
+    const promptEl = this.shadow.getElementById("efw-prompt") as HTMLTextAreaElement | null;
+    const submitBtn = this.shadow.getElementById("efw-submit") as HTMLButtonElement | null;
+
+    const prompt = scrubSecrets(promptEl?.value.trim() || "");
+    if (!prompt) {
+      promptEl?.focus();
+      return;
+    }
+
+    const { modelConfig, fencedContext } = this.buildModelConfigAndContext();
+
+    this.appendMessage("user", prompt);
+    this.history.push({ role: "user", text: prompt });
+    this.saveSessionHistory();
+    if (promptEl) promptEl.value = "";
+
+    const analyzingBubble = this.appendMessage("assistant", "Understanding sentiment & researching retention approach...");
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/analyze`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          history: this.history.slice(-8).map((t) => ({ role: t.role, text: t.text })),
+          ...(this.activeArtifactId ? { baseArtifactId: this.activeArtifactId } : {}),
+          context: fencedContext,
+          modelConfig,
+        }),
+      });
+
+      analyzingBubble?.remove();
+
+      if (res.status === 404) {
+        await this.startGeneration(prompt);
+        return;
+      }
+
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+        const errMsg = `Analysis failed (HTTP ${res.status}): ${scrubSecrets(errBody.message || errBody.error || "Unknown error")}`;
+        this.appendMessage("assistant", errMsg, { isError: true, retryPrompt: prompt });
+        this.history.push({ role: "assistant", text: errMsg, isError: true, retryPrompt: prompt });
+        this.saveSessionHistory();
+        return;
+      }
+
+      const rawAnalysis = (await res.json()) as AnalysisBubbleData;
+      const analysis: AnalysisBubbleData = {
+        ...rawAnalysis,
+        userPrompt: prompt,
+      };
+      const cleanReply = scrubSecrets(analysis.reply || analysis.retentionInsight.stickinessStrategy);
+      this.appendMessage("assistant", cleanReply, { analysis });
+      this.history.push({ role: "assistant", text: cleanReply, analysis });
+      this.saveSessionHistory();
+    } catch (err) {
+      analyzingBubble?.remove();
+      const msg = err instanceof Error ? err.message : String(err);
+      const cleanErr = `Network error: ${scrubSecrets(msg)}`;
+      this.appendMessage("assistant", cleanErr, { isError: true, retryPrompt: prompt });
+      this.history.push({ role: "assistant", text: cleanErr, isError: true, retryPrompt: prompt });
       this.saveSessionHistory();
     } finally {
       if (submitBtn) submitBtn.disabled = false;
