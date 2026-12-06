@@ -15,6 +15,11 @@ scripts/check.sh --list                     # stacks: pnpm-turborepo, angular, s
 - Never push a stack change without Gate 1 passing for that stack.
 - When you change `.github/workflows/ci-stack-*.yml`, update `scripts/check.sh` and `docs/local-validation.md`.
 
+### Test Real User Flows Before Claiming Done
+
+- **Derive user flows from the task description**: Convert every user-facing requirement in the request into concrete `Given -> When -> Then` flows and exercise them in the **real target environment** (real server, real browser/device interactions & reloads, real hydrated data/cache, real external integrations/proxies) before reporting completion.
+- **No unit/mock-only sign-off**: Passing CI gates or mocked suites proves compilation and isolated logic, not working user journeys. Report every flow's status explicitly (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`) per [`.agents/memory/process/testing-standards.md`](.agents/memory/process/testing-standards.md).
+
 Stack-specific guidance: `apps/pulse/AGENTS.md`. Live repo health & release readiness: `pnpm scorecard` (see [`docs/scorecard.md`](docs/scorecard.md)).
 
 ## Agent Memory & Iteration Harness

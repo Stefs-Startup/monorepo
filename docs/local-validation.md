@@ -95,3 +95,12 @@ docker compose -f renovate/docker-compose.yml config -q
 ```
 
 In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.yml) runs `@cmp/blast-radius` on dependency-touching PRs, uploads `blast-radius-report.json`, posts/updates the sticky `<!-- cmp-blast-radius-report -->` PR comment, and runs the `--gate` safety check.
+
+## Real-Environment User Flow Verification
+
+`scripts/check.sh` enforces build, lint, static quality, and automated unit/integration test parity. For any user-facing change or task deliverable, agents must also verify **task-derived user flows in the real environment** per [`.agents/memory/process/testing-standards.md`](../.agents/memory/process/testing-standards.md):
+
+1. Derive concrete `Given -> When -> Then` flows directly from the user's task description.
+2. Execute them against the real running entrypoint (real browser/DOM + HTTP cache + reload transitions, real desktop binary, or live local/device stack with hydrated data—not mocked-only tests).
+3. Exercise realistic failure, timeout, and dirty/degraded-cache transitions and confirm both recovery UX and server telemetry.
+4. Report a clear per-flow verification status in the completion summary (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`).
