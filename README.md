@@ -140,3 +140,5 @@ Dependency upgrades combine **self-hosted Renovate OSS** (with automated OpenRew
 - [`docs/adr/`](./docs/adr/) — Architecture Decision Records
 - [`docs/monorepo-conventions.md`](./docs/monorepo-conventions.md) — Naming, structure, patterns
 
+- [`docs/verification/`](./docs/verification/README.md) — Verification coverage map, current state, and roadmap
+- [`agents/`](./agents/README.md) — Instructions for coding agents. Entry point: [`AGENTS.md`](./AGENTS.md)
