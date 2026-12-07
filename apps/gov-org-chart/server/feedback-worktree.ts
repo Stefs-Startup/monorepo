@@ -12,6 +12,23 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+function cleanGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|PREFIX|SUPER_PREFIX|CONFIG_|QUARANTINE_)/.test(key)) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
+export function execGitAsync(
+  args: string[],
+  options: { cwd: string; timeout?: number; maxBuffer?: number }
+) {
+  return execFileAsync('git', args, { ...options, env: cleanGitEnv() });
+}
+
 export const APP_REL_DIR = 'apps/gov-org-chart';
 
 const MANIFEST_CONTEXT_FILES: Record<string, string[]> = {
@@ -103,7 +120,7 @@ export async function readFencedSources(
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-read-wt-'));
   try {
-    await execFileAsync('git', ['worktree', 'add', '--detach', tmpDir, 'HEAD'], { cwd: repoRoot });
+    await execGitAsync(['worktree', 'add', '--detach', tmpDir, 'HEAD'], { cwd: repoRoot });
     await applyPatchString(tmpDir, basePatchDiff);
     return pathsToRead
       .map((relPath) => {
@@ -122,8 +139,8 @@ async function applyPatchString(worktreeDir: string, patchDiff: string): Promise
   const patchFile = path.join(os.tmpdir(), `gov-patch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.diff`);
   fs.writeFileSync(patchFile, patchDiff, 'utf8');
   try {
-    await execFileAsync('git', ['apply', '--check', patchFile], { cwd: worktreeDir });
-    await execFileAsync('git', ['apply', patchFile], { cwd: worktreeDir });
+    await execGitAsync(['apply', '--check', patchFile], { cwd: worktreeDir });
+    await execGitAsync(['apply', patchFile], { cwd: worktreeDir });
   } finally {
     fs.rmSync(patchFile, { force: true });
   }
@@ -131,13 +148,13 @@ async function applyPatchString(worktreeDir: string, patchDiff: string): Promise
 
 async function cleanupTempWorktree(repoRoot: string, tmpDir: string): Promise<void> {
   try {
-    await execFileAsync('git', ['worktree', 'remove', '--force', tmpDir], { cwd: repoRoot });
+    await execGitAsync(['worktree', 'remove', '--force', tmpDir], { cwd: repoRoot });
   } catch {
     // Fallback removal below
   }
   fs.rmSync(tmpDir, { recursive: true, force: true });
   try {
-    await execFileAsync('git', ['worktree', 'prune'], { cwd: repoRoot });
+    await execGitAsync(['worktree', 'prune'], { cwd: repoRoot });
   } catch {
     // Non-fatal
   }
@@ -241,7 +258,7 @@ export async function runWorktreeBuild(req: WorktreeBuildRequest): Promise<Workt
 
   const tmpWorktree = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-refine-wt-'));
   try {
-    await execFileAsync('git', ['worktree', 'add', '--detach', tmpWorktree, 'HEAD'], {
+    await execGitAsync(['worktree', 'add', '--detach', tmpWorktree, 'HEAD'], {
       cwd: req.repoRoot,
       timeout: 15_000,
     });
@@ -309,7 +326,7 @@ export async function runWorktreeBuild(req: WorktreeBuildRequest): Promise<Workt
       };
     }
 
-    const diffRes = await execFileAsync('git', ['diff', '--', `${APP_REL_DIR}/src`], {
+    const diffRes = await execGitAsync(['diff', '--', `${APP_REL_DIR}/src`], {
       cwd: realWorktreeRoot,
       maxBuffer: 2 * 1024 * 1024,
     });
@@ -348,7 +365,7 @@ export async function promotePatchToBranch(params: {
   }
 
   try {
-    await execFileAsync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${params.branchName}`], {
+    await execGitAsync(['show-ref', '--verify', '--quiet', `refs/heads/${params.branchName}`], {
       cwd: params.repoRoot,
     });
     // Exit code 0 means branch already exists!
@@ -363,7 +380,7 @@ export async function promotePatchToBranch(params: {
 
   const tmpWorktree = fs.mkdtempSync(path.join(os.tmpdir(), 'gov-promote-wt-'));
   try {
-    await execFileAsync('git', ['worktree', 'add', '-b', params.branchName, tmpWorktree, 'HEAD'], {
+    await execGitAsync(['worktree', 'add', '-b', params.branchName, tmpWorktree, 'HEAD'], {
       cwd: params.repoRoot,
       timeout: 15_000,
     });
@@ -374,7 +391,7 @@ export async function promotePatchToBranch(params: {
     } catch (applyErr) {
       try {
         await cleanupTempWorktree(params.repoRoot, tmpWorktree);
-        await execFileAsync('git', ['branch', '-D', params.branchName], { cwd: params.repoRoot });
+        await execGitAsync(['branch', '-D', params.branchName], { cwd: params.repoRoot });
       } catch {
         // Best-effort cleanup
       }
@@ -382,10 +399,9 @@ export async function promotePatchToBranch(params: {
       return { ok: false, status: 409, error: `Patch conflict while promoting: ${msg}` };
     }
 
-    await execFileAsync('git', ['add', '--', `${APP_REL_DIR}/src`], { cwd: realTmpWorktree });
+    await execGitAsync(['add', '--', `${APP_REL_DIR}/src`], { cwd: realTmpWorktree });
     try {
-      await execFileAsync(
-        'git',
+      await execGitAsync(
         [
           '-c',
           'user.name=EXP-006 Runtime',
@@ -400,7 +416,7 @@ export async function promotePatchToBranch(params: {
     } catch (commitErr) {
       try {
         await cleanupTempWorktree(params.repoRoot, tmpWorktree);
-        await execFileAsync('git', ['branch', '-D', params.branchName], { cwd: params.repoRoot });
+        await execGitAsync(['branch', '-D', params.branchName], { cwd: params.repoRoot });
       } catch {
         // Best-effort cleanup
       }
@@ -411,7 +427,7 @@ export async function promotePatchToBranch(params: {
         .slice(0, 400);
       return { ok: false, status: 422, error: `Branch promotion commit check failed: ${msg || 'git commit failed'}` };
     }
-    const shaRes = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: realTmpWorktree });
+    const shaRes = await execGitAsync(['rev-parse', '--short', 'HEAD'], { cwd: realTmpWorktree });
     return {
       ok: true,
       branchName: params.branchName,

@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFeedbackRequestHandler } from './feedback.js';
 import {
@@ -18,10 +16,8 @@ import {
   parseModelPatchResponse,
   scrubFeedbackText,
 } from './feedback-core.js';
-import { findRepoRoot } from './feedback-worktree.js';
+import { execGitAsync, findRepoRoot } from './feedback-worktree.js';
 import { createApiServer } from './index.js';
-
-const execFileAsync = promisify(execFile);
 
 async function listenServer(server: http.Server): Promise<{ baseUrl: string; close: () => Promise<void> }> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -199,7 +195,7 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
   afterEach(async () => {
     const repoRoot = findRepoRoot();
     for (const branch of branchesToCleanup.splice(0)) {
-      await execFileAsync('git', ['branch', '-D', branch], { cwd: repoRoot }).catch(() => undefined);
+      await execGitAsync(['branch', '-D', branch], { cwd: repoRoot }).catch(() => undefined);
     }
     if (prevArtifactsDir === undefined) {
       delete process.env.FEEDBACK_ARTIFACTS_DIR;
@@ -330,7 +326,7 @@ describe('gov-org-chart EXP-006 real-worktree MLP integration & security suite',
 
       // Verify zero leaked temp worktrees
       const repoRoot = findRepoRoot();
-      const wtList = await execFileAsync('git', ['worktree', 'list'], { cwd: repoRoot });
+      const wtList = await execGitAsync(['worktree', 'list'], { cwd: repoRoot });
       expect(wtList.stdout).not.toContain('gov-refine-wt-');
     } finally {
       await srv.close();
