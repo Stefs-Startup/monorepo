@@ -8,8 +8,8 @@ android {
 
     defaultConfig {
         applicationId = "com.pocketchef.demo"
-        versionCode = 1
-        versionName = "0.1.0-demo"
+        versionCode = 2
+        versionName = "0.2.0-demo"
     }
 
     buildTypes {

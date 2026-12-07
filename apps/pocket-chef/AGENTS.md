@@ -8,8 +8,8 @@
 
 ## 2. Pure Functional Core & Edge-to-Edge Compose (`ADR-007`)
 
-- Keep all intent inference (`BayesianIntentEngine`, `AllergenFirewall`), layout stabilization (`WorkspaceStabilityGuard`), and surface compilation (`A2UiSurfaceCompiler`) pure and stateless under `domain/`, with zero `android.*` imports.
-- Single-Activity Jetpack Compose Material 3 UI (`MainActivity`) using `enableEdgeToEdge()` and Material 3 `Scaffold` insets (`minSdk = 28`, `targetSdk = 35`).
+- Keep all A2UI v1.0 wire reduction (`A2UiSurfaceStore`, `JsonPointerStore`), natural-language fact parsing (`ChefNaturalLanguageParser`), safety filtering (`AllergenFirewall`), and conversational state reduction (`LocalChefAgentEngine`) pure and stateless under `domain/`, with zero `android.*` imports.
+- Single-Activity Jetpack Compose Material 3 UI (`MainActivity` + `PocketChefApp` + `A2UiCatalogRenderer`) rendering exclusively from decoded A2UI v1.0 surfaces (`enableEdgeToEdge()`, `minSdk = 28`, `targetSdk = 35`).
 
 ## 3. Convention Plugin, Isolation & Automated Accessibility
 

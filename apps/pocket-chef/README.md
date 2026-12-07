@@ -1,10 +1,10 @@
-# Pocket Chef — Android Demo (`apps/pocket-chef`)
+# Pocket Chef — Relationship UI & A2UI v1.0 Demo (`apps/pocket-chef`)
 
-An isolated Jetpack Compose Material 3 Android demo in `Stefs-Startup/monorepo` solving three foundational food super-app architecture questions without persona templates:
+An isolated Jetpack Compose Material 3 Android app in `Stefs-Startup/monorepo` built around a **human-agent relationship model** and genuine **A2UI v1.0 JSONL UI streaming** — starting on a 100% blank slate with zero upfront forms or prefilled guesses:
 
-1. **What the user even wants (Cold-Start Discovery):** [`AdaptiveIntakeFlow`](app/src/main/java/com/pocketchef/demo/ui/onboarding/AdaptiveIntakeFlow.kt) runs a 3-beat zero-typing intake that feeds a continuous 6-axis `IntentVector` (`Cook`, `Dine Out`, `Budget`, `Household`, `Zero Waste`, `Horizon`) with a live confidence score.
-2. **What the app should even present (Surface Compilation):** [`A2UiSurfaceCompiler`](app/src/main/java/com/pocketchef/demo/domain/engine/A2UiSurfaceCompiler.kt) scores 7 typed food primitives (`intentDot + contextBoost + urgencyBoost`) within a 100-unit mobile attention budget (`<= 4` home cards, `<= 1` cross-domain `TradeoffNudgeBanner`) with zero persona `if`-branches.
-3. **How it adapts & modifies intent safely:** [`BayesianIntentEngine`](app/src/main/java/com/pocketchef/demo/domain/engine/BayesianIntentEngine.kt) separates slow EMA `baseline` learning from decaying `sessionOverlay` pivots and `ContextWindow` priors, while [`WorkspaceStabilityGuard`](app/src/main/java/com/pocketchef/demo/domain/engine/WorkspaceStabilityGuard.kt) prevents UI whiplash (`0ms` `updateDataModel` patches, `ModalBottomSheet` ephemeral surfaces, pin locks, `Δ >= 0.12f` hysteresis, Calm Ask-First `LayoutProposal` banners). FoodOn [`AllergenFirewall`](app/src/main/java/com/pocketchef/demo/domain/engine/BayesianIntentEngine.kt) filters every candidate deterministically before rendering.
+1. **Zero-Prefill Day 1 Conversation (`Chef` Tab):** Launches straight into conversation inside [`PocketChefApp`](app/src/main/java/com/pocketchef/demo/ui/PocketChefApp.kt). The agent asks focused questions, reflects back only facts you explicitly shared ([`ChefNaturalLanguageParser`](app/src/main/java/com/pocketchef/demo/domain/engine/ChefNaturalLanguageParser.kt)), and filters recipes and restaurants through deterministic [`AllergenFirewall`](app/src/main/java/com/pocketchef/demo/domain/engine/AllergenFirewall.kt).
+2. **Real A2UI v1.0 JSONL Streaming ([`domain/a2ui`](app/src/main/java/com/pocketchef/demo/domain/a2ui/A2UiProtocol.kt)):** [`LocalChefAgentTransport`](app/src/main/java/com/pocketchef/demo/data/LocalChefAgentTransport.kt) streams spec-compliant `"version": "1.0"` envelopes (`createSurface`, `updateComponents` adjacency lists rooted at `"root"`, `updateDataModel` RFC 6901 JSON Pointer patches, and `deleteSurface`). [`A2UiSurfaceStore`](app/src/main/java/com/pocketchef/demo/domain/a2ui/A2UiSurfaceStore.kt) + [`JsonPointerStore`](app/src/main/java/com/pocketchef/demo/domain/a2ui/JsonPointerStore.kt) bind dynamic `{"@path": "/..."}` properties so [`A2UiSurfaceView`](app/src/main/java/com/pocketchef/demo/ui/renderer/A2UiCatalogRenderer.kt) renders exclusively from the decoded stream.
+3. **Earned Permanent Interface (`My Kitchen` Tab) & 60s Speed Date:** `My Kitchen` starts empty and grows one module at a time (`Tonight's Plan`, `Grocery List`, `On Hand`, `Weekly Spend`, `Saved Spots`) strictly when you accept a `GraduationOfferCard`. Includes a 4-beat conversational **Speed Date**, two animated playback stories in the `⋮` menu, an editable **What Chef Knows About You** memory sheet, and a hidden **A2UI Stream X-Ray** developer inspector.
 
 ## Monorepo Integration & Operating Docs
 
@@ -26,5 +26,3 @@ scripts/check.sh --stack pocket-chef
 ./gradlew :app:lintDebug :app:assembleDebug :app:testDebugUnitTest --stacktrace
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
-
-Inside the running app, tap **Persona** (top-right) to inspect cold start vs. seeded routines through the identical compiler, or tap the **Analytics (X-Ray)** icon to inspect the live 6-axis `IntentVector`, Undoable Provenance Log, Primitive Utility Scorer, Calm/Fluid toggle, and `A2UI` JSON stream.
