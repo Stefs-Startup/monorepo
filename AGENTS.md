@@ -6,11 +6,14 @@ Run the CI gates locally; they are the same commands CI runs (see `docs/local-va
 
 ```bash
 scripts/check.sh --changed                  # all gates for stacks you touched
+scripts/check.sh --staged --gate quality    # Gate 1 on staged files (runs in pre-commit)
+scripts/check.sh --changed --gate e2e       # simulated real-env user-flow E2E (runs in pre-push)
 scripts/check.sh --stack <name> --gate quality
-scripts/check.sh --list                     # stacks: pnpm-turborepo, angular, springboot, android, kmp
+scripts/check.sh --list                     # stacks: pnpm-turborepo, gov-org-chart, angular, springboot, android, kmp
 ```
 
-- Git hooks (Lefthook) run Gate 1 on `git push` for changed stacks. Do not bypass with `--no-verify` / `LEFTHOOK=0` unless the user asks.
+- Git hooks (Lefthook) run staged hygiene + Gate 1 (`quality`) on `git commit`, and run `quality` -> `build` -> `test` -> `e2e` (simulated real-environment user flows) on `git push` for changed stacks. Do not bypass with `--no-verify` / `LEFTHOOK=0` unless the user asks.
+- Acceptance criteria for every task requires a clean commit and push passing these hooks with tests exercising user flows in a simulated real environment.
 - If a stack is reported as `SKIP` (missing JDK/Android SDK), say so in your summary rather than claiming it passed. Use `CHECK_STRICT=1` to make this an error.
 - Never push a stack change without Gate 1 passing for that stack.
 - When you change `.github/workflows/ci-stack-*.yml`, update `scripts/check.sh` and `docs/local-validation.md`.

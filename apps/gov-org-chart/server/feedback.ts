@@ -297,9 +297,12 @@ async function callGeminiModel(params: ModelCallParams): Promise<ModelCallMetada
   const timeoutMs = params.timeoutMs ?? resolveLlmTimeoutMs();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const apiBase = (
+    process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com'
+  ).replace(/\/+$/, '');
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`,
+      `${apiBase}/v1beta/models/${encodeURIComponent(params.model)}:generateContent`,
       {
         method: 'POST',
         headers: {

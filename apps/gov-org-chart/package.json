@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "lint": "npm run typecheck && node --input-type=module -e \"import fs from 'node:fs';import path from 'node:path';const bad=[];const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(/\\.(ts|tsx|mts|cts)$/.test(e.name)){const s=fs.readFileSync(p,'utf8');if(/@ts-ignore|:\\s*any\\b|\\bas\\s+any\\b/.test(s))bad.push(p);}}};['src','server'].forEach(walk);if(bad.length){console.error('Disallowed @ts-ignore or any in:',bad.join(', '));process.exit(1);}console.log('@cmp/gov-org-chart lint passed.');\"",
     "test": "vitest run",
+    "test:e2e": "node scripts/e2e-real-env.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "clean": "rimraf dist node_modules"
   },
