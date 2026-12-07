@@ -90,11 +90,25 @@ stack_dir() {
   esac
 }
 
+resolve_pnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    echo "pnpm"
+  elif command -v npx >/dev/null 2>&1; then
+    echo "npx --yes pnpm@9.12.3"
+  else
+    return 1
+  fi
+}
+
 stack_cmd() { # stack gate
+  local pbin="pnpm"
+  if [[ "$1" == "pnpm-turborepo" ]]; then
+    pbin="$(resolve_pnpm 2>/dev/null || echo pnpm)"
+  fi
   case "$1:$2" in
-    pnpm-turborepo:quality) echo "pnpm run lint && pnpm run typecheck" ;;
-    pnpm-turborepo:build)   echo "pnpm run build" ;;
-    pnpm-turborepo:test)    echo "pnpm run test" ;;
+    pnpm-turborepo:quality) echo "$pbin run lint && $pbin run typecheck" ;;
+    pnpm-turborepo:build)   echo "$pbin run build" ;;
+    pnpm-turborepo:test)    echo "$pbin run test" ;;
     gov-org-chart:quality)  echo "npm run lint" ;;
     gov-org-chart:build)    echo "npm run build" ;;
     gov-org-chart:test)     echo "npm test" ;;
@@ -120,7 +134,7 @@ stack_cmd() { # stack gate
 # Returns non-zero (with a reason on stdout) when the stack cannot run here.
 stack_prereq() {
   case "$1" in
-    pnpm-turborepo) command -v pnpm >/dev/null || { echo "pnpm not found"; return 1; } ;;
+    pnpm-turborepo) resolve_pnpm >/dev/null || { echo "pnpm/npx not found"; return 1; } ;;
     gov-org-chart|angular) command -v npm >/dev/null || { echo "npm not found"; return 1; } ;;
     springboot|kmp) command -v java >/dev/null || { echo "JDK not found";  return 1; } ;;
     android)
@@ -140,8 +154,13 @@ stack_prereq() {
 stack_install() {
   [[ "${CHECK_INSTALL:-1}" == "0" ]] && return 0
   case "$1" in
-    pnpm-turborepo) [[ -d node_modules ]] || pnpm install --frozen-lockfile ;;
-    gov-org-chart|angular) [[ -d node_modules ]] || npm ci ;;
+    pnpm-turborepo) [[ -d node_modules ]] || eval "$(resolve_pnpm) install --frozen-lockfile" ;;
+    gov-org-chart)
+      if [[ -d node_modules ]]; then return 0
+      elif [[ -f package-lock.json ]]; then npm ci
+      else ( cd ../.. && eval "$(resolve_pnpm) install --frozen-lockfile" )
+      fi ;;
+    angular) [[ -d node_modules ]] || npm ci ;;
   esac
 }
 

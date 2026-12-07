@@ -367,8 +367,10 @@ export async function promotePatchToBranch(params: {
       cwd: params.repoRoot,
       timeout: 15_000,
     });
+    const realTmpWorktree = fs.realpathSync(tmpWorktree);
+    linkNodeModulesIfPresent(params.repoRoot, realTmpWorktree);
     try {
-      await applyPatchString(tmpWorktree, params.patchDiff);
+      await applyPatchString(realTmpWorktree, params.patchDiff);
     } catch (applyErr) {
       try {
         await cleanupTempWorktree(params.repoRoot, tmpWorktree);
@@ -380,21 +382,36 @@ export async function promotePatchToBranch(params: {
       return { ok: false, status: 409, error: `Patch conflict while promoting: ${msg}` };
     }
 
-    await execFileAsync('git', ['add', '--', `${APP_REL_DIR}/src`], { cwd: tmpWorktree });
-    await execFileAsync(
-      'git',
-      [
-        '-c',
-        'user.name=EXP-006 Runtime',
-        '-c',
-        'user.email=exp006@local.invalid',
-        'commit',
-        '-m',
-        params.commitMessage,
-      ],
-      { cwd: tmpWorktree }
-    );
-    const shaRes = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: tmpWorktree });
+    await execFileAsync('git', ['add', '--', `${APP_REL_DIR}/src`], { cwd: realTmpWorktree });
+    try {
+      await execFileAsync(
+        'git',
+        [
+          '-c',
+          'user.name=EXP-006 Runtime',
+          '-c',
+          'user.email=exp006@local.invalid',
+          'commit',
+          '-m',
+          params.commitMessage,
+        ],
+        { cwd: realTmpWorktree, timeout: 60_000 }
+      );
+    } catch (commitErr) {
+      try {
+        await cleanupTempWorktree(params.repoRoot, tmpWorktree);
+        await execFileAsync('git', ['branch', '-D', params.branchName], { cwd: params.repoRoot });
+      } catch {
+        // Best-effort cleanup
+      }
+      const execErr = commitErr as { stderr?: string; stdout?: string; message?: string };
+      const msg = [execErr.stderr, execErr.stdout, execErr.message]
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        .join('\n')
+        .slice(0, 400);
+      return { ok: false, status: 422, error: `Branch promotion commit check failed: ${msg || 'git commit failed'}` };
+    }
+    const shaRes = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], { cwd: realTmpWorktree });
     return {
       ok: true,
       branchName: params.branchName,
