@@ -27,7 +27,7 @@
     "@angular/build": "21.2.29",
     "@angular/cli": "21.2.29",
     "@angular/compiler-cli": "21.2.26",
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.65.2",
     "openapi-typescript": "^7.13.0",
     "typescript": "~5.9.2",
     "vitest": "^4.0.8"
