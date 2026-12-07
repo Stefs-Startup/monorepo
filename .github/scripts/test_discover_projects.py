@@ -34,7 +34,10 @@ class DiscoverProjectsTests(unittest.TestCase):
     def test_full_discovery_finds_expected_monorepo_projects(self) -> None:
         gradle_paths = sorted(p["path"] for p in self.gradle)
         node_paths = sorted(p["path"] for p in self.node)
-        self.assertEqual(gradle_paths, ["apps/pulse", "apps/pulse/backend", "apps/pulse/kmp"])
+        self.assertEqual(
+            gradle_paths,
+            ["apps/pocket-chef", "apps/pulse", "apps/pulse/backend", "apps/pulse/kmp"],
+        )
         self.assertEqual(node_paths, [".", "apps/pulse/web"])
         self.assertTrue(all(p["turbo-filter"] == "" for p in self.node))
 
@@ -197,9 +200,19 @@ class DiscoverProjectsTests(unittest.TestCase):
                 text=True,
             )
             parsed_all = json.loads(res_all.stdout)
-            self.assertEqual(len(parsed_all["gradle"]), 3)
+            self.assertEqual(len(parsed_all["gradle"]), 4)
             self.assertEqual(len(parsed_all["node"]), 2)
             self.assertTrue(all(p["turbo-filter"] == "" for p in parsed_all["node"]))
+
+    def test_pocket_chef_stays_isolated_from_pulse_and_pnpm_workspace(self) -> None:
+        gradle, node = dp.classify_changed_paths(
+            ["apps/pocket-chef/app/src/main/java/com/pocketchef/demo/MainActivity.kt"],
+            self.gradle,
+            self.node,
+            self.workspace_globs,
+        )
+        self.assertEqual([p["path"] for p in gradle], ["apps/pocket-chef"])
+        self.assertEqual(node, [])
 
 
 if __name__ == "__main__":

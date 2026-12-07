@@ -7,7 +7,7 @@ Run the CI gates locally; they are the same commands CI runs (see `docs/local-va
 ```bash
 scripts/check.sh --changed                  # all gates for stacks you touched
 scripts/check.sh --stack <name> --gate quality
-scripts/check.sh --list                     # stacks: pnpm-turborepo, angular, springboot, android, kmp
+scripts/check.sh --list                     # stacks: pnpm-turborepo, angular, springboot, android, pocket-chef, kmp, ytm-menubar
 ```
 
 - Git hooks (Lefthook) run Gate 1 on `git push` for changed stacks. Do not bypass with `--no-verify` / `LEFTHOOK=0` unless the user asks.
@@ -15,7 +15,7 @@ scripts/check.sh --list                     # stacks: pnpm-turborepo, angular, s
 - Never push a stack change without Gate 1 passing for that stack.
 - When you change `.github/workflows/ci-stack-*.yml`, update `scripts/check.sh` and `docs/local-validation.md`.
 
-Stack-specific guidance: `apps/pulse/AGENTS.md`. Live repo health & release readiness: `pnpm scorecard` (see [`docs/scorecard.md`](docs/scorecard.md)).
+Stack-specific guidance: `apps/pulse/AGENTS.md` and `apps/pocket-chef/AGENTS.md`. Live repo health & release readiness: `pnpm scorecard` (see [`docs/scorecard.md`](docs/scorecard.md)).
 
 ## Agent Memory & Iteration Harness
 

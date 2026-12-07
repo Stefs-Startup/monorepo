@@ -43,7 +43,7 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL_STACKS=(pnpm-turborepo angular springboot android kmp ytm-menubar)
+ALL_STACKS=(pnpm-turborepo angular springboot android pocket-chef kmp ytm-menubar)
 
 GATE="all"
 BASE=""
@@ -83,6 +83,7 @@ stack_dir() {
     angular)        echo "apps/pulse/web" ;;
     springboot)     echo "apps/pulse/backend" ;;
     android)        echo "apps/pulse" ;;
+    pocket-chef)    echo "apps/pocket-chef" ;;
     kmp)            echo "apps/pulse/kmp" ;;
     ytm-menubar)    echo "apps/ytm-menubar" ;;
   esac
@@ -102,6 +103,9 @@ stack_cmd() { # stack gate
     android:quality)        echo "./gradlew :app:lintDebug --stacktrace" ;;
     android:build)          echo "./gradlew :app:assembleDebug --stacktrace" ;;
     android:test)           echo "./gradlew :app:testDebugUnitTest --stacktrace" ;;
+    pocket-chef:quality)    echo "./gradlew :app:lintDebug --stacktrace" ;;
+    pocket-chef:build)      echo "./gradlew :app:assembleDebug --stacktrace" ;;
+    pocket-chef:test)       echo "./gradlew :app:testDebugUnitTest --stacktrace" ;;
     kmp:quality)            echo "./gradlew codeQuality --stacktrace" ;;
     kmp:build)              echo "./gradlew jvmJar compileProductionExecutableKotlinWasmJs --stacktrace" ;;
     kmp:test)               echo "./gradlew jvmTest --stacktrace" ;;
@@ -121,6 +125,11 @@ stack_prereq() {
       command -v java >/dev/null || { echo "JDK not found"; return 1; }
       if [[ -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" && ! -f apps/pulse/local.properties ]]; then
         echo "Android SDK not found (set ANDROID_HOME or apps/pulse/local.properties)"; return 1
+      fi ;;
+    pocket-chef)
+      command -v java >/dev/null || { echo "JDK not found"; return 1; }
+      if [[ -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" && ! -f apps/pocket-chef/local.properties ]]; then
+        echo "Android SDK not found (set ANDROID_HOME or apps/pocket-chef/local.properties)"; return 1
       fi ;;
     ytm-menubar)
       command -v swift >/dev/null || { echo "swift not found"; return 1; }
@@ -146,12 +155,13 @@ path_to_stacks() {
       echo pnpm-turborepo ;;
     apps/pulse/web/*|.github/workflows/ci-stack-angular.yml) echo angular ;;
     build-logic/*|gradle/libs.versions.toml)
-      echo springboot; echo kmp; echo android ;;
+      echo springboot; echo kmp; echo android; echo pocket-chef ;;
     apps/pulse/backend/*|.github/workflows/ci-stack-springboot-java.yml) echo springboot ;;
     apps/pulse/kmp/*|.github/workflows/ci-stack-kmp-multiplatform.yml) echo kmp ;;
     apps/pulse/contracts/*|scripts/api-contract.sh|.github/workflows/ci-contract-pulse-api.yml) echo "springboot angular kmp" ;;
     apps/pulse/app/*|apps/pulse/google-auth/*|apps/pulse/gradle/*|apps/pulse/build.gradle.kts|apps/pulse/settings.gradle.kts|apps/pulse/gradle.properties|apps/pulse/gradlew*|.github/workflows/ci-stack-android-kotlin.yml)
       echo android ;;
+    apps/pocket-chef/*) echo pocket-chef ;;
     apps/ytm-menubar/*) echo ytm-menubar ;;
     .github/workflows/ci.yml|.github/ci-projects.json|.github/workflows/reusable-*|.github/scripts/*|scripts/check.sh) echo "${ALL_STACKS[@]}" ;;
   esac
