@@ -29,6 +29,8 @@
     "mutation:test": "npx --yes @stryker-mutator/core run",
     "check": "scripts/check.sh --changed",
     "check:all": "scripts/check.sh --all",
+    "governance": "node scripts/check-toolchain-parity.mjs && node scripts/docs-check.mjs --check && pnpm --filter @cmp/factory... build && node packages/factory/dist/src/cli.js scorecard --check",
+    "trunk:check": "scripts/check.sh --changed && pnpm run governance",
     "api:sync": "/bin/bash scripts/api-contract.sh sync",
     "api:check": "/bin/bash scripts/api-contract.sh check",
     "api:breaking": "/bin/bash scripts/api-contract.sh breaking",

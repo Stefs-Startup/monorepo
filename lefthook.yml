@@ -61,3 +61,6 @@ pre-push:
     real-env-e2e:
       # Gate 4: simulated real-environment user flow E2E verification against compiled artifacts.
       run: "scripts/check.sh --changed --gate e2e"
+    governance:
+      # Runs PR-parity governance checks (toolchain parity, docs drift, workflow SHA pinning, factory scorecard).
+      run: "if command -v mise >/dev/null 2>&1; then mise run governance; elif command -v pnpm >/dev/null 2>&1; then pnpm run governance; else npx --yes pnpm@9.12.3 run governance; fi"

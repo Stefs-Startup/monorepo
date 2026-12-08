@@ -27,7 +27,7 @@ Commands:
   gen:slice <app> <slice>                               Scaffold a vertical slice in apps/<app>
   verify [--target=<pkg>] [--json]                      Run factory guardrails, WCAG/Zero-PII, and test gates
   plan:critic <file> [--json]                           Audit a plan/spec for completeness and risk escalation
-  scorecard [--json] [--write]                          Generate engineering & release readiness scorecard
+  scorecard [--json] [--write] [--check]                Generate engineering & release readiness scorecard (--check fails on red capabilities)
   codemod:loop --scope=<path[,path2]> [options]         Run bounded agentic codemod loop (RFC-0005 / STE-66)
 `);
 }
@@ -163,6 +163,7 @@ export function runCli(rawArgv: string[]): number {
       const rootDir = readFlagValue(rest, "--root") ?? process.cwd();
       const json = rest.includes("--json");
       const write = rest.includes("--write");
+      const check = rest.includes("--check");
       const report = generateScorecard(rootDir);
 
       if (write) {
@@ -187,6 +188,12 @@ export function runCli(rawArgv: string[]): number {
         console.log(JSON.stringify(report, null, 2));
       } else {
         console.log(formatScorecardTable(report));
+      }
+      if (check) {
+        const allPassed = Object.values(report.capabilities).every(
+          (cap) => cap.passed,
+        );
+        return allPassed ? 0 : 1;
       }
       return 0;
     }

@@ -284,8 +284,10 @@ function runTypecheckAndTestGate(
     };
   }
 
+  const buildScopeArgs = target ? ["--filter", `${target}...`] : ["-r"];
   const scopeArgs = target ? ["--filter", target] : ["-r"];
   const commands: string[][] = [
+    [...buildScopeArgs, "--if-present", "build"],
     [...scopeArgs, "typecheck"],
     [...scopeArgs, "test"],
   ];

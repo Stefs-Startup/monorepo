@@ -7,6 +7,9 @@ CI is a thin orchestrator over native commands. `scripts/check.sh` runs those **
 ```bash
 pnpm install                 # installs deps and registers git hooks (prepare -> lefthook install)
 
+mise run trunk               # Trunk-Based Development pre-push check (changed stacks + governance gates)
+mise run governance          # PR-parity guardrails locally (toolchain parity, docs:check, scorecard --check)
+pnpm trunk:check             # pnpm equivalent when mise is not on PATH
 pnpm check                   # all gates for stacks changed vs. main (incl. uncommitted work)
 pnpm check:all               # every stack, every gate
 scripts/check.sh --stack angular --gate quality
@@ -89,7 +92,7 @@ In CI, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs [`.github/
 | Hook | Runs | Budget |
 |---|---|---|
 | `pre-commit` | Staged hygiene (`no-ts-ignore`, `no-secrets`, `gitleaks-staged`, `bash -n`, `actionlint`) + `staged-quality` (`scripts/check.sh --staged --gate quality`) | seconds to ~15s |
-| `pre-push` | Sequential gates for changed stacks: `quality` -> `build` -> `test` -> `real-env-e2e` (`scripts/check.sh --changed --gate e2e`) | ~15s to ~3 min |
+| `pre-push` | Sequential gates for changed stacks (`quality` -> `build` -> `test` -> `real-env-e2e`) + `governance` | ~15s to ~3 min |
 
 Task acceptance requires committing and pushing with hooks active so both staged quality checks (`pre-commit`) and full build, unit tests, and simulated real-environment user flow E2E tests (`pre-push`) execute and pass.
 
@@ -133,8 +136,6 @@ docker compose -f renovate/docker-compose.yml config -q
 ```
 
 In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.yml) runs `@cmp/blast-radius` on dependency-touching PRs, uploads `blast-radius-report.json`, posts/updates the sticky `<!-- cmp-blast-radius-report -->` PR comment, and runs the `--gate` safety check.
-<<<<<<< HEAD
-
 ## Real-Environment User Flow Verification
 
 `scripts/check.sh` enforces build, lint, static quality, and automated unit/integration test parity. For any user-facing change or task deliverable, agents must also verify **task-derived user flows in the real environment** per [`.agents/memory/process/testing-standards.md`](../.agents/memory/process/testing-standards.md):
@@ -143,5 +144,3 @@ In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.
 2. Execute them against the real running entrypoint (real browser/DOM + HTTP cache + reload transitions, real desktop binary, or live local/device stack with hydrated data—not mocked-only tests).
 3. Exercise realistic failure, timeout, and dirty/degraded-cache transitions and confirm both recovery UX and server telemetry.
 4. Report a clear per-flow verification status in the completion summary (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`).
-=======
->>>>>>> origin/main

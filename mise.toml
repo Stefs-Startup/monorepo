@@ -26,3 +26,20 @@ run = "python3 .github/scripts/discover_projects.py"
 [tasks.check]
 description = "Run CI-parity validation for changed stacks"
 run = "./scripts/check.sh --changed"
+
+[tasks.docs-check]
+description = "Verify generated docs tables and internal Markdown links"
+run = "node scripts/docs-check.mjs --check"
+
+[tasks.scorecard]
+description = "Build @cmp/factory and enforce 100% Release Readiness Scorecard checks (incl. SHA pinning & verify)"
+run = "pnpm --filter @cmp/factory... build && node packages/factory/dist/src/cli.js scorecard --check"
+
+[tasks.governance]
+description = "Run all PR-parity governance gates locally (toolchain parity, docs check, factory scorecard)"
+depends = ["parity", "docs-check", "scorecard"]
+
+[tasks.trunk]
+description = "Full Trunk-Based Development pre-push validation (changed stacks + governance gates)"
+depends = ["check", "governance"]
+
