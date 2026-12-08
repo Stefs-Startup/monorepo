@@ -1,10 +1,11 @@
 # Lefthook — local git hooks for the whole monorepo (see docs/local-validation.md).
 #
-#   pre-commit : ultra-fast, staged files only (< ~2s). Never builds or runs tests.
-#   pre-push   : Gate 1 (quality) for only the stacks touched by the outgoing diff.
+#   pre-commit : fast hygiene checks + Gate 1 (quality: lint/typecheck) on staged stacks.
+#   pre-push   : full Gate 1 (quality) -> Gate 2 (build) -> Gate 3 (test) -> Gate 4 (e2e simulated real-env flows)
+#                for every stack touched by the outgoing diff.
 #
 # Bypass in an emergency:  LEFTHOOK=0 git push     (or: git push --no-verify)
-# Skip one command:        LEFTHOOK_EXCLUDE=pre-push-quality git push
+# Skip one command:        LEFTHOOK_EXCLUDE=real-env-e2e git push
 # Install:                 pnpm install  (the "prepare" script runs `lefthook install`)
 
 output:
@@ -37,16 +38,29 @@ pre-commit:
       # actionlint is optional locally; CI remains the source of truth.
       run: "command -v actionlint >/dev/null && actionlint {staged_files} || echo 'actionlint not installed; skipping'"
 
+    staged-quality:
+      run: "scripts/check.sh --staged --gate quality"
+
 commit-msg:
   commands:
     commitlint:
       run: "if [ -x node_modules/.bin/commitlint ]; then node_modules/.bin/commitlint --config commitlint.config.mjs --edit {1}; else echo 'commitlint not installed; skipping'; fi"
 
 pre-push:
+  parallel: false
   commands:
     quality:
-      # Runs Gate 1 of each affected stack: lint/typecheck, Kotlin/Java compile, boundary rules.
-      run: scripts/check.sh --changed --gate quality
+      # Gate 1 of each affected stack: lint/typecheck, Kotlin/Java compile, boundary rules.
+      run: "scripts/check.sh --changed --gate quality"
+    build:
+      # Gate 2: production compilation before running tests or real-env E2E.
+      run: "scripts/check.sh --changed --gate build"
+    test:
+      # Gate 3: unit & integration suites.
+      run: "scripts/check.sh --changed --gate test"
+    real-env-e2e:
+      # Gate 4: simulated real-environment user flow E2E verification against compiled artifacts.
+      run: "scripts/check.sh --changed --gate e2e"
     governance:
-      # Runs PR-parity governance checks (toolchain parity, docs drift, workflow SHA pinning, factory scorecard) locally before pushing to trunk.
-      run: "if command -v mise >/dev/null 2>&1; then mise run governance; else pnpm run governance; fi"
+      # Runs PR-parity governance checks (toolchain parity, docs drift, workflow SHA pinning, factory scorecard).
+      run: "if command -v mise >/dev/null 2>&1; then mise run governance; elif command -v pnpm >/dev/null 2>&1; then pnpm run governance; else npx --yes pnpm@9.12.3 run governance; fi"

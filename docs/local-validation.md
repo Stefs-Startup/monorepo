@@ -18,14 +18,15 @@ scripts/check.sh --list      # show the exact command behind every stack/gate
 
 ## Stacks and gates
 
-| Stack (`--stack`) | Directory | Gate 1 `quality` | Gate 2 `build` | Gate 3 `test` |
-|---|---|---|---|---|
-| `pnpm-turborepo` | `.` | `pnpm run lint && pnpm run typecheck` | `pnpm run build` | `pnpm run test` |
-| `angular` | `apps/pulse/web` | `npm run lint && npm run typecheck` | `npm run build` | `npm test` |
-| `springboot` | `apps/pulse/backend` | `./gradlew codeQuality` | `./gradlew bootJar testClasses` | `./gradlew test` |
-| `android` | `apps/pulse` | `./gradlew :app:lintDebug` | `./gradlew :app:assembleDebug` | `./gradlew :app:testDebugUnitTest` |
-| `kmp` | `apps/pulse/kmp` | `./gradlew codeQuality` | `./gradlew jvmJar compileProductionExecutableKotlinWasmJs` | `./gradlew jvmTest` |
-| `ytm-menubar` | `apps/ytm-menubar` | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift test --build-system native` (with `Testing.framework` `-F` flags) |
+| Stack (`--stack`) | Directory | Gate 1 `quality` | Gate 2 `build` | Gate 3 `test` | Gate 4 `e2e` (Real Env) |
+|---|---|---|---|---|---|
+| `pnpm-turborepo` | `.` | `pnpm run lint && pnpm run typecheck` | `pnpm run build` | `pnpm run test` | `—` |
+| `gov-org-chart` | `apps/gov-org-chart` | `npm run lint` | `npm run build` | `npm test` | `npm run test:e2e` |
+| `angular` | `apps/pulse/web` | `npm run lint && npm run typecheck` | `npm run build` | `npm test` | `—` |
+| `springboot` | `apps/pulse/backend` | `./gradlew codeQuality` | `./gradlew bootJar testClasses` | `./gradlew test` | `—` |
+| `android` | `apps/pulse` | `./gradlew :app:lintDebug` | `./gradlew :app:assembleDebug` | `./gradlew :app:testDebugUnitTest` | `—` |
+| `kmp` | `apps/pulse/kmp` | `./gradlew codeQuality` | `./gradlew jvmJar compileProductionExecutableKotlinWasmJs` | `./gradlew jvmTest` | `—` |
+| `ytm-menubar` | `apps/ytm-menubar` | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift test --build-system native` (with `Testing.framework` `-F` flags) | `—` |
 
 `pnpm-turborepo` covers `apps/web`, `packages/*`, and `tools/*` (`@cmp/blast-radius`, `@cmp/blast-radius-ui`). `scripts/check.sh --changed` maps changes under `tools/*` to `pnpm-turborepo`, matching `.github/workflows/ci-stack-pnpm-turborepo.yml`.
 
@@ -46,7 +47,6 @@ python3 .github/scripts/discover_projects.py --all --json
 # Unit tests for discovery and affected-only filtering
 CI=true python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 ```
-
 Gate 4 (Release Readiness Scorecard) only aggregates Gates 1-3, so it has no local step.
 
 ### Repo-wide & SOTA QE gates (`--gate`)
@@ -91,10 +91,10 @@ In CI, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs [`.github/
 
 | Hook | Runs | Budget |
 |---|---|---|
-| `pre-commit` | Staged files only: no `@ts-ignore`, no secret-like files, `bash -n` on shell scripts, `actionlint` if installed | ~2s |
-| `pre-push` | `scripts/check.sh --changed --gate quality` + `mise run governance` (fallback: `pnpm run governance`) | seconds to ~2 min |
+| `pre-commit` | Staged hygiene (`no-ts-ignore`, `no-secrets`, `gitleaks-staged`, `bash -n`, `actionlint`) + `staged-quality` (`scripts/check.sh --staged --gate quality`) | seconds to ~15s |
+| `pre-push` | Sequential gates for changed stacks (`quality` -> `build` -> `test` -> `real-env-e2e`) + `governance` | ~15s to ~3 min |
 
-Hooks never build or run tests on commit. Gate 1 includes Kotlin/Java compilation (`lintDebug`, `codeQuality`) and TypeScript typechecks, which catch the most common CI breakages (missing imports, unbuilt workspace types) before they reach GitHub.
+Task acceptance requires committing and pushing with hooks active so both staged quality checks (`pre-commit`) and full build, unit tests, and simulated real-environment user flow E2E tests (`pre-push`) execute and pass.
 
 Bypass in an emergency: `LEFTHOOK=0 git push` or `git push --no-verify`. CI remains the source of truth.
 
@@ -136,3 +136,11 @@ docker compose -f renovate/docker-compose.yml config -q
 ```
 
 In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.yml) runs `@cmp/blast-radius` on dependency-touching PRs, uploads `blast-radius-report.json`, posts/updates the sticky `<!-- cmp-blast-radius-report -->` PR comment, and runs the `--gate` safety check.
+## Real-Environment User Flow Verification
+
+`scripts/check.sh` enforces build, lint, static quality, and automated unit/integration test parity. For any user-facing change or task deliverable, agents must also verify **task-derived user flows in the real environment** per [`.agents/memory/process/testing-standards.md`](../.agents/memory/process/testing-standards.md):
+
+1. Derive concrete `Given -> When -> Then` flows directly from the user's task description.
+2. Execute them against the real running entrypoint (real browser/DOM + HTTP cache + reload transitions, real desktop binary, or live local/device stack with hydrated data—not mocked-only tests).
+3. Exercise realistic failure, timeout, and dirty/degraded-cache transitions and confirm both recovery UX and server telemetry.
+4. Report a clear per-flow verification status in the completion summary (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`).

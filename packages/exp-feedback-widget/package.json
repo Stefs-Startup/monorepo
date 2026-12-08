@@ -1,0 +1,33 @@
+{
+  "name": "@cmp/exp-feedback-widget",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-framework Custom Element + Shadow DOM feedback widget for EXP-006 (<= 25 KB gzipped)",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./widget.js": "./dist/widget.js"
+  },
+  "scripts": {
+    "dev": "tsc -w -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/bundle.mjs",
+    "lint": "tsc --noEmit && node --input-type=module -e \"import fs from 'node:fs';import path from 'node:path';const forbidden=/from\\s+['\\\"](react|vue|svelte|@angular|solid-js|preact|lit|node:)/;for(const f of fs.readdirSync('src').filter(x=>x.endsWith('.ts')&&!x.endsWith('.test.ts'))){const s=fs.readFileSync(path.join('src',f),'utf8');if(s.includes('@ts-ignore')||forbidden.test(s)){console.error('Disallowed import or @ts-ignore in',f);process.exit(1);}}console.log('@cmp/exp-feedback-widget lint passed.');\"",
+    "test": "tsc -p tsconfig.json && node scripts/bundle.mjs && node --test dist/src/widget.test.js",
+    "typecheck": "tsc --noEmit",
+    "clean": "rimraf dist node_modules tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo"
+  },
+  "dependencies": {
+    "@cmp/exp-feedback-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@cmp/config": "workspace:*",
+    "@types/node": "^24.12.4",
+    "rimraf": "^6.1.4",
+    "typescript": "^5.6.3"
+  }
+}

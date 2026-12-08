@@ -24,6 +24,7 @@ out/
 .nuxt/
 .output/
 .cache/
+.feedback-artifacts/
 
 # TypeScript incremental compilation cache
 *.tsbuildinfo
@@ -92,6 +93,9 @@ coverage/
 .nyc_output/
 playwright-report/
 test-results/
+
+# App-specific local SQLite data
+apps/gov-org-chart/.data/
 
 
 # -----------------------------------------------------------------------------

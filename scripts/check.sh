@@ -8,13 +8,14 @@
 #
 # Usage:
 #   scripts/check.sh --changed                 # stacks touched vs. main (+ dirty tree)
+#   scripts/check.sh --staged                  # stacks touched in git index (what pre-commit runs)
 #   scripts/check.sh --stack angular           # one stack (repeatable)
 #   scripts/check.sh --all                     # every stack
-#   scripts/check.sh --changed --gate quality  # Gate 1 only (what pre-push runs)
+#   scripts/check.sh --changed --gate quality  # Gate 1 only
 #   scripts/check.sh --list                    # list stacks and their commands
 #
 # Options:
-#   --gate quality|build|test|security|arch|a11y|mutation|contract|all
+#   --gate quality|build|test|e2e|security|arch|a11y|mutation|contract|all
 #                                            Which CI gate(s) to run (default: all)
 #   --base <ref>                             Diff base for --changed (default: origin/main, then main)
 #
@@ -43,7 +44,7 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL_STACKS=(pnpm-turborepo angular springboot android kmp ytm-menubar)
+ALL_STACKS=(pnpm-turborepo gov-org-chart angular springboot android kmp ytm-menubar)
 
 GATE="all"
 BASE=""
@@ -55,6 +56,7 @@ usage() { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed) MODE="changed" ;;
+    --staged) MODE="staged" ;;
     --all) MODE="all" ;;
     --stack) MODE="stack"; shift; SELECTED+=("${1:?--stack needs a name}") ;;
     --gate) shift; GATE="${1:?--gate needs a value}" ;;
@@ -66,7 +68,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-case "$GATE" in quality|build|test|security|arch|a11y|mutation|contract|all) ;; *) echo "Invalid --gate: $GATE" >&2; exit 2 ;; esac
+case "$GATE" in quality|build|test|e2e|security|arch|a11y|mutation|contract|all) ;; *) echo "Invalid --gate: $GATE" >&2; exit 2 ;; esac
 if [[ -z "$MODE" ]]; then
   case "$GATE" in
     security|arch|a11y|mutation|contract) MODE="$GATE" ;;
@@ -80,6 +82,7 @@ fi
 stack_dir() {
   case "$1" in
     pnpm-turborepo) echo "." ;;
+    gov-org-chart)  echo "apps/gov-org-chart" ;;
     angular)        echo "apps/pulse/web" ;;
     springboot)     echo "apps/pulse/backend" ;;
     android)        echo "apps/pulse" ;;
@@ -88,11 +91,29 @@ stack_dir() {
   esac
 }
 
+resolve_pnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    echo "pnpm"
+  elif command -v npx >/dev/null 2>&1; then
+    echo "npx --yes pnpm@9.12.3"
+  else
+    return 1
+  fi
+}
+
 stack_cmd() { # stack gate
+  local pbin="pnpm"
+  if [[ "$1" == "pnpm-turborepo" ]]; then
+    pbin="$(resolve_pnpm 2>/dev/null || echo pnpm)"
+  fi
   case "$1:$2" in
-    pnpm-turborepo:quality) echo "pnpm run lint && pnpm run typecheck" ;;
-    pnpm-turborepo:build)   echo "pnpm run build" ;;
-    pnpm-turborepo:test)    echo "pnpm run test" ;;
+    pnpm-turborepo:quality) echo "$pbin run lint && $pbin run typecheck" ;;
+    pnpm-turborepo:build)   echo "$pbin run build" ;;
+    pnpm-turborepo:test)    echo "$pbin run test" ;;
+    gov-org-chart:quality)  echo "npm run lint" ;;
+    gov-org-chart:build)    echo "npm run build" ;;
+    gov-org-chart:test)     echo "npm test" ;;
+    gov-org-chart:e2e)      echo "npm run test:e2e" ;;
     angular:quality)        echo "npm run lint && npm run typecheck" ;;
     angular:build)          echo "npm run build" ;;
     angular:test)           echo "npm test" ;;
@@ -114,8 +135,8 @@ stack_cmd() { # stack gate
 # Returns non-zero (with a reason on stdout) when the stack cannot run here.
 stack_prereq() {
   case "$1" in
-    pnpm-turborepo) command -v pnpm >/dev/null || { echo "pnpm not found"; return 1; } ;;
-    angular)        command -v npm  >/dev/null || { echo "npm not found";  return 1; } ;;
+    pnpm-turborepo) resolve_pnpm >/dev/null || { echo "pnpm/npx not found"; return 1; } ;;
+    gov-org-chart|angular) command -v npm >/dev/null || { echo "npm not found"; return 1; } ;;
     springboot|kmp) command -v java >/dev/null || { echo "JDK not found";  return 1; } ;;
     android)
       command -v java >/dev/null || { echo "JDK not found"; return 1; }
@@ -134,15 +155,24 @@ stack_prereq() {
 stack_install() {
   [[ "${CHECK_INSTALL:-1}" == "0" ]] && return 0
   case "$1" in
-    pnpm-turborepo) [[ -d node_modules ]] || pnpm install --frozen-lockfile ;;
-    angular)        [[ -d node_modules ]] || npm ci ;;
+    pnpm-turborepo) [[ -d node_modules ]] || eval "$(resolve_pnpm) install --frozen-lockfile" ;;
+    gov-org-chart)
+      if [[ -d node_modules ]]; then return 0
+      elif [[ -f package-lock.json ]]; then npm ci
+      else ( cd ../.. && eval "$(resolve_pnpm) install --frozen-lockfile" )
+      fi ;;
+    angular) [[ -d node_modules ]] || npm ci ;;
   esac
 }
 
 # Map a changed path to the stack(s) it affects.
 path_to_stacks() {
   case "$1" in
-    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|apps/web/*|packages/*|tools/*|.github/workflows/ci-stack-pnpm-turborepo.yml)
+    packages/exp-feedback-*/*)
+      echo pnpm-turborepo gov-org-chart ;;
+    apps/gov-org-chart/*)
+      echo gov-org-chart ;;
+    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|apps/web/*|apps/exp-*/*|packages/*|tools/*|.github/workflows/ci-stack-pnpm-turborepo.yml)
       echo pnpm-turborepo ;;
     apps/pulse/web/*|.github/workflows/ci-stack-angular.yml) echo angular ;;
     build-logic/*|gradle/libs.versions.toml)
@@ -172,17 +202,24 @@ changed_files() {
   } | sort -u
 }
 
+staged_files() {
+  git diff --cached --name-only --diff-filter=ACMR | sort -u
+}
+
 # --- resolve selection -------------------------------------------------------
 case "$MODE" in
   list)
     for s in "${ALL_STACKS[@]}"; do
       echo "[$s] (cd $(stack_dir "$s"))"
-      for g in quality build test; do echo "  $g: $(stack_cmd "$s" "$g")"; done
+      for g in quality build test e2e; do
+        c="$(stack_cmd "$s" "$g" || true)"
+        [[ -n "$c" ]] && echo "  $g: $c"
+      done
     done
     exit 0 ;;
   all) SELECTED=("${ALL_STACKS[@]}") ;;
   security|arch|a11y|mutation|contract) SELECTED=() ;;
-  changed)
+  changed|staged)
     seen_list=""
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
@@ -192,14 +229,14 @@ case "$MODE" in
           *) seen_list="$seen_list $s" ;;
         esac
       done
-    done < <(changed_files)
+    done < <([[ "$MODE" == "staged" ]] && staged_files || changed_files)
     for s in "${ALL_STACKS[@]}"; do
       case " $seen_list " in
         *" $s "*) SELECTED+=("$s") ;;
       esac
     done
     if [[ ${#SELECTED[@]} -eq 0 && "$GATE" != "security" && "$GATE" != "arch" && "$GATE" != "a11y" && "$GATE" != "mutation" && "$GATE" != "contract" ]]; then
-      echo "✓ No stack-affecting changes; nothing to check."; exit 0
+      echo "✓ No stack-affecting changes ($MODE); nothing to check."; exit 0
     fi ;;
   stack)
     for s in "${SELECTED[@]}"; do
@@ -436,7 +473,12 @@ for s in "${SELECTED[@]}"; do
   dir="$(stack_dir "$s")"
   ( cd "$dir" && stack_install "$s" ) || { RESULTS+=("FAIL  $s  (dependency install)"); FAILED=1; continue; }
   for g in "${GATES[@]}"; do
-    cmd="$(stack_cmd "$s" "$g")"
+    cmd="$(stack_cmd "$s" "$g" || true)"
+    if [[ -z "$cmd" ]]; then
+      echo "⚠ [$s] gate:$g skipped: no $g command configured"
+      RESULTS+=("SKIP  $s:$g  (no command configured)")
+      continue
+    fi
     echo; echo "━━ [$s] gate:$g → (cd $dir) $cmd"
     start=$SECONDS
     if ( cd "$dir" && bash -c "$cmd" ); then
