@@ -1,0 +1,809 @@
+/**
+ * Zero-PII JSONL persistence, `@cmp/observability` telemetry client,
+ * synchronous closed-loop `<eval_loop_calibration>`, and self-contained `/evals` dashboard
+ * (`REQ-PC-13`).
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  createObservabilityClient,
+  evaluateSloWindow,
+  pseudonymizeIdentifier,
+  scrubAttributes,
+  scrubHeaders,
+  scrubSensitiveText,
+  type ErrorReportEntry,
+  type LogLevel,
+  type ObservabilityAttributes,
+  type RedMetricSample,
+  type SloWindowEvaluation,
+  type StructuredLogEntry,
+  type ZeroPiiObservabilityClient,
+} from "@cmp/observability";
+import {
+  VALID_FEEDBACK_TAGS,
+  VALID_SIGNAL_TYPES,
+  createDefaultBehaviorPolicy,
+  type AgentBehaviorPolicy,
+  type AgentMode,
+  type FeedbackEventInput,
+  type FeedbackRating,
+  type FeedbackTag,
+  type SignalEventInput,
+  type SignalType,
+} from "./domain/models.js";
+import {
+  calibrateBehaviorPolicy,
+  extractFeedbackTags,
+} from "./domain/policy-calibrator.js";
+
+const VALID_TAG_SET: ReadonlySet<string> = new Set(VALID_FEEDBACK_TAGS);
+const VALID_SIGNAL_SET: ReadonlySet<string> = new Set(VALID_SIGNAL_TYPES);
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EXTRA_API_KEY_REGEX =
+  /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{16,})\b/g;
+
+export interface TraceRecord {
+  readonly recordType: "trace";
+  readonly traceId: string;
+  readonly turnId: string;
+  readonly sessionId: string;
+  readonly sessionPseudonym: string;
+  readonly inputType: string;
+  readonly agentMode: AgentMode;
+  readonly fallbackUsed: boolean;
+  readonly allergenBlocks: number;
+  readonly frameCount: number;
+  readonly policyRevision: number;
+  readonly latencyMs: number;
+  readonly timestampIso: string;
+}
+
+export interface StoredFeedbackRecord {
+  readonly recordType: "feedback";
+  readonly eventId: string;
+  readonly sessionId: string;
+  readonly sessionPseudonym: string;
+  readonly turnId: string;
+  readonly rating: FeedbackRating;
+  readonly reasonTag: FeedbackTag;
+  readonly tags: readonly FeedbackTag[];
+  readonly comment?: string;
+  readonly provider?: string;
+  readonly userTurnNumber?: number;
+  readonly timestampIso: string;
+}
+
+export interface StoredSignalRecord {
+  readonly recordType: "signal";
+  readonly eventId: string;
+  readonly sessionId: string;
+  readonly sessionPseudonym: string;
+  readonly turnId: string;
+  readonly signalType: SignalType;
+  readonly value?: string | number | boolean;
+  readonly attributes: ObservabilityAttributes;
+  readonly timestampIso: string;
+}
+
+export type ExportableEvalRecord =
+  | StoredFeedbackRecord
+  | StoredSignalRecord
+  | TraceRecord;
+
+export interface EvalIngestResult {
+  readonly accepted: number;
+  readonly deduplicated: number;
+  readonly policyRevision: number;
+  readonly activePolicy: AgentBehaviorPolicy;
+}
+
+export interface EvalSummarySnapshot {
+  readonly totalFeedback: number;
+  readonly thumbsUp: number;
+  readonly thumbsDown: number;
+  readonly approvalRate: number;
+  readonly reasonTagCounts: Readonly<Record<string, number>>;
+  readonly signalCounts: Readonly<Record<string, number>>;
+  readonly graduationAcceptanceRate: number;
+  readonly allergenBlocks: number;
+  readonly totalTraces: number;
+  readonly policyRevision: number;
+  readonly activeDirectives: readonly string[];
+  readonly activePolicy: AgentBehaviorPolicy;
+  readonly sloWindow: SloWindowEvaluation;
+}
+
+export class EvalValidationError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "EvalValidationError";
+    this.statusCode = statusCode;
+  }
+}
+
+export function scrubEvalText(raw: string): string {
+  return scrubSensitiveText(raw).replace(EXTRA_API_KEY_REGEX, "[REDACTED_API_KEY]");
+}
+
+function sanitizeSessionRef(rawSessionId: string): {
+  sessionId: string;
+  sessionPseudonym: string;
+} {
+  const trimmed = rawSessionId.trim();
+  const pseudo = pseudonymizeIdentifier(trimmed);
+  const safeId = UUID_REGEX.test(trimmed) ? trimmed.toLowerCase() : pseudo;
+  return { sessionId: safeId, sessionPseudonym: pseudo };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeRating(raw: unknown): FeedbackRating | null {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "up" || lower === "helpful") return "up";
+  if (lower === "down" || lower === "coach") return "down";
+  return null;
+}
+
+function normalizeTag(raw: unknown): FeedbackTag | null {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return VALID_TAG_SET.has(lower) ? (lower as FeedbackTag) : null;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function readJsonlFile<T>(filePath: string): T[] {
+  if (!fs.existsSync(filePath)) return [];
+  const raw = fs.readFileSync(filePath, "utf8");
+  const out: T[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      out.push(JSON.parse(trimmed) as T);
+    } catch {
+      // Recover safely if an interrupted partial line exists
+    }
+  }
+  return out;
+}
+
+export class EvalStore {
+  private readonly dataDir: string | null;
+  private readonly obs: ZeroPiiObservabilityClient;
+  private readonly logs: StructuredLogEntry[] = [];
+  private readonly errors: ErrorReportEntry[] = [];
+  private readonly metrics: RedMetricSample[] = [];
+  private readonly feedback: StoredFeedbackRecord[] = [];
+  private readonly signals: StoredSignalRecord[] = [];
+  private readonly traces: TraceRecord[] = [];
+  private readonly seenFeedbackIds = new Set<string>();
+  private readonly seenSignalIds = new Set<string>();
+  private activePolicy: AgentBehaviorPolicy = createDefaultBehaviorPolicy();
+  private allergenBlocks = 0;
+
+  constructor(options?: { dataDir?: string | null; serviceName?: string }) {
+    this.dataDir = options?.dataDir === undefined ? ".pocket-chef-data" : options.dataDir;
+    this.obs = createObservabilityClient({
+      service: options?.serviceName ?? "@cmp/pocket-chef-api",
+      sink: {
+        onLog: (entry) => {
+          this.logs.push(entry);
+          if (this.logs.length > 500) this.logs.shift();
+        },
+        onMetric: (sample) => {
+          this.metrics.push(sample);
+          if (this.metrics.length > 2000) this.metrics.shift();
+        },
+        onError: (report) => {
+          this.errors.push(report);
+          if (this.errors.length > 500) this.errors.shift();
+        },
+      },
+    });
+
+    if (this.dataDir) {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      this.hydrateFromDisk();
+    }
+  }
+
+  private filePath(name: string): string | null {
+    return this.dataDir ? path.join(this.dataDir, name) : null;
+  }
+
+  private hydrateFromDisk(): void {
+    const policyPath = this.filePath("behavior-policy.json");
+    if (policyPath && fs.existsSync(policyPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(policyPath, "utf8")) as Partial<AgentBehaviorPolicy>;
+        if (typeof raw === "object" && raw !== null && typeof raw.revision === "number") {
+          this.activePolicy = {
+            ...createDefaultBehaviorPolicy(),
+            ...raw,
+            activeDirectives: Array.isArray(raw.activeDirectives)
+              ? raw.activeDirectives.filter((d): d is string => typeof d === "string")
+              : [],
+          };
+        }
+      } catch {
+        // Recover cleanly to default policy on corrupt disk JSON
+      }
+    }
+
+    const fbPath = this.filePath("feedback.jsonl");
+    if (fbPath) {
+      for (const rec of readJsonlFile<StoredFeedbackRecord>(fbPath)) {
+        if (rec?.eventId && !this.seenFeedbackIds.has(rec.eventId)) {
+          this.seenFeedbackIds.add(rec.eventId);
+          this.feedback.push(rec);
+        }
+      }
+    }
+
+    const sigPath = this.filePath("signals.jsonl");
+    if (sigPath) {
+      for (const rec of readJsonlFile<StoredSignalRecord>(sigPath)) {
+        if (rec?.eventId && !this.seenSignalIds.has(rec.eventId)) {
+          this.seenSignalIds.add(rec.eventId);
+          this.signals.push(rec);
+        }
+      }
+    }
+
+    const tracePath = this.filePath("traces.jsonl");
+    if (tracePath) {
+      for (const rec of readJsonlFile<TraceRecord>(tracePath)) {
+        if (rec?.traceId) {
+          this.traces.push(rec);
+          this.allergenBlocks += rec.allergenBlocks ?? 0;
+        }
+      }
+    }
+
+    if (this.feedback.length > 0 || this.signals.length > 0) {
+      const calibrated = calibrateBehaviorPolicy(
+        this.activePolicy,
+        this.feedback,
+        this.signals,
+      );
+      if (calibrated.updated) {
+        this.activePolicy = calibrated.policy;
+        this.persistPolicyAtomic();
+      }
+    }
+  }
+
+  private appendJsonl(filename: string, records: readonly unknown[]): void {
+    if (!this.dataDir || records.length === 0) return;
+    const target = path.join(this.dataDir, filename);
+    const lines = records.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    fs.appendFileSync(target, lines, "utf8");
+  }
+
+  private persistPolicyAtomic(): void {
+    if (!this.dataDir) return;
+    const target = path.join(this.dataDir, "behavior-policy.json");
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.activePolicy, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, target);
+  }
+
+  getActivePolicy(): AgentBehaviorPolicy {
+    return this.activePolicy;
+  }
+
+  scrubRequestHeaders(
+    headers: Readonly<Record<string, string | string[] | undefined>>,
+  ): Record<string, string> {
+    const flat: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (Array.isArray(v)) {
+        flat[k] = v.join(", ");
+      } else {
+        flat[k] = v;
+      }
+    }
+    return scrubHeaders(flat);
+  }
+
+  log(
+    level: LogLevel,
+    event: string,
+    message: string,
+    context?: { traceId?: string; spanId?: string; userId?: string; attributes?: Record<string, unknown> },
+  ): StructuredLogEntry {
+    return this.obs.log(level, event, scrubEvalText(message), {
+      ...context,
+      attributes: context?.attributes
+        ? scrubAttributes(
+            Object.fromEntries(
+              Object.entries(context.attributes).map(([k, v]) => [
+                k,
+                typeof v === "string" ? scrubEvalText(v) : v,
+              ]),
+            ),
+          )
+        : undefined,
+    });
+  }
+
+  recordRequestMetric(input: {
+    route: string;
+    method: string;
+    statusCode: number;
+    durationMs: number;
+    traceId?: string;
+  }): RedMetricSample {
+    return this.obs.recordRequestMetric(input);
+  }
+
+  captureError(
+    error: unknown,
+    context?: { traceId?: string; spanId?: string; userId?: string; attributes?: Record<string, unknown> },
+  ): ErrorReportEntry {
+    return this.obs.captureError(error, context);
+  }
+
+  recordAllergenBlock(details: {
+    traceId: string;
+    sessionId: string;
+    provider: AgentMode;
+    allergen: string;
+  }): void {
+    this.allergenBlocks += 1;
+    this.log("warn", "allergen_firewall_blocked", `Blocked unsafe ${details.allergen} output from ${details.provider}`, {
+      traceId: details.traceId,
+      userId: details.sessionId,
+      attributes: {
+        allergen: details.allergen,
+        provider: details.provider,
+        blocked: true,
+      },
+    });
+  }
+
+  recordTrace(input: {
+    traceId: string;
+    turnId: string;
+    sessionId: string;
+    inputType: string;
+    agentMode: AgentMode;
+    fallbackUsed: boolean;
+    allergenBlocks: number;
+    frameCount: number;
+    policyRevision: number;
+    latencyMs: number;
+  }): TraceRecord {
+    const { sessionId, sessionPseudonym } = sanitizeSessionRef(input.sessionId);
+    const trace: TraceRecord = {
+      recordType: "trace",
+      traceId: input.traceId,
+      turnId: scrubEvalText(input.turnId),
+      sessionId,
+      sessionPseudonym,
+      inputType: input.inputType,
+      agentMode: input.agentMode,
+      fallbackUsed: input.fallbackUsed,
+      allergenBlocks: input.allergenBlocks,
+      frameCount: input.frameCount,
+      policyRevision: input.policyRevision,
+      latencyMs: Math.max(0, Math.round(input.latencyMs)),
+      timestampIso: new Date().toISOString(),
+    };
+    this.traces.push(trace);
+    this.appendJsonl("traces.jsonl", [trace]);
+    return trace;
+  }
+
+  ingestFeedback(payload: unknown): EvalIngestResult {
+    const rawItems = extractBatchItems(payload);
+    const newRecords: StoredFeedbackRecord[] = [];
+    let deduplicated = 0;
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i];
+      if (!isPlainObject(item)) {
+        throw new EvalValidationError(`feedback[${i}] must be a JSON object`);
+      }
+      const eventId = typeof item.eventId === "string" ? item.eventId.trim() : "";
+      const rawSessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+      const turnId = typeof item.turnId === "string" ? item.turnId.trim() : "";
+      const rating = normalizeRating(item.rating);
+
+      if (!eventId || !rawSessionId || !turnId || !rating) {
+        throw new EvalValidationError(
+          `feedback[${i}] requires eventId, sessionId, turnId, and rating (up|down)`,
+        );
+      }
+
+      const parsedTags: FeedbackTag[] = [];
+      if (item.tags !== undefined) {
+        if (!Array.isArray(item.tags)) {
+          throw new EvalValidationError(`feedback[${i}].tags must be an array`);
+        }
+        for (const t of item.tags) {
+          const normalized = normalizeTag(t);
+          if (!normalized) {
+            throw new EvalValidationError(`feedback[${i}] contains invalid tag '${String(t)}'`);
+          }
+          if (!parsedTags.includes(normalized)) parsedTags.push(normalized);
+        }
+      }
+
+      let reasonTag: FeedbackTag | undefined;
+      if (item.reasonTag !== undefined && item.reasonTag !== null && item.reasonTag !== "") {
+        const normalized = normalizeTag(item.reasonTag);
+        if (!normalized) {
+          throw new EvalValidationError(
+            `feedback[${i}] contains invalid reasonTag '${String(item.reasonTag)}'`,
+          );
+        }
+        reasonTag = normalized;
+        if (!parsedTags.includes(normalized)) parsedTags.push(normalized);
+      }
+
+      const effectiveTags: FeedbackTag[] =
+        parsedTags.length > 0
+          ? parsedTags
+          : [rating === "up" ? "great_craft" : "other"];
+      const effectiveReasonTag = reasonTag ?? effectiveTags[0]!;
+
+      if (this.seenFeedbackIds.has(eventId)) {
+        deduplicated += 1;
+        continue;
+      }
+
+      const { sessionId, sessionPseudonym } = sanitizeSessionRef(rawSessionId);
+      const rawNote =
+        typeof item.comment === "string"
+          ? item.comment
+          : typeof item.note === "string"
+            ? item.note
+            : undefined;
+      const scrubbedNote =
+        rawNote !== undefined ? scrubEvalText(rawNote).slice(0, 500) : undefined;
+      const rawProvider =
+        typeof item.provider === "string"
+          ? item.provider
+          : typeof item.agentMode === "string"
+            ? item.agentMode
+            : undefined;
+      const timestampIso =
+        typeof item.timestampIso === "string" && item.timestampIso.trim()
+          ? scrubEvalText(item.timestampIso.trim())
+          : new Date().toISOString();
+
+      const stored: StoredFeedbackRecord = {
+        recordType: "feedback",
+        eventId: scrubEvalText(eventId),
+        sessionId,
+        sessionPseudonym,
+        turnId: scrubEvalText(turnId),
+        rating,
+        reasonTag: effectiveReasonTag,
+        tags: effectiveTags,
+        ...(scrubbedNote !== undefined ? { comment: scrubbedNote } : {}),
+        ...(rawProvider ? { provider: scrubEvalText(rawProvider) } : {}),
+        ...(typeof item.userTurnNumber === "number" && Number.isFinite(item.userTurnNumber)
+          ? { userTurnNumber: Math.trunc(item.userTurnNumber) }
+          : {}),
+        timestampIso,
+      };
+
+      this.seenFeedbackIds.add(eventId);
+      this.feedback.push(stored);
+      newRecords.push(stored);
+    }
+
+    this.appendJsonl("feedback.jsonl", newRecords);
+
+    const calibrated = calibrateBehaviorPolicy(
+      this.activePolicy,
+      this.feedback,
+      this.signals,
+    );
+    if (calibrated.updated) {
+      this.activePolicy = calibrated.policy;
+      this.persistPolicyAtomic();
+    }
+
+    return {
+      accepted: newRecords.length,
+      deduplicated,
+      policyRevision: this.activePolicy.revision,
+      activePolicy: this.activePolicy,
+    };
+  }
+
+  ingestSignals(payload: unknown): EvalIngestResult {
+    const rawItems = extractBatchItems(payload);
+    const newRecords: StoredSignalRecord[] = [];
+    let deduplicated = 0;
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i];
+      if (!isPlainObject(item)) {
+        throw new EvalValidationError(`signal[${i}] must be a JSON object`);
+      }
+      const eventId = typeof item.eventId === "string" ? item.eventId.trim() : "";
+      const rawSessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+      const turnId = typeof item.turnId === "string" ? item.turnId.trim() : "";
+      const signalType = typeof item.signalType === "string" ? item.signalType.trim() : "";
+
+      if (!eventId || !rawSessionId || !turnId || !VALID_SIGNAL_SET.has(signalType)) {
+        throw new EvalValidationError(
+          `signal[${i}] requires eventId, sessionId, turnId, and valid signalType`,
+        );
+      }
+
+      if (this.seenSignalIds.has(eventId)) {
+        deduplicated += 1;
+        continue;
+      }
+
+      const { sessionId, sessionPseudonym } = sanitizeSessionRef(rawSessionId);
+      const rawAttrs = isPlainObject(item.attributes) ? item.attributes : {};
+      const scrubbedAttrs = scrubAttributes(
+        Object.fromEntries(
+          Object.entries(rawAttrs).map(([k, v]) => [
+            k,
+            typeof v === "string" ? scrubEvalText(v) : v,
+          ]),
+        ),
+      );
+      const value =
+        typeof item.value === "string"
+          ? scrubEvalText(item.value)
+          : typeof item.value === "number" || typeof item.value === "boolean"
+            ? item.value
+            : undefined;
+      const timestampIso =
+        typeof item.timestampIso === "string" && item.timestampIso.trim()
+          ? scrubEvalText(item.timestampIso.trim())
+          : new Date().toISOString();
+
+      const stored: StoredSignalRecord = {
+        recordType: "signal",
+        eventId: scrubEvalText(eventId),
+        sessionId,
+        sessionPseudonym,
+        turnId: scrubEvalText(turnId),
+        signalType: signalType as SignalType,
+        ...(value !== undefined ? { value } : {}),
+        attributes: scrubbedAttrs,
+        timestampIso,
+      };
+
+      this.seenSignalIds.add(eventId);
+      this.signals.push(stored);
+      newRecords.push(stored);
+    }
+
+    this.appendJsonl("signals.jsonl", newRecords);
+
+    const calibrated = calibrateBehaviorPolicy(
+      this.activePolicy,
+      this.feedback,
+      this.signals,
+    );
+    if (calibrated.updated) {
+      this.activePolicy = calibrated.policy;
+      this.persistPolicyAtomic();
+    }
+
+    return {
+      accepted: newRecords.length,
+      deduplicated,
+      policyRevision: this.activePolicy.revision,
+      activePolicy: this.activePolicy,
+    };
+  }
+
+  getSummary(): EvalSummarySnapshot {
+    const thumbsUp = this.feedback.filter((f) => f.rating === "up").length;
+    const thumbsDown = this.feedback.filter((f) => f.rating === "down").length;
+    const totalFeedback = this.feedback.length;
+    const approvalRate =
+      totalFeedback > 0
+        ? Math.round((thumbsUp / totalFeedback) * 10000) / 10000
+        : 1;
+
+    const reasonTagCounts: Record<string, number> = {};
+    for (const fb of this.feedback) {
+      for (const tag of extractFeedbackTags(fb)) {
+        reasonTagCounts[tag] = (reasonTagCounts[tag] ?? 0) + 1;
+      }
+    }
+
+    const signalCounts: Record<string, number> = {};
+    for (const sig of this.signals) {
+      signalCounts[sig.signalType] = (signalCounts[sig.signalType] ?? 0) + 1;
+    }
+
+    const gradAcc = signalCounts.graduation_accepted ?? 0;
+    const gradDec = signalCounts.graduation_declined ?? 0;
+    const graduationAcceptanceRate =
+      gradAcc + gradDec > 0
+        ? Math.round((gradAcc / (gradAcc + gradDec)) * 10000) / 10000
+        : 1;
+
+    const sloWindow = evaluateSloWindow(this.metrics, {
+      targetAvailability: 0.995,
+      targetLatencyMs: 300,
+      targetLatencyRatio: 0.95,
+    });
+
+    return {
+      totalFeedback,
+      thumbsUp,
+      thumbsDown,
+      approvalRate,
+      reasonTagCounts,
+      signalCounts,
+      graduationAcceptanceRate,
+      allergenBlocks: this.allergenBlocks,
+      totalTraces: this.traces.length,
+      policyRevision: this.activePolicy.revision,
+      activeDirectives: [...this.activePolicy.activeDirectives],
+      activePolicy: this.activePolicy,
+      sloWindow,
+    };
+  }
+
+  exportRecords(format: string):
+    | { contentType: string; body: string }
+    | null {
+    const allRecords: ExportableEvalRecord[] = [
+      ...this.feedback,
+      ...this.signals,
+      ...this.traces,
+    ];
+    if (format === "jsonl") {
+      const body = allRecords.map((r) => JSON.stringify(r)).join("\n");
+      return {
+        contentType: "application/x-ndjson; charset=utf-8",
+        body: body ? `${body}\n` : "",
+      };
+    }
+    if (format === "dataset") {
+      return {
+        contentType: "application/json; charset=utf-8",
+        body: JSON.stringify(
+          {
+            schemaVersion: "1.0",
+            exportedAtIso: new Date().toISOString(),
+            recordCount: allRecords.length,
+            records: allRecords,
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    return null;
+  }
+
+  getLogs(): readonly StructuredLogEntry[] {
+    return this.logs;
+  }
+
+  getErrors(): readonly ErrorReportEntry[] {
+    return this.errors;
+  }
+
+  renderDashboardHtml(): string {
+    const summary = this.getSummary();
+    const directiveRows =
+      summary.activeDirectives.length > 0
+        ? summary.activeDirectives
+            .map((d) => `<li><code>${escapeHtml(d)}</code></li>`)
+            .join("")
+        : "<li><code>BASELINE_OPEN_ENDED_CRAFT</code> (no negative calibration overrides)</li>";
+
+    const reasonRows = Object.entries(summary.reasonTagCounts)
+      .map(
+        ([tag, count]) =>
+          `<tr><td><code>${escapeHtml(tag)}</code></td><td>${count}</td></tr>`,
+      )
+      .join("");
+
+    const signalRows = Object.entries(summary.signalCounts)
+      .map(
+        ([sig, count]) =>
+          `<tr><td><code>${escapeHtml(sig)}</code></td><td>${count}</td></tr>`,
+      )
+      .join("");
+
+    const recentNotes = this.feedback
+      .filter((f) => f.comment)
+      .slice(-10)
+      .reverse()
+      .map(
+        (f) =>
+          `<li><strong>${escapeHtml(f.rating.toUpperCase())}</strong> (${escapeHtml(f.reasonTag)}): ${escapeHtml(f.comment ?? "")}</li>`,
+      )
+      .join("");
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pocket Chef — Zero-PII Eval &amp; Calibration Dashboard</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; background: #FFFFFF; color: #111827; line-height: 1.5; }
+    h1, h2 { color: #0F172A; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+    .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; }
+    .label { font-size: 0.85rem; color: #334155; font-weight: 600; }
+    .value { font-size: 1.5rem; font-weight: 700; color: #0F172A; margin-top: 0.25rem; }
+    a { color: #1D4ED8; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
+    th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #E2E8F0; color: #111827; }
+    code { background: #F1F5F9; padding: 0.15rem 0.35rem; border-radius: 4px; color: #0F172A; }
+  </style>
+</head>
+<body>
+  <h1>Pocket Chef v0.3.0 — Zero-PII Eval &amp; Calibration Loop</h1>
+  <p>Policy revision: <strong>${summary.policyRevision}</strong> · Active traces: <strong>${summary.totalTraces}</strong> · Allergen firewall blocks: <strong>${summary.allergenBlocks}</strong></p>
+  <p>
+    Exports (Zero-PII scrubbed):
+    <a href="/api/v1/evals/export?format=jsonl">Download JSONL</a> ·
+    <a href="/api/v1/evals/export?format=dataset">Download Dataset JSON</a> ·
+    <a href="/api/v1/evals/summary">Summary JSON</a>
+  </p>
+
+  <div class="grid">
+    <div class="card"><div class="label">Total Feedback</div><div class="value">${summary.totalFeedback}</div></div>
+    <div class="card"><div class="label">Approval Rate</div><div class="value">${Math.round(summary.approvalRate * 100)}%</div></div>
+    <div class="card"><div class="label">Graduation Acceptance</div><div class="value">${Math.round(summary.graduationAcceptanceRate * 100)}%</div></div>
+    <div class="card"><div class="label">p95 Latency</div><div class="value">${summary.sloWindow.p95LatencyMs} ms</div></div>
+  </div>
+
+  <h2>Active &lt;eval_loop_calibration&gt; Directives</h2>
+  <ul>${directiveRows}</ul>
+
+  <h2>Reason Tag Breakdown</h2>
+  <table><thead><tr><th>Tag</th><th>Count</th></tr></thead><tbody>${reasonRows || "<tr><td colspan=\"2\">No feedback tags yet</td></tr>"}</tbody></table>
+
+  <h2>Implicit Signals</h2>
+  <table><thead><tr><th>Signal</th><th>Count</th></tr></thead><tbody>${signalRows || "<tr><td colspan=\"2\">No signals recorded yet</td></tr>"}</tbody></table>
+
+  <h2>Recent Scrubbed Notes</h2>
+  <ul>${recentNotes || "<li>No comments recorded yet</li>"}</ul>
+</body>
+</html>`;
+  }
+}
+
+function extractBatchItems(payload: unknown): unknown[] {
+  if (!isPlainObject(payload)) {
+    throw new EvalValidationError("Request body must be a JSON object");
+  }
+  if ("items" in payload) {
+    if (!Array.isArray(payload.items)) {
+      throw new EvalValidationError("items must be an array");
+    }
+    if (payload.items.length === 0 || payload.items.length > 100) {
+      throw new EvalValidationError("items batch must contain between 1 and 100 entries");
+    }
+    return payload.items;
+  }
+  return [payload];
+}

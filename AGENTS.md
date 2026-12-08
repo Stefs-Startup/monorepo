@@ -21,7 +21,7 @@ scripts/check.sh --changed                  # all gates for stacks you touched
 scripts/check.sh --staged --gate quality    # Gate 1 on staged files (runs in pre-commit)
 scripts/check.sh --changed --gate e2e       # simulated real-env user-flow E2E (runs in pre-push)
 scripts/check.sh --stack <name> --gate quality
-scripts/check.sh --list                     # stacks: pnpm-turborepo, gov-org-chart, angular, springboot, android, kmp
+scripts/check.sh --list                     # stacks: pnpm-turborepo, gov-org-chart, angular, springboot, android, pocket-chef, kmp, ytm-menubar
 ```
 
 - Git hooks (`lefthook.yml`) run staged hygiene + Gate 1 (`quality`) on `pre-commit`, `commitlint` on `commit-msg`, and `quality` -> `build` -> `test` -> `e2e` (simulated real-environment user flows) + `governance` on `pre-push` for changed stacks. Do not bypass with `--no-verify` / `LEFTHOOK=0` unless the user asks.
@@ -35,7 +35,7 @@ scripts/check.sh --list                     # stacks: pnpm-turborepo, gov-org-ch
 - **Derive user flows from the task description**: Convert every user-facing requirement in the request into concrete `Given -> When -> Then` flows and exercise them in the **real target environment** (real server, real browser/device interactions & reloads, real hydrated data/cache, real external integrations/proxies) before reporting completion.
 - **No unit/mock-only sign-off**: Passing CI gates or mocked suites proves compilation and isolated logic, not working user journeys. Report every flow's status explicitly (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`) per [`.agents/memory/process/testing-standards.md`](.agents/memory/process/testing-standards.md).
 
-Stack-specific guidance: `apps/pulse/AGENTS.md`. Live repo health & release readiness: `pnpm scorecard -- --check` (see [`docs/scorecard.md`](docs/scorecard.md)).
+Stack-specific guidance: `apps/pulse/AGENTS.md` and `apps/pocket-chef/AGENTS.md`. Live repo health & release readiness: `pnpm scorecard -- --check` (see [`docs/scorecard.md`](docs/scorecard.md)).
 
 ## Agent Memory & Iteration Harness
 

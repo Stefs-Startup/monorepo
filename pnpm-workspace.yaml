@@ -29,6 +29,8 @@ packages:
   # Deployable units: web apps, APIs, CLIs, mobile apps.
   # Each app should be independently deployable.
   - 'apps/*'
+  - '!apps/pocket-chef'
+  - '!apps/pocket-chef/**'
   - '!apps/pulse'
   - '!apps/pulse/**'
   - '!apps/geotimer'
