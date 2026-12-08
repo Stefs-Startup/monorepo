@@ -111,6 +111,7 @@ You don't write a job per app. [`discover_projects.py`](../.github/scripts/disco
 <!-- BEGIN AUTO-GENERATED:discovered-projects -->
 | Workflow | Project Path | Detected Stack & Gate Details |
 | :--- | :--- | :--- |
+| `reusable-gradle` | `apps/geotimer` | android, JDK 21 |
 | `reusable-gradle` | `apps/pulse` | android, JDK 21 |
 | `reusable-gradle` | `apps/pulse/backend` | jvm, JDK 21 |
 | `reusable-gradle` | `apps/pulse/kmp` | kmp, JDK 21 |
