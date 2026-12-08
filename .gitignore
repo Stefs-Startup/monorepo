@@ -91,6 +91,8 @@ $RECYCLE.BIN/
 # -----------------------------------------------------------------------------
 coverage/
 .nyc_output/
+playwright-report/
+test-results/
 
 # App-specific local SQLite data
 apps/gov-org-chart/.data/

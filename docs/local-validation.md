@@ -27,6 +27,23 @@ scripts/check.sh --list      # show the exact command behind every stack/gate
 
 `pnpm-turborepo` covers `apps/web`, `packages/*`, and `tools/*` (`@cmp/blast-radius`, `@cmp/blast-radius-ui`). `scripts/check.sh --changed` maps changes under `tools/*` to `pnpm-turborepo`, matching `.github/workflows/ci-stack-pnpm-turborepo.yml`.
 
+## Affected-Only CI Discovery (`STE-40`)
+
+`.github/workflows/ci.yml` passes `--base-ref "origin/$BASE_REF"` to `.github/scripts/discover_projects.py` on `pull_request` events so CI only schedules impacted Gradle and Node projects (with `turbo --filter=...[<base_ref>]` on root workspace member changes), while pushes to `main` and `merge_group` run `--all` without filtering:
+
+```bash
+# Docs-only change returns zero Gradle/Node jobs
+python3 .github/scripts/discover_projects.py --changed-files docs/README.md --json
+
+# Shared package change triggers root workspace with Turborepo filter
+python3 .github/scripts/discover_projects.py --changed-files packages/utils/src/index.ts --json
+
+# Run full matrix (main pushes / merge_group)
+python3 .github/scripts/discover_projects.py --all --json
+
+# Unit tests for discovery and affected-only filtering
+CI=true python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+```
 Gate 4 (Release Readiness Scorecard) only aggregates Gates 1-3, so it has no local step.
 
 ### Repo-wide & SOTA QE gates (`--gate`)
@@ -37,6 +54,7 @@ Gate 4 (Release Readiness Scorecard) only aggregates Gates 1-3, so it has no loc
 | `arch` | JS/TS & JVM | `dependency-cruiser` (JS/TS module boundaries) / ArchUnit (`./gradlew test`) | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
 | `a11y` | `apps/web` | Playwright + `@axe-core/playwright` (`test:a11y`, WCAG 2.2 AA) | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
 | `mutation` | JS/TS & JVM | Stryker (`stryker.config.mjs`) / PITest | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
+| `contract` | `apps/pulse` | `scripts/api-contract.sh check` + `scripts/api-contract.sh breaking` (`oasdiff`, or auto/builtin [`openapi-diff-fallback.mjs`](../scripts/openapi-diff-fallback.mjs)) | Uses `oasdiff`/Docker or falls back to `builtin` Node diff (`CHECK_STRICT=1` enforces `CONTRACT_DIFF_TOOL=oasdiff` if explicitly requested) |
 
 Example:
 
@@ -45,7 +63,26 @@ scripts/check.sh --gate security
 scripts/check.sh --gate arch
 scripts/check.sh --gate a11y
 scripts/check.sh --gate mutation
+scripts/check.sh --gate contract
 ```
+
+## Contract-First OpenAPI 3.1 Sync & Breaking-Change Drill (`ADR-0005`)
+
+When modifying `apps/pulse/backend` REST controllers/DTOs or `apps/pulse/contracts/pulse-api.openapi.json`:
+
+```bash
+# Re-export OpenAPI 3.1 spec + regenerate Angular TS types + KMP Kotlin models
+/bin/bash scripts/api-contract.sh sync
+
+# Verify zero drift + run OpenAPI breaking-change check against origin/main (oasdiff default, or builtin Node fallback)
+scripts/check.sh --gate contract
+CONTRACT_DIFF_TOOL=builtin /bin/bash scripts/api-contract.sh drill
+
+# Run non-destructive Expand vs. Breaking Catch learning drill
+/bin/bash scripts/api-contract.sh drill
+```
+
+In CI, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs [`.github/workflows/ci-contract-pulse-api.yml`](../.github/workflows/ci-contract-pulse-api.yml) (`contracts` job) and surfaces sync, breaking-change, and changelog state directly inside the `Release Readiness Scorecard` step summary and sticky `<!-- cmp-release-readiness-scorecard -->` PR comment.
 
 ## Git hooks (Lefthook)
 
@@ -96,6 +133,7 @@ docker compose -f renovate/docker-compose.yml config -q
 ```
 
 In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.yml) runs `@cmp/blast-radius` on dependency-touching PRs, uploads `blast-radius-report.json`, posts/updates the sticky `<!-- cmp-blast-radius-report -->` PR comment, and runs the `--gate` safety check.
+<<<<<<< HEAD
 
 ## Real-Environment User Flow Verification
 
@@ -105,3 +143,5 @@ In CI, [`.github/workflows/blast-radius.yml`](../.github/workflows/blast-radius.
 2. Execute them against the real running entrypoint (real browser/DOM + HTTP cache + reload transitions, real desktop binary, or live local/device stack with hydrated data—not mocked-only tests).
 3. Exercise realistic failure, timeout, and dirty/degraded-cache transitions and confirm both recovery UX and server telemetry.
 4. Report a clear per-flow verification status in the completion summary (`Verified (real env)` vs `Verified (automated/mocked only)` vs `Not exercised`).
+=======
+>>>>>>> origin/main

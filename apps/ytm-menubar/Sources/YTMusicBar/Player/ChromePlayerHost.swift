@@ -546,7 +546,7 @@ final class ChromePlayerHost {
     }
 
     private nonisolated static func parseDevToolsPort(from text: String) -> Int? {
-        guard let range = text.range(of: #"ws://127\.0\.0\.1:(\d+)/"#, options: .regularExpression) else {
+        guard let range = text.range(of: #"(?:ws)://127\.0\.0\.1:(\d+)/"#, options: .regularExpression) else {
             return nil
         }
         let match = text[range]

@@ -41,6 +41,11 @@ pre-commit:
     staged-quality:
       run: "scripts/check.sh --staged --gate quality"
 
+commit-msg:
+  commands:
+    commitlint:
+      run: "if [ -x node_modules/.bin/commitlint ]; then node_modules/.bin/commitlint --config commitlint.config.mjs --edit {1}; else echo 'commitlint not installed; skipping'; fi"
+
 pre-push:
   parallel: false
   commands:
