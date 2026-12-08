@@ -47,3 +47,6 @@ pre-push:
     quality:
       # Runs Gate 1 of each affected stack: lint/typecheck, Kotlin/Java compile, boundary rules.
       run: scripts/check.sh --changed --gate quality
+    governance:
+      # Runs PR-parity governance checks (toolchain parity, docs drift, workflow SHA pinning, factory scorecard) locally before pushing to trunk.
+      run: "if command -v mise >/dev/null 2>&1; then mise run governance; else pnpm run governance; fi"

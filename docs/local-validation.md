@@ -7,6 +7,9 @@ CI is a thin orchestrator over native commands. `scripts/check.sh` runs those **
 ```bash
 pnpm install                 # installs deps and registers git hooks (prepare -> lefthook install)
 
+mise run trunk               # Trunk-Based Development pre-push check (changed stacks + governance gates)
+mise run governance          # PR-parity guardrails locally (toolchain parity, docs:check, scorecard --check)
+pnpm trunk:check             # pnpm equivalent when mise is not on PATH
 pnpm check                   # all gates for stacks changed vs. main (incl. uncommitted work)
 pnpm check:all               # every stack, every gate
 scripts/check.sh --stack angular --gate quality
@@ -89,7 +92,7 @@ In CI, [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs [`.github/
 | Hook | Runs | Budget |
 |---|---|---|
 | `pre-commit` | Staged files only: no `@ts-ignore`, no secret-like files, `bash -n` on shell scripts, `actionlint` if installed | ~2s |
-| `pre-push` | `scripts/check.sh --changed --gate quality` (Gate 1 of only the stacks in the outgoing diff) | seconds to ~2 min |
+| `pre-push` | `scripts/check.sh --changed --gate quality` + `mise run governance` (fallback: `pnpm run governance`) | seconds to ~2 min |
 
 Hooks never build or run tests on commit. Gate 1 includes Kotlin/Java compilation (`lintDebug`, `codeQuality`) and TypeScript typechecks, which catch the most common CI breakages (missing imports, unbuilt workspace types) before they reach GitHub.
 
