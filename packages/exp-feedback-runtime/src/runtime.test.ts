@@ -11,9 +11,10 @@ import type { FeatureManifest } from "@cmp/exp-feedback-core";
 import { FilesystemArtifactStore } from "./artifact-store.js";
 import { generatePatchPlan, type FetchLike } from "./model-router.js";
 import { createFeedbackRuntimeServer } from "./server.js";
+import { cleanGitEnv } from "./worktree-engine.js";
 
 function git(cwd: string, args: readonly string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  return execFileSync("git", args, { cwd, env: cleanGitEnv(), encoding: "utf8" }).trim();
 }
 
 function createTempRepo(): string {

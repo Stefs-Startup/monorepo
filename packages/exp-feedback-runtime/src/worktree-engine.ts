@@ -63,9 +63,24 @@ export interface ExecuteRefinementOptions {
   readonly previewBuilder?: PreviewBuilder;
 }
 
+export function cleanGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      /^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|PREFIX|SUPER_PREFIX|CONFIG_|QUARANTINE_)/.test(
+        key,
+      )
+    ) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
 function runGit(cwd: string, args: readonly string[]): string {
   return execFileSync("git", args, {
     cwd,
+    env: cleanGitEnv(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
