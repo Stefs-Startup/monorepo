@@ -92,6 +92,10 @@ New apps and vertical product slices are generated and verified via `@cmp/factor
 - **Build & Test**: Use `./gradlew` inside `apps/pulse` (and `apps/pulse/backend`) for Kotlin/Android/Spring Boot targets, and `npm` inside `apps/pulse/web` for Angular targets.
 - **Role in Monorepo**: Serves as the canonical reference architecture for Pure Functional Core, Zero-PII observability, WCAG 2.2 AA contrast gating, and the multi-stack guides in `docs/stack-best-practices/`.
 
+### Pocket Chef Android Demo (`apps/pocket-chef`)
+`apps/pocket-chef` is an isolated Android Kotlin / Jetpack Compose Material 3 app excluded from `pnpm-workspace.yaml` (`!apps/pocket-chef`, `!apps/pocket-chef/**`) that applies `id("stefs.android-app")` from `build-logic/` and shares `gradle/libs.versions.toml`.
+- **Build & Test**: Run `scripts/check.sh --stack pocket-chef` or `./gradlew :app:lintDebug :app:assembleDebug :app:testDebugUnitTest` inside `apps/pocket-chef/`.
+
 ---
 
 ## TypeScript
