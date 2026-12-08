@@ -1,0 +1,41 @@
+// Tailscale policy for tail9b71e5.ts.net
+//
+// This is a FRAGMENT, not a full policy. Merge each top-level key into the live
+// ACL at https://login.tailscale.com/admin/acls — replacing a whole key drops
+// whatever is already in it (hosts, existing grants, ssh rules).
+//
+// HuJSON: comments and trailing commas are legal.
+{
+  // demo containers get their own tag so an experiment can never reach the
+  // media library, the LAN, or the exit node.
+  "tagOwners": {
+    "tag:server": ["autogroup:admin"],
+    "tag:demo": ["autogroup:member"]
+  },
+
+  "grants": [
+    // Tagged-only SSH locks the owner out of their own boxes. This is the grant
+    // that was missing: every tailnet member can SSH to tagged servers.
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:server"],
+      "ip": ["ssh"]
+    },
+
+    // Demos are reachable by members on the ports a container serves, nothing else.
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:demo"],
+      "ip": ["443", "80", "3000-9999"]
+    }
+  ],
+
+  // Advertised LAN subnet from the pi. Without auto-approval the route sits in
+  // "pending approval" and LAN-only devices stay unreachable except via the
+  // exit node. Remove this block if you would rather approve by hand.
+  "autoApprovers": {
+    "routes": {
+      "192.168.86.0/24": ["tag:server"]
+    }
+  }
+}
