@@ -9,16 +9,16 @@ enum class KitchenModuleType(
     PANTRY("pantry", "On Hand"),
     SPEND_PULSE("spend_pulse", "Weekly Spend"),
     DINING_SPOTS("dining_spots", "Saved Spots"),
+    CHEF_NOTES("chef_notes", "Chef's Notes"),
 }
 
-enum class SpeedDateStage {
-    INACTIVE,
-    BEAT_1_RHYTHM,
-    BEAT_2_HOUSEHOLD,
-    BEAT_3_FRICTION,
-    BEAT_4_ANCHOR,
-    COMPLETE,
-}
+data class ChefNote(
+    val id: String,
+    val title: String,
+    val category: String,
+    val summary: String,
+    val bullets: List<String> = emptyList(),
+)
 
 data class LearnedFact(
     val id: String,
@@ -84,12 +84,14 @@ data class RelationshipMemory(
     val groceryList: List<KitchenGroceryItem> = emptyList(),
     val spendEntries: List<SpendEntry> = emptyList(),
     val savedSpots: List<SavedSpot> = emptyList(),
+    val culinaryNotes: List<ChefNote> = emptyList(),
     val graduatedModules: List<KitchenModuleType> = emptyList(),
     val declinedOffers: Set<KitchenModuleType> = emptySet(),
     val vetoedVenueIds: Set<String> = emptySet(),
     val preferQuietSpots: Boolean = false,
     val diningPriceCapDollars: Int? = null,
-    val speedDateStage: SpeedDateStage = SpeedDateStage.INACTIVE,
+    val askedTopics: Set<String> = emptySet(),
+    val userTurnCount: Int = 0,
 ) {
     val totalSpentDollars: Int
         get() = spendEntries.sumOf { it.dollars }

@@ -17,7 +17,9 @@ import com.pocketchef.demo.ui.theme.PocketChefTheme
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: PocketChefViewModel by viewModels()
+    private val viewModel: PocketChefViewModel by viewModels {
+        PocketChefViewModel.factory(applicationContext)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,12 +38,18 @@ class MainActivity : ComponentActivity() {
                         onSelectTab = viewModel::selectTab,
                         onSendMessage = viewModel::sendUserMessage,
                         onAction = viewModel::onA2UiAction,
-                        onStartSpeedDate = viewModel::startSpeedDate,
-                        onPlayStory = viewModel::playSpeedDateStory,
                         onForgetFact = viewModel::forgetFact,
                         onResetDayOne = viewModel::resetToDayOne,
                         onToggleMemorySheet = viewModel::setMemorySheetOpen,
                         onToggleXraySheet = viewModel::setXraySheetOpen,
+                        onToggleServerSettingsSheet = viewModel::setServerSettingsOpen,
+                        onUpdateServerConfig = viewModel::updateServerConfig,
+                        onTestServerConnection = viewModel::testServerConnection,
+                        onFlushEvalQueue = viewModel::flushEvalQueueNow,
+                        onSelectTurnRating = viewModel::selectTurnRating,
+                        onToggleFeedbackTag = viewModel::toggleTurnFeedbackTag,
+                        onUpdateFeedbackComment = viewModel::updateTurnFeedbackComment,
+                        onSubmitTurnFeedback = viewModel::submitTurnFeedback,
                     )
                 }
             }

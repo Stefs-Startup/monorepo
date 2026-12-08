@@ -8,14 +8,16 @@
 
 ## 2. Pure Functional Core & Edge-to-Edge Compose (`ADR-007`)
 
-- Keep all A2UI v1.0 wire reduction (`A2UiSurfaceStore`, `JsonPointerStore`), natural-language fact parsing (`ChefNaturalLanguageParser`), safety filtering (`AllergenFirewall`), and conversational state reduction (`LocalChefAgentEngine`) pure and stateless under `domain/`, with zero `android.*` imports.
-- Single-Activity Jetpack Compose Material 3 UI (`MainActivity` + `PocketChefApp` + `A2UiCatalogRenderer`) rendering exclusively from decoded A2UI v1.0 surfaces (`enableEdgeToEdge()`, `minSdk = 28`, `targetSdk = 35`).
+- Keep all A2UI v1.0 wire reduction (`A2UiSurfaceStore`, `JsonPointerStore`), natural-language fact parsing (`ChefNaturalLanguageParser`), 8-allergen deterministic filtering and wire auditing (`AllergenFirewall`), Zero-PII eval scrubbing (`ZeroPiiScrubber`), and open-ended conversational state reduction (`LocalChefAgentEngine`) pure and stateless under `domain/`, with **0 `android.*` or `androidx.*` imports** (enforced by automated unit test).
+- Single-Activity Jetpack Compose Material 3 UI (`MainActivity` + `PocketChefApp` + `A2UiCatalogRenderer`) rendering exclusively from the strict 12-component `pocketchef/relationship-ui/v1` catalog (including `CulinaryNoteCard` in `single` and `collection` modes), `enableEdgeToEdge()`, `minSdk = 28`, `targetSdk = 35`.
+- Remote transport (`RemoteSseA2UiTransport` + `SwitchableChefTransport`) connects over OkHttp SSE to `@cmp/pocket-chef-api` (`POST /api/v1/chef/stream` with W3C `traceparent`), falls back to `LocalChefAgentEngine` on timeout/5xx/offline, persists session/memory/policy via Jetpack `DataStore` (`pocket_chef_prefs`), and queues scrubbed feedback/signals in bounded `eval_queue.jsonl` (`<= 500` lines / `<= 512 KB`).
 
-## 3. Convention Plugin, Isolation & Automated Accessibility
+## 3. Convention Plugin, Isolation, Security & Accessibility
 
-- Applies `id("stefs.android-app")` from `../../build-logic` (`compileSdk = 35`, `minSdk = 28`, `targetSdk = 35`, Compose enabled, `lint { abortOnError = true }`) and consumes shared `../../gradle/libs.versions.toml`.
-- Standalone Gradle build: keep `apps/pocket-chef` free of any `package.json` so root `pnpm` never treats it as a JS workspace package.
-- Color tokens in [`PocketChefTheme.kt`](app/src/main/java/com/pocketchef/demo/ui/theme/PocketChefTheme.kt) are audited deterministically in [`ColorContrastAuditTest.kt`](app/src/test/java/com/pocketchef/demo/ColorContrastAuditTest.kt) (`>= 4.5:1` WCAG 2.2 AA across Light and Dark themes). Maintain zero-PII discipline and keep hard allergen filtering deterministic inside `AllergenFirewall`.
+- Applies `id("stefs.android-app")` from `../../build-logic` (`compileSdk = 35`, `minSdk = 28`, `targetSdk = 35`, Compose enabled, `lint { abortOnError = true }`) and consumes shared `../../gradle/libs.versions.toml` (`versionCode = 3`, `versionName = "0.3.0-demo"`).
+- Standalone Gradle build: keep `apps/pocket-chef` free of any `package.json` or `catalog-info.yaml` so root `pnpm` never treats it as a JS workspace package.
+- Cleartext HTTP is strictly scoped via `res/xml/network_security_config.xml` to `10.0.2.2`, `127.0.0.1`, and `localhost`; HTTPS is enforced for all other hosts.
+- Color tokens in [`PocketChefTheme.kt`](app/src/main/java/com/pocketchef/demo/ui/theme/PocketChefTheme.kt) are audited deterministically in [`ColorContrastAuditTest.kt`](app/src/test/java/com/pocketchef/demo/ColorContrastAuditTest.kt) (`>= 4.5:1` WCAG 2.2 AA across Light and Dark themes) with `>= 48.dp` interactive touch targets. Maintain Zero-PII discipline and keep hard 8-allergen filtering (`PEANUT`, `TREE_NUT`, `DAIRY`, `GLUTEN`, `SHELLFISH`, `EGG`, `SOY`, `SESAME`) deterministic inside `AllergenFirewall`.
 
 ## 4. Verification Gate
 

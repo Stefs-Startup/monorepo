@@ -1,0 +1,27 @@
+{
+  "name": "@cmp/pocket-chef-api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pocket Chef v0.3.0 remote SSE personal culinary coach API with A2UI v1.0 wire validation, 8-allergen firewall, Zero-PII @cmp/observability, and closed-loop eval calibration",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "scripts": {
+    "dev": "tsc -w -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "tsc --noEmit && node --input-type=module -e \"import fs from 'node:fs';import path from 'node:path';const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.ts')?[path.join(d,e.name)]:[]);for(const f of walk('src')){if(fs.readFileSync(f,'utf8').includes('@ts-ignore')){console.error('Disallowed @ts-ignore in '+f);process.exit(1);}}console.log('@cmp/pocket-chef-api lint passed.');\"",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.json && node --test \"dist/src/**/*.test.js\"",
+    "start": "node dist/src/server.js",
+    "clean": "rimraf dist tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo"
+  },
+  "dependencies": {
+    "@cmp/observability": "workspace:*"
+  },
+  "devDependencies": {
+    "@cmp/config": "workspace:*",
+    "@types/node": "^24.12.4",
+    "rimraf": "^6.1.4",
+    "typescript": "^5.6.3"
+  }
+}

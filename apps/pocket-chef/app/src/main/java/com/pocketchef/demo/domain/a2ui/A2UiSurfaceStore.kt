@@ -27,6 +27,21 @@ data class A2UiReduceResult(
 object A2UiSurfaceStore {
     private const val MAX_WIRE_LOG = 60
 
+    val allowedComponents: Set<String> = setOf(
+        "ColumnShell",
+        "ChefBubble",
+        "QuickReplies",
+        "ActionStepCard",
+        "ChoiceDeckCard",
+        "GroceryListCard",
+        "SpendPulseCard",
+        "PantryNoteCard",
+        "DiningSpotsCard",
+        "GraduationOfferCard",
+        "EmptyKitchenCard",
+        "CulinaryNoteCard",
+    )
+
     fun applyRawServerFrame(state: A2UiStoreState, rawJson: String): A2UiReduceResult {
         val envelope = A2UiWireCodec.decodeServerEnvelope(rawJson).getOrElse { err ->
             val msg = err.message ?: "Failed to decode A2UI envelope"
@@ -46,20 +61,26 @@ object A2UiSurfaceStore {
                         error = "INTEGRITY_ERROR: surface '${envelope.surfaceId}' already exists",
                     )
                 }
+                val unknown = envelope.components.filter { it.component !in allowedComponents }
+                val validComponents = envelope.components.filter { it.component in allowedComponents }
                 val surface = SurfaceState(
                     surfaceId = envelope.surfaceId,
                     catalogId = envelope.catalogId,
                     dataModel = envelope.dataModel ?: JsonObject(emptyMap()),
-                    components = envelope.components.associateBy { it.id },
+                    components = validComponents.associateBy { it.id },
                     sendDataModel = envelope.sendDataModel,
                 )
+                val unknownError = if (unknown.isNotEmpty()) {
+                    "UNKNOWN_COMPONENT: ignored ${unknown.joinToString { "'${it.component}'" }}"
+                } else null
                 val logEntry = A2UiWireFrameLog(
                     seq = state.nextSeq,
                     direction = WireDirection.AGENT_TO_RENDERER,
                     messageType = envelope.messageType,
                     surfaceId = envelope.surfaceId,
-                    summary = "Created '${envelope.surfaceId}' (${envelope.components.size} components)",
+                    summary = unknownError ?: "Created '${envelope.surfaceId}' (${validComponents.size} components)",
                     rawJson = prettyRaw,
+                    error = unknownError,
                 )
                 A2UiReduceResult(
                     state = state.copy(
@@ -69,6 +90,7 @@ object A2UiSurfaceStore {
                         nextSeq = state.nextSeq + 1,
                     ),
                     createdSurfaceId = envelope.surfaceId,
+                    error = unknownError,
                 )
             }
 
@@ -81,16 +103,22 @@ object A2UiSurfaceStore {
                         rawJson = prettyRaw,
                         error = "MISSING_SURFACE: cannot updateComponents on '${envelope.surfaceId}'",
                     )
+                val unknown = envelope.components.filter { it.component !in allowedComponents }
+                val validComponents = envelope.components.filter { it.component in allowedComponents }
                 val updatedSurface = existing.copy(
-                    components = existing.components + envelope.components.associateBy { it.id },
+                    components = existing.components + validComponents.associateBy { it.id },
                 )
+                val unknownError = if (unknown.isNotEmpty()) {
+                    "UNKNOWN_COMPONENT: ignored ${unknown.joinToString { "'${it.component}'" }}"
+                } else null
                 val logEntry = A2UiWireFrameLog(
                     seq = state.nextSeq,
                     direction = WireDirection.AGENT_TO_RENDERER,
                     messageType = envelope.messageType,
                     surfaceId = envelope.surfaceId,
-                    summary = "Updated ${envelope.components.size} components on '${envelope.surfaceId}'",
+                    summary = unknownError ?: "Updated ${validComponents.size} components on '${envelope.surfaceId}'",
                     rawJson = prettyRaw,
+                    error = unknownError,
                 )
                 A2UiReduceResult(
                     state = state.copy(
@@ -98,6 +126,7 @@ object A2UiSurfaceStore {
                         wireLog = (listOf(logEntry) + state.wireLog).take(MAX_WIRE_LOG),
                         nextSeq = state.nextSeq + 1,
                     ),
+                    error = unknownError,
                 )
             }
 

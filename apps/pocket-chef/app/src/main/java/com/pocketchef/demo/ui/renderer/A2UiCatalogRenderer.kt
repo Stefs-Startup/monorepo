@@ -18,8 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material3.AssistChip
@@ -53,7 +56,10 @@ import com.pocketchef.demo.domain.a2ui.JsonPointerStore
 import com.pocketchef.demo.domain.a2ui.SurfaceState
 import com.pocketchef.demo.domain.model.VetoReason
 import com.pocketchef.demo.ui.theme.LocalPocketChefColors
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -111,6 +117,7 @@ private fun RenderCatalogComponent(
         "SpendPulseCard" -> SpendPulseCardView(surface, def, emitAction)
         "PantryNoteCard" -> PantryNoteCardView(surface, def, emitAction)
         "DiningSpotsCard" -> DiningSpotsCardView(surface, def, emitAction)
+        "CulinaryNoteCard" -> CulinaryNoteCardView(surface, def, emitAction)
         "GraduationOfferCard" -> GraduationOfferCardView(surface, def, emitAction)
         "EmptyKitchenCard" -> EmptyKitchenCardView(surface, def, emitAction)
     }
@@ -175,24 +182,10 @@ private fun QuickRepliesView(
             if (label.isNotBlank()) {
                 SuggestionChip(
                     onClick = {
-                        val ctx = if (action == "speed_date.start") {
-                            JsonObject(emptyMap())
-                        } else {
-                            buildJsonObject { put("text", payload) }
-                        }
-                        emitAction(action, ctx)
+                        emitAction(action, buildJsonObject { put("text", payload) })
                     },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     label = { Text(label, color = tokens.onSurface) },
-                    icon = if (action == "speed_date.start") {
-                        {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = tokens.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    } else null,
                 )
             }
         }
@@ -796,6 +789,7 @@ private fun GraduationOfferCardView(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { emitAction("surface.graduate", buildJsonObject { put("moduleId", moduleId) }) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.primary,
                             contentColor = tokens.onPrimary,
@@ -805,10 +799,236 @@ private fun GraduationOfferCardView(
                     }
                     TextButton(
                         onClick = { emitAction("surface.declineGraduate", buildJsonObject { put("moduleId", moduleId) }) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Not now", color = tokens.onPrimaryContainer)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CulinaryNoteCardView(
+    surface: SurfaceState,
+    def: A2UiComponentDef,
+    emitAction: (String, JsonObject) -> Unit,
+) {
+    val tokens = LocalPocketChefColors.current
+    val mode = JsonPointerStore.resolveString(surface.dataModel, def.props["mode"], "single")
+    val canRemove = JsonPointerStore.resolveBoolean(surface.dataModel, def.props["canRemove"], mode == "collection")
+    val moduleId = JsonPointerStore.resolveString(surface.dataModel, def.props["moduleId"], "chef_notes")
+
+    if (mode == "collection") {
+        val title = JsonPointerStore.resolveString(surface.dataModel, def.props["title"], "Chef's Notes")
+        val notes = JsonPointerStore.resolveObjectList(surface.dataModel, def.props["notes"])
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = tokens.surface),
+            border = BorderStroke(1.dp, tokens.border),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, color = tokens.onSurface)
+                        Text(
+                            text = if (notes.isEmpty()) "No saved notes yet" else "${notes.size} saved technique note${if (notes.size == 1) "" else "s"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.onSurfaceVariant,
+                        )
+                    }
+                    if (canRemove) {
+                        IconButton(
+                            onClick = { emitAction("kitchen.removeModule", buildJsonObject { put("moduleId", moduleId) }) },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove from My Kitchen", tint = tokens.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (notes.isEmpty()) {
+                    Text(
+                        text = "Ask Chef about any cooking technique, substitution, or ratio and tap Save to keep it here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.onSurfaceVariant,
+                    )
+                } else {
+                    notes.forEach { note ->
+                        val noteId = note["id"]?.jsonPrimitive?.contentOrNull
+                            ?: note["noteId"]?.jsonPrimitive?.contentOrNull
+                            ?: ""
+                        val noteTitle = note["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val noteCategory = note["category"]?.jsonPrimitive?.contentOrNull ?: "Technique"
+                        val noteSummary = note["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val noteBullets = (note["bullets"] as? JsonArray).orEmpty().mapNotNull {
+                            (it as? JsonPrimitive)?.contentOrNull
+                        }
+
+                        Surface(
+                            color = tokens.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Surface(
+                                            color = tokens.secondaryContainer,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = noteCategory,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        Text(noteTitle, style = MaterialTheme.typography.titleSmall, color = tokens.onSurface)
+                                    }
+                                    IconButton(
+                                        onClick = { emitAction("notes.remove", buildJsonObject { put("noteId", noteId) }) },
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete $noteTitle",
+                                            tint = tokens.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (noteSummary.isNotBlank()) {
+                                    Text(noteSummary, style = MaterialTheme.typography.bodySmall, color = tokens.onSurface)
+                                }
+                                noteBullets.forEach { bullet ->
+                                    Text(
+                                        text = "• $bullet",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Single-turn CulinaryNoteCard
+    val noteId = JsonPointerStore.resolveString(surface.dataModel, def.props["noteId"], def.id)
+    val title = JsonPointerStore.resolveString(surface.dataModel, def.props["title"], "Chef's Note")
+    val category = JsonPointerStore.resolveString(surface.dataModel, def.props["category"], "Technique")
+    val summary = JsonPointerStore.resolveString(surface.dataModel, def.props["summary"])
+    val bullets = JsonPointerStore.resolveStringList(surface.dataModel, def.props["bullets"])
+    val saveActionLabel = JsonPointerStore.resolveString(surface.dataModel, def.props["saveActionLabel"], "Save to Chef's Notes")
+    val savedByProp = JsonPointerStore.resolveBoolean(surface.dataModel, def.props["saved"], false)
+    val savedByMap = JsonPointerStore.resolveBoolean(
+        surface.dataModel,
+        buildJsonObject { put("@path", "/notes/savedById/$noteId") },
+        false,
+    )
+    val isSaved = savedByProp || savedByMap
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = tokens.surface),
+        border = BorderStroke(1.dp, tokens.border),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    color = tokens.secondaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = category,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                if (isSaved) {
+                    Surface(
+                        color = tokens.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = "Saved",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(title, style = MaterialTheme.typography.titleMedium, color = tokens.onSurface)
+            if (summary.isNotBlank()) {
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = tokens.onSurfaceVariant)
+            }
+            bullets.forEach { bullet ->
+                Text(
+                    text = "• $bullet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onSurface,
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    emitAction(
+                        "notes.save",
+                        buildJsonObject {
+                            put("noteId", noteId)
+                            put("title", title)
+                            put("category", category)
+                            put("summary", summary)
+                            put("bullets", buildJsonArray { bullets.forEach { add(JsonPrimitive(it)) } })
+                        },
+                    )
+                },
+                enabled = !isSaved,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+            ) {
+                Icon(
+                    imageVector = if (isSaved) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (isSaved) "Saved to Chef's Notes" else saveActionLabel)
             }
         }
     }
@@ -851,17 +1071,13 @@ private fun EmptyKitchenCardView(
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = tokens.onSurfaceVariant)
             }
             HorizontalDivider(color = tokens.border)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { emitAction("speed_date.start", JsonObject(emptyMap())) }) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("60s Speed Date")
-                }
-                OutlinedButton(onClick = { emitAction("nav.openChef", JsonObject(emptyMap())) }) {
-                    Icon(Icons.Rounded.Restaurant, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Talk to Chef")
-                }
+            Button(
+                onClick = { emitAction("nav.openChef", JsonObject(emptyMap())) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Icon(Icons.Rounded.Restaurant, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Talk to Chef")
             }
         }
     }
