@@ -1543,11 +1543,12 @@ export function createFeedbackRequestHandler(deps: FeedbackHandlerDeps = {}) {
         }
         const repoRoot = deps.repoRoot ?? findRepoRoot();
         const branchName = `refine/${meta.featureId}/${meta.id}`;
+        const safeScope = meta.featureId.toLowerCase().replace(/[^a-z0-9-_]/g, '-');
         const promoted = await promotePatchToBranch({
           repoRoot,
           branchName,
           patchDiff: diff,
-          commitMessage: `refine(${meta.featureId}): ${meta.prompt.slice(0, 72)} [${meta.id}]`,
+          commitMessage: `feat(${safeScope}): apply runtime refinement ${meta.id.toLowerCase()}\n\nPrompt: ${meta.prompt.slice(0, 160)}`,
         });
         if (!promoted.ok) {
           sendJson(res, promoted.status, { error: promoted.error });
