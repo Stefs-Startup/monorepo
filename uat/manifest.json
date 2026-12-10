@@ -82,6 +82,36 @@
         ]
       },
       "tags": ["web", "http", "ci"]
+    },
+    {
+      "id": "UAT-POCKET-CHEF-001",
+      "title": "Live @cmp/pocket-chef-api v0.4.0 server responds HTTP 200 on /health with A2UI v1.0 catalog",
+      "surface": "pocket-chef-api",
+      "entrypoint": "apps/pocket-chef-api/dist/src/server.js",
+      "requirements": ["UAT-POCKET-CHEF-LIVE-HEALTH"],
+      "type": "http",
+      "setupServer": {
+        "command": "node apps/pocket-chef-api/dist/src/server.js",
+        "readyUrl": "http://127.0.0.1:4209/health",
+        "readyStatus": 200,
+        "readyTimeoutMs": 10000,
+        "env": {
+          "PORT": "4209",
+          "HOST": "127.0.0.1"
+        }
+      },
+      "http": {
+        "url": "http://127.0.0.1:4209/health",
+        "method": "GET",
+        "expectStatus": 200,
+        "expectBodyIncludes": [
+          "\"status\":\"ok\"",
+          "\"service\":\"@cmp/pocket-chef-api\"",
+          "\"version\":\"0.4.0\"",
+          "\"catalogId\":\"pocketchef/relationship-ui/v1\""
+        ]
+      },
+      "tags": ["pocket-chef", "http", "ci"]
     }
   ]
 }

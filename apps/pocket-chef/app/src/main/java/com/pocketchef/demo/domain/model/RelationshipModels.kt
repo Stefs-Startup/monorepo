@@ -92,9 +92,13 @@ data class RelationshipMemory(
     val diningPriceCapDollars: Int? = null,
     val askedTopics: Set<String> = emptySet(),
     val userTurnCount: Int = 0,
+    val takeoutAxes: TakeoutAxes = TakeoutAxes(),
 ) {
     val totalSpentDollars: Int
         get() = spendEntries.sumOf { it.dollars }
+
+    val trustStage: TrustStage
+        get() = TrustStage.fromTurnCount(userTurnCount)
 
     companion object {
         fun empty(): RelationshipMemory = RelationshipMemory()

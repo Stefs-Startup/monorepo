@@ -53,6 +53,24 @@
       "component": "cmp-web",
       "changelog-path": "CHANGELOG.md"
     },
+    "apps/pocket-chef-api": {
+      "release-type": "node",
+      "package-name": "@cmp/pocket-chef-api",
+      "component": "pocket-chef-api",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "apps/pocket-chef": {
+      "release-type": "simple",
+      "package-name": "pocket-chef",
+      "component": "pocket-chef",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "apps/pocket-chef/app/build.gradle.kts"
+        }
+      ]
+    },
     "packages/config": {
       "release-type": "node",
       "package-name": "@cmp/config",

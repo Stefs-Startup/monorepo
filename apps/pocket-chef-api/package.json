@@ -1,9 +1,9 @@
 {
   "name": "@cmp/pocket-chef-api",
-  "version": "0.0.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Pocket Chef v0.3.0 remote SSE personal culinary coach API with A2UI v1.0 wire validation, 8-allergen firewall, Zero-PII @cmp/observability, and closed-loop eval calibration",
+  "description": "Pocket Chef v0.4.0 remote SSE bounded relational food companion API (RFC-0006 takeout & dining wedge, A2UI v1.0 wire validation, 8-allergen firewall, Zero-PII @cmp/observability, and closed-loop eval calibration)",
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
   "scripts": {

@@ -15,6 +15,16 @@ import {
   type UpdateComponentsEnvelope,
   type UpdateDataModelEnvelope,
 } from "./a2ui.js";
+import {
+  applyMicroCheckOutcome,
+  applyTakeoutRejectionReason,
+  buildHabitMirrorInsight,
+  createDefaultTakeoutAxes,
+  getTopTakeoutPriorities,
+  getTrustStage,
+  MICRO_CHECK_CHIP_LABELS,
+  type MicroCheckOutcome,
+} from "./takeout-companion.js";
 import { AllergenFirewall } from "./allergen-firewall.js";
 import {
   CULINARY_RECIPES,
@@ -987,6 +997,16 @@ function buildSafetyAck(memory: RelationshipMemory): string {
   return `Hard safety lock active (${safeLabels} only) — `;
 }
 
+function parseMicroCheckFromText(rawText: string): MicroCheckOutcome | null {
+  const normalized = rawText.trim().toLowerCase();
+  if (normalized === "hit the spot") return "HIT_THE_SPOT";
+  if (normalized === "great value") return "GREAT_VALUE";
+  if (normalized === "too heavy") return "TOO_HEAVY";
+  if (normalized === "add to rotation") return "ADD_TO_ROTATION";
+  if (normalized === "never again") return "NEVER_AGAIN";
+  return null;
+}
+
 function respondToConversation(
   state: ChefEngineState,
   memory: RelationshipMemory,
@@ -997,6 +1017,51 @@ function respondToConversation(
   const turnId = `turn_${state.nextTurnNumber}`;
   const safetyAck = buildSafetyAck(memory);
   const householdAck = memory.householdNote ? `for ${memory.householdNote}` : "";
+
+  const microCheck = parseMicroCheckFromText(parsed.rawText);
+  if (microCheck !== null) {
+    const baseAxes = memory.takeoutAxes ?? createDefaultTakeoutAxes();
+    const nextAxes = applyMicroCheckOutcome(baseAxes, microCheck);
+    const label = MICRO_CHECK_CHIP_LABELS[microCheck];
+    const topPriorities = getTopTakeoutPriorities(nextAxes, 2).join(" + ");
+    const stage = getTrustStage(memory.userTurnCount);
+    const mirror = buildHabitMirrorInsight(stage, nextAxes, memory.vetoedVenueIds.length);
+    const mirrorNote = mirror ? ` ${mirror.observation} ${mirror.suggestedAlternative}` : "";
+    const nextMemory: RelationshipMemory = {
+      ...memory,
+      takeoutAxes: nextAxes,
+      learnedFacts: upsertFact(memory.learnedFacts, {
+        id: `fact_micro_${microCheck.toLowerCase()}`,
+        category: "Takeout",
+        summary: `Post-meal check: ${label} (${topPriorities})`,
+      }),
+    };
+    const bubble: A2UiComponentWireDef = {
+      id: "bubble",
+      component: "ChefBubble",
+      text: `${safetyAck}Logged "${label}" — tuned your takeout priorities toward ${topPriorities}.${mirrorNote}`,
+      learnedCaption: `Updated hidden weights: ${topPriorities}`,
+    };
+    const replies = quickRepliesComponent("replies", [
+      {
+        label: "Pick a spot to eat out",
+        action: "chat.reply",
+        payload: "Pick a spot to eat out",
+      },
+      {
+        label: "Try something lighter",
+        action: "chat.reply",
+        payload: "Quiet spots under $30/pp",
+      },
+    ]);
+    return finalizeTurnStep(
+      { ...state, memory: nextMemory },
+      turnId,
+      [bubble, replies],
+      buildDataModelForMemory(nextMemory),
+      policy,
+    );
+  }
 
   switch (parsed.intent) {
     case "GUARDED_SKEPTICAL": {
@@ -1278,23 +1343,28 @@ function respondToConversation(
       }
 
       const topVenues = safeVenues.slice(0, 3);
+      const axes = memory.takeoutAxes ?? createDefaultTakeoutAxes();
+      const topPriorities = getTopTakeoutPriorities(axes, 2).join(" · ");
+      const trustStage = getTrustStage(memory.userTurnCount);
+      const mirror = buildHabitMirrorInsight(trustStage, axes, memory.vetoedVenueIds.length);
+      const mirrorSuffix = mirror ? ` ${mirror.observation} ${mirror.suggestedAlternative}` : "";
       const bubble: A2UiComponentWireDef = {
         id: "bubble",
         component: "ChefBubble",
         text:
           topVenues.length === 0
             ? `${safetyAck}Everything on hand hit your current price or allergy filter — loosen the price cap or grab a quick home meal.`
-            : `${safetyAck}Here are ${topVenues.length} spots that fit right now. Tap a veto reason below any card if it's the wrong vibe.`,
+            : `${safetyAck}Here are ${topVenues.length} spots aligned to ${topPriorities} (including 1 calibrated stretch). Tap a veto reason below any card if it's the wrong vibe.${mirrorSuffix}`,
         ...(caption ? { learnedCaption: caption } : {}),
       };
       const deck = choiceDeckComponent(
         "choice_deck",
         "Places Worth Going",
         memory.diningPriceCapDollars !== null
-          ? `Filtered under $${memory.diningPriceCapDollars}/pp`
+          ? `Priorities: ${topPriorities} · under $${memory.diningPriceCapDollars}/pp`
           : memory.hardAllergens.length > 0
-            ? `Filtered ${memory.hardAllergens.map((a) => `${ALLERGEN_LABELS[a].toLowerCase()}-free`).join(", ")}`
-            : "Matched to your taste",
+            ? `Priorities: ${topPriorities} · ${memory.hardAllergens.map((a) => `${ALLERGEN_LABELS[a].toLowerCase()}-free`).join(", ")}`
+            : `Priorities: ${topPriorities}`,
         "DINING",
         true,
       );
@@ -2051,9 +2121,24 @@ export const OpenEndedCoachEngine = {
             payload: `Spent $${venue.avgPerPersonDollars} at ${venue.name}`,
           },
           {
-            label: "Show other options",
+            label: "Hit the Spot",
             action: "chat.reply",
-            payload: "Pick another spot to eat out",
+            payload: "Hit the Spot",
+          },
+          {
+            label: "Great Value",
+            action: "chat.reply",
+            payload: "Great Value",
+          },
+          {
+            label: "Too Heavy",
+            action: "chat.reply",
+            payload: "Too Heavy",
+          },
+          {
+            label: "Add to Rotation",
+            action: "chat.reply",
+            payload: "Add to Rotation",
           },
         ]);
         const parts: A2UiComponentWireDef[] = [bubble, replies];
@@ -2108,13 +2193,25 @@ export const OpenEndedCoachEngine = {
           factText = `Keeps casual spots under $${newCap}/pp`;
         }
 
+        const baseAxes = state.memory.takeoutAxes ?? createDefaultTakeoutAxes();
+        const nextAxes = applyTakeoutRejectionReason(
+          baseAxes,
+          reason === "TOO_PRICEY"
+            ? "TOO_FAR"
+            : reason === "TOO_NOISY"
+              ? "TOO_HEAVY_TONIGHT"
+              : "NOT_IN_MOOD",
+        );
+        const topPriorities = getTopTakeoutPriorities(nextAxes, 2).join(" · ");
+        const nextVetoIds = Array.from(
+          new Set([...state.memory.vetoedVenueIds, venueId]),
+        );
         const nextMemory: RelationshipMemory = {
           ...state.memory,
-          vetoedVenueIds: Array.from(
-            new Set([...state.memory.vetoedVenueIds, venueId]),
-          ),
+          vetoedVenueIds: nextVetoIds,
           preferQuietSpots: preferQuiet,
           diningPriceCapDollars: newCap,
+          takeoutAxes: nextAxes,
           learnedFacts: upsertFact(state.memory.learnedFacts, {
             id: `fact_veto_${reason}`,
             category: "Preference",
@@ -2123,10 +2220,16 @@ export const OpenEndedCoachEngine = {
         };
         const updatedSpots = rankVenues(nextMemory).slice(0, 3);
         const turnId = `turn_${state.nextTurnNumber}`;
+        const mirror = buildHabitMirrorInsight(
+          getTrustStage(nextMemory.userTurnCount),
+          nextAxes,
+          nextVetoIds.length,
+        );
+        const mirrorSuffix = mirror ? ` ${mirror.observation} ${mirror.suggestedAlternative}` : "";
         const bubble: A2UiComponentWireDef = {
           id: "bubble",
           component: "ChefBubble",
-          text: `Noted (${VETO_REASON_LABELS[reason].toLowerCase()}). Skipping ${vetoedVenue?.name ?? "that spot"} and recalibrating your picks.`,
+          text: `Noted (${VETO_REASON_LABELS[reason].toLowerCase()}). Skipping ${vetoedVenue?.name ?? "that spot"} and recalibrating toward ${topPriorities}.${mirrorSuffix}`,
           learnedCaption: `Remembered: ${factText}`,
         };
         const deck = choiceDeckComponent(

@@ -3,6 +3,8 @@
   "apps/pulse/backend": "0.6.0",
   "apps/pulse/kmp": "0.6.5",
   "apps/web": "0.0.0",
+  "apps/pocket-chef-api": "0.4.0",
+  "apps/pocket-chef": "0.4.0",
   "packages/config": "0.0.0",
   "packages/factory": "0.0.0",
   "packages/utils": "0.0.0",
