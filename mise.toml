@@ -58,6 +58,10 @@ run = "./scripts/check.sh --gate security"
 description = "Run WCAG 2.2 AA Playwright accessibility gate"
 run = "./scripts/check.sh --gate a11y"
 
+[tasks."validate:contract"]
+description = "Run OpenAPI 3.1 sync and breaking-change gate"
+run = "./scripts/check.sh --gate contract"
+
 [tasks."validate:slice"]
 description = "Run @cmp/factory workspace & slice verification gate"
 run = "./scripts/check.sh --gate verify"
@@ -107,6 +111,25 @@ run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --
 [tasks."uat:ci"]
 description = "Run full automated UAT suite and emit JSON + Markdown reports for CI"
 run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --out=uat-report.json --md-out=uat-report.md"
+
+# -----------------------------------------------------------------------------
+# Governance & Trunk-Based Development Gates
+# -----------------------------------------------------------------------------
+[tasks.docs-check]
+description = "Verify generated docs tables and internal Markdown links"
+run = "node scripts/docs-check.mjs --check"
+
+[tasks.scorecard]
+description = "Build @cmp/factory and enforce 100% Release Readiness Scorecard checks (incl. SHA pinning & verify)"
+run = "pnpm --filter @cmp/factory... build && node packages/factory/dist/src/cli.js scorecard --check"
+
+[tasks.governance]
+description = "Run all PR-parity governance gates locally (toolchain parity, docs check, factory scorecard)"
+depends = ["parity", "docs-check", "scorecard"]
+
+[tasks.trunk]
+description = "Full Trunk-Based Development pre-push validation (changed stacks + governance gates)"
+depends = ["check", "governance"]
 
 # -----------------------------------------------------------------------------
 # Backwards-compatible aliases

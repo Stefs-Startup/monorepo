@@ -6,8 +6,8 @@
 #   - packages/utils           (@cmp/utils)
 #   - packages/factory         (@cmp/factory)
 #   - apps/web                 (@cmp/web)
+#   - apps/pocket-chef-api     (@cmp/pocket-chef-api)
 #   - tools/blast-radius       (@cmp/blast-radius)
-#   - tools/blast-radius-ui    (@cmp/blast-radius-ui)
 #
 # Executes 4 strict gates:
 #   1. Gate 1 — Code Quality (lockfile, boundary rules, lint, typecheck)
@@ -30,6 +30,7 @@ on:
       - ".nvmrc"
       - ".node-version"
       - "apps/web/**"
+      - "apps/pocket-chef-api/**"
       - "packages/**"
       - "tools/**"
       - "uat/**"
@@ -45,6 +46,7 @@ on:
       - ".nvmrc"
       - ".node-version"
       - "apps/web/**"
+      - "apps/pocket-chef-api/**"
       - "packages/**"
       - "tools/**"
       - "uat/**"
@@ -92,8 +94,8 @@ jobs:
               "packages/utils/package.json",
               "packages/factory/package.json",
               "apps/web/package.json",
+              "apps/pocket-chef-api/package.json",
               "tools/blast-radius/package.json",
-              "tools/blast-radius-ui/package.json",
             ];
             for (const p of pkgPaths) {
               const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
@@ -103,7 +105,9 @@ jobs:
               const deps = { ...pkg.dependencies, ...pkg.devDependencies };
               if (p.startsWith("packages/") || p.startsWith("tools/")) {
                 for (const d of Object.keys(deps)) {
-                  if (d === "@cmp/web") throw new Error(`${p} cannot depend on app ${d}`);
+                  if (d === "@cmp/web" || d === "@cmp/pocket-chef-api") {
+                    throw new Error(`${p} cannot depend on app ${d}`);
+                  }
                 }
               }
             }
@@ -150,9 +154,9 @@ jobs:
           test -f packages/utils/dist/src/index.d.ts
           test -f packages/factory/dist/src/cli.js
           test -f apps/web/dist/src/index.js
+          test -f apps/pocket-chef-api/dist/src/index.js
           test -f tools/blast-radius/dist/src/cli.js
-          test -f tools/blast-radius-ui/dist/index.html
-          echo "Verified dist artifacts for @cmp/utils, @cmp/factory, @cmp/web, @cmp/blast-radius, and @cmp/blast-radius-ui."
+          echo "Verified dist artifacts for @cmp/utils, @cmp/factory, @cmp/web, @cmp/pocket-chef-api, and @cmp/blast-radius."
 
       - name: Upload Turborepo build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -162,8 +166,8 @@ jobs:
             packages/utils/dist/**
             packages/factory/dist/**
             apps/web/dist/**
+            apps/pocket-chef-api/dist/**
             tools/blast-radius/dist/**
-            tools/blast-radius-ui/dist/**
           retention-days: 7
 
   test:
@@ -194,6 +198,9 @@ jobs:
 
       - name: Run @cmp/web application tests
         run: pnpm --filter @cmp/web run test
+
+      - name: Run @cmp/pocket-chef-api tests
+        run: pnpm --filter @cmp/pocket-chef-api run test
 
       - name: Run full Turborepo test suite
         env:
@@ -237,8 +244,8 @@ jobs:
             echo "| \`@cmp/utils\` | \`packages/utils\` | ✅ | ✅ (\`dist/src/index.js\`) | ✅ |"
             echo "| \`@cmp/factory\` | \`packages/factory\` | ✅ | ✅ (\`dist/src/cli.js\`) | ✅ |"
             echo "| \`@cmp/web\` | \`apps/web\` | ✅ | ✅ (\`dist/src/index.js\`) | ✅ |"
+            echo "| \`@cmp/pocket-chef-api\` | \`apps/pocket-chef-api\` | ✅ | ✅ (\`dist/src/index.js\`) | ✅ |"
             echo "| \`@cmp/blast-radius\` | \`tools/blast-radius\` | ✅ | ✅ (\`dist/src/cli.js\`) | ✅ |"
-            echo "| \`@cmp/blast-radius-ui\` | \`tools/blast-radius-ui\` | ✅ | ✅ (\`dist/index.html\`) | ✅ |"
             echo ""
             echo "Staged files: \`$(find staged-pnpm-turborepo -type f | wc -l)\`"
           } >> "$GITHUB_STEP_SUMMARY"

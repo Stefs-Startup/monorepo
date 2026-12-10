@@ -14,6 +14,7 @@ COPY package.json ./
 RUN npm install --no-audit --no-fund
 
 COPY index.html tsconfig.json tsconfig.server.json vite.config.ts ./
+COPY public ./public
 COPY src ./src
 COPY server ./server
 

@@ -288,7 +288,8 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <TopBar
+      <div style={{ display: 'contents' }} data-feature-id="gov-top-bar">
+        <TopBar
         countries={countries}
         selectedCountry={selectedCountry}
         onSelectCountry={setSelectedCountry}
@@ -305,6 +306,7 @@ export function App() {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
       />
+      </div>
 
       {error && (
         <div className="status-banner is-error" role="alert">
@@ -312,7 +314,7 @@ export function App() {
         </div>
       )}
 
-      <main className="main-workspace">
+      <main className="main-workspace" data-feature-id="gov-org-view">
         {loading && !govData ? (
           <div className="loading-state">
             <p>Loading live government hierarchy, bills, and official updates…</p>
@@ -348,6 +350,7 @@ export function App() {
               onResetExpand={handleResetExpand}
             />
 
+            <div style={{ display: 'contents' }} data-feature-id="gov-inspector">
             <InspectorPanel
               activeTab={activeTab}
               onTabChange={setActiveTab}
@@ -364,6 +367,7 @@ export function App() {
               followedCount={followedCount}
               onToggleFollow={toggleFollow}
             />
+            </div>
           </>
         )}
       </main>

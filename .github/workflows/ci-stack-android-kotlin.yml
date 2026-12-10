@@ -19,7 +19,10 @@ on:
     branches:
       - main
     paths:
+      - "build-logic/**"
+      - "gradle/libs.versions.toml"
       - "apps/pulse/app/**"
+      - "apps/pulse/google-auth/**"
       - "apps/pulse/gradle/**"
       - "apps/pulse/build.gradle.kts"
       - "apps/pulse/settings.gradle.kts"
@@ -30,7 +33,10 @@ on:
     branches:
       - main
     paths:
+      - "build-logic/**"
+      - "gradle/libs.versions.toml"
       - "apps/pulse/app/**"
+      - "apps/pulse/google-auth/**"
       - "apps/pulse/gradle/**"
       - "apps/pulse/build.gradle.kts"
       - "apps/pulse/settings.gradle.kts"

@@ -8,16 +8,17 @@
 #
 # Usage:
 #   scripts/check.sh --changed                 # stacks touched vs. main (+ dirty tree)
+#   scripts/check.sh --staged                  # stacks touched in git index (what pre-commit runs)
 #   scripts/check.sh --stack angular           # one stack (repeatable)
 #   scripts/check.sh --all                     # every stack
-#   scripts/check.sh --changed --gate quality  # Gate 1 only (what pre-push runs)
+#   scripts/check.sh --changed --gate quality  # Gate 1 only
 #   scripts/check.sh --gate eval               # @cmp/factory golden-dataset evals
 #   scripts/check.sh --gate verify             # @cmp/factory workspace/slice verification
 #   scripts/check.sh --gate uat                # spec-bound automated UAT suite
 #   scripts/check.sh --list                    # list stacks and their commands
 #
 # Options:
-#   --gate quality|build|test|security|arch|a11y|mutation|eval|verify|uat|all
+#   --gate quality|build|test|e2e|security|arch|a11y|mutation|contract|eval|verify|uat|all
 #                                            Which CI gate(s) to run (default: all)
 #   --base <ref>                             Diff base for --changed (default: origin/main, then main)
 #   --json                                   Emit machine-readable JSON summary on stdout
@@ -34,6 +35,7 @@
 #   arch     = architecture fitness gate (dependency-cruiser + ArchUnit)
 #   a11y     = accessibility E2E gate (apps/web Playwright a11y)
 #   mutation = mutation testing gate (Stryker + Pitest)
+#   contract = OpenAPI 3.1 sync + oasdiff breaking-change gate (RFC-0003 / ADR-0005)
 #   eval     = deterministic evaluation gate (@cmp/factory golden datasets)
 #   verify   = closed-loop factory verification gate (AGENTS.md, WCAG/PII, req-trace)
 #   uat      = spec-bound automated UAT against production entrypoints
@@ -48,7 +50,7 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ALL_STACKS=(pnpm-turborepo angular springboot android kmp ytm-menubar gov-org-chart)
+ALL_STACKS=(pnpm-turborepo gov-org-chart angular springboot android pocket-chef kmp ytm-menubar)
 
 GATE="all"
 BASE=""
@@ -64,6 +66,7 @@ usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed) MODE="changed" ;;
+    --staged) MODE="staged" ;;
     --all) MODE="all" ;;
     --stack) MODE="stack"; shift; SELECTED+=("${1:?--stack needs a name}") ;;
     --gate) shift; GATE="${1:?--gate needs a value}" ;;
@@ -77,13 +80,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$GATE" in
-  quality|build|test|security|arch|a11y|mutation|eval|verify|uat|all) ;;
+  quality|build|test|e2e|security|arch|a11y|mutation|contract|eval|verify|uat|all) ;;
   *) echo "Invalid --gate: $GATE" >&2; exit 2 ;;
 esac
 
 if [[ -z "$MODE" ]]; then
   case "$GATE" in
-    security|arch|a11y|mutation|eval|verify|uat) MODE="$GATE" ;;
+    security|arch|a11y|mutation|contract|eval|verify|uat) MODE="$GATE" ;;
     *) usage >&2; exit 2 ;;
   esac
 fi
@@ -169,22 +172,29 @@ pnpm_bin() {
 stack_dir() {
   case "$1" in
     pnpm-turborepo) echo "." ;;
+    gov-org-chart)  echo "apps/gov-org-chart" ;;
     angular)        echo "apps/pulse/web" ;;
     springboot)     echo "apps/pulse/backend" ;;
     android)        echo "apps/pulse" ;;
+    pocket-chef)    echo "apps/pocket-chef" ;;
     kmp)            echo "apps/pulse/kmp" ;;
     ytm-menubar)    echo "apps/ytm-menubar" ;;
-    gov-org-chart)  echo "apps/gov-org-chart" ;;
   esac
 }
 
 stack_cmd() { # stack gate
-  local pm
-  pm="$(pnpm_bin 2>/dev/null || echo pnpm)"
+  local pbin="pnpm"
+  if [[ "$1" == "pnpm-turborepo" ]]; then
+    pbin="$(pnpm_bin 2>/dev/null || echo pnpm)"
+  fi
   case "$1:$2" in
-    pnpm-turborepo:quality) echo "$pm run lint && $pm run typecheck" ;;
-    pnpm-turborepo:build)   echo "$pm run build" ;;
-    pnpm-turborepo:test)    echo "$pm run test" ;;
+    pnpm-turborepo:quality) echo "$pbin run lint && $pbin run typecheck" ;;
+    pnpm-turborepo:build)   echo "$pbin run build" ;;
+    pnpm-turborepo:test)    echo "$pbin run test" ;;
+    gov-org-chart:quality)  echo "npm run lint" ;;
+    gov-org-chart:build)    echo "npm run build" ;;
+    gov-org-chart:test)     echo "npm test" ;;
+    gov-org-chart:e2e)      echo "npm run test:e2e" ;;
     angular:quality)        echo "npm run lint && npm run typecheck" ;;
     angular:build)          echo "npm run build" ;;
     angular:test)           echo "npm test" ;;
@@ -194,15 +204,15 @@ stack_cmd() { # stack gate
     android:quality)        echo "./gradlew :app:lintDebug --stacktrace" ;;
     android:build)          echo "./gradlew :app:assembleDebug --stacktrace" ;;
     android:test)           echo "./gradlew :app:testDebugUnitTest --stacktrace" ;;
+    pocket-chef:quality)    echo "./gradlew :app:lintDebug --stacktrace" ;;
+    pocket-chef:build)      echo "./gradlew :app:assembleDebug --stacktrace" ;;
+    pocket-chef:test)       echo "./gradlew :app:testDebugUnitTest --stacktrace" ;;
     kmp:quality)            echo "./gradlew codeQuality --stacktrace" ;;
     kmp:build)              echo "./gradlew jvmJar compileProductionExecutableKotlinWasmJs --stacktrace" ;;
     kmp:test)               echo "./gradlew jvmTest --stacktrace" ;;
     ytm-menubar:quality)    echo "SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift build --build-system native" ;;
     ytm-menubar:build)      echo "SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift build --build-system native" ;;
     ytm-menubar:test)       echo "SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift test --build-system native -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks" ;;
-    gov-org-chart:quality)  echo "npm run lint && npm run typecheck" ;;
-    gov-org-chart:build)    echo "npm run build" ;;
-    gov-org-chart:test)     echo "npm test" ;;
   esac
 }
 
@@ -210,12 +220,17 @@ stack_cmd() { # stack gate
 stack_prereq() {
   case "$1" in
     pnpm-turborepo) pnpm_bin >/dev/null || { echo "pnpm or npx not found"; return 1; } ;;
-    angular)        command -v npm  >/dev/null || { echo "npm not found";  return 1; } ;;
+    angular)        command -v npm >/dev/null || { echo "npm not found"; return 1; } ;;
     springboot|kmp) command -v java >/dev/null || { echo "JDK not found";  return 1; } ;;
     android)
       command -v java >/dev/null || { echo "JDK not found"; return 1; }
       if [[ -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" && ! -f apps/pulse/local.properties ]]; then
         echo "Android SDK not found (set ANDROID_HOME or apps/pulse/local.properties)"; return 1
+      fi ;;
+    pocket-chef)
+      command -v java >/dev/null || { echo "JDK not found"; return 1; }
+      if [[ -z "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" && ! -f apps/pocket-chef/local.properties ]]; then
+        echo "Android SDK not found (set ANDROID_HOME or apps/pocket-chef/local.properties)"; return 1
       fi ;;
     ytm-menubar)
       command -v swift >/dev/null || { echo "swift not found"; return 1; }
@@ -236,25 +251,36 @@ stack_install() {
   local pm
   pm="$(pnpm_bin 2>/dev/null || echo pnpm)"
   case "$1" in
-    pnpm-turborepo) [[ -d node_modules ]] || $pm install --frozen-lockfile ;;
-    angular)        [[ -d node_modules ]] || npm ci ;;
-    gov-org-chart)  [[ -d node_modules ]] || npm install ;;
+    pnpm-turborepo) [[ -d node_modules ]] || eval "$pm install --frozen-lockfile" ;;
+    gov-org-chart)
+      if [[ -d node_modules ]]; then return 0
+      elif [[ -f package-lock.json ]]; then npm ci
+      else ( cd ../.. && eval "$pm install --frozen-lockfile" )
+      fi ;;
+    angular) [[ -d node_modules ]] || npm ci ;;
   esac
 }
 
 # Map a changed path to the stack(s) it affects.
 path_to_stacks() {
   case "$1" in
-    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|mise.toml|apps/web/*|packages/*|tools/*|uat/*|.github/workflows/ci-stack-pnpm-turborepo.yml|.github/workflows/uat.yml)
+    packages/exp-feedback-*/*)
+      echo pnpm-turborepo gov-org-chart ;;
+    apps/gov-org-chart/*)
+      echo gov-org-chart ;;
+    package.json|pnpm-lock.yaml|pnpm-workspace.yaml|turbo.json|.nvmrc|.node-version|mise.toml|apps/web/*|apps/exp-*/*|apps/pocket-chef-api/*|packages/*|tools/*|uat/*|.github/workflows/ci-stack-pnpm-turborepo.yml|.github/workflows/uat.yml)
       echo pnpm-turborepo ;;
-    apps/gov-org-chart/*) echo gov-org-chart ;;
     apps/pulse/web/*|.github/workflows/ci-stack-angular.yml) echo angular ;;
+    build-logic/*|gradle/libs.versions.toml)
+      echo springboot; echo kmp; echo android; echo pocket-chef ;;
     apps/pulse/backend/*|.github/workflows/ci-stack-springboot-java.yml) echo springboot ;;
     apps/pulse/kmp/*|.github/workflows/ci-stack-kmp-multiplatform.yml) echo kmp ;;
-    apps/pulse/app/*|apps/pulse/gradle/*|apps/pulse/build.gradle.kts|apps/pulse/settings.gradle.kts|apps/pulse/gradle.properties|apps/pulse/gradlew*|.github/workflows/ci-stack-android-kotlin.yml)
+    apps/pulse/contracts/*|scripts/api-contract.sh|.github/workflows/ci-contract-pulse-api.yml) echo "springboot angular kmp" ;;
+    apps/pulse/app/*|apps/pulse/google-auth/*|apps/pulse/gradle/*|apps/pulse/build.gradle.kts|apps/pulse/settings.gradle.kts|apps/pulse/gradle.properties|apps/pulse/gradlew*|.github/workflows/ci-stack-android-kotlin.yml)
       echo android ;;
+    apps/pocket-chef/*) echo pocket-chef ;;
     apps/ytm-menubar/*) echo ytm-menubar ;;
-    .github/workflows/reusable-*|.github/scripts/*|scripts/check.sh) echo "${ALL_STACKS[@]}" ;;
+    .github/workflows/ci.yml|.github/ci-projects.json|.github/workflows/reusable-*|.github/scripts/*|scripts/check.sh) echo "${ALL_STACKS[@]}" ;;
   esac
 }
 
@@ -288,17 +314,24 @@ ensure_node_workspace_ready() {
   return 0
 }
 
+staged_files() {
+  git diff --cached --name-only --diff-filter=ACMR | sort -u
+}
+
 # --- resolve selection -------------------------------------------------------
 case "$MODE" in
   list)
     for s in "${ALL_STACKS[@]}"; do
       echo "[$s] (cd $(stack_dir "$s"))"
-      for g in quality build test; do echo "  $g: $(stack_cmd "$s" "$g")"; done
+      for g in quality build test e2e; do
+        c="$(stack_cmd "$s" "$g" || true)"
+        [[ -n "$c" ]] && echo "  $g: $c"
+      done
     done
     exit 0 ;;
   all) SELECTED=("${ALL_STACKS[@]}") ;;
-  security|arch|a11y|mutation|eval|verify|uat) SELECTED=() ;;
-  changed)
+  security|arch|a11y|mutation|contract|eval|verify|uat) SELECTED=() ;;
+  changed|staged)
     seen_list=""
     while IFS= read -r f; do
       [[ -z "$f" ]] && continue
@@ -308,18 +341,18 @@ case "$MODE" in
           *) seen_list="$seen_list $s" ;;
         esac
       done
-    done < <(changed_files)
+    done < <([[ "$MODE" == "staged" ]] && staged_files || changed_files)
     for s in "${ALL_STACKS[@]}"; do
       case " $seen_list " in
         *" $s "*) SELECTED+=("$s") ;;
       esac
     done
-    if [[ ${#SELECTED[@]} -eq 0 && "$GATE" != "security" && "$GATE" != "arch" && "$GATE" != "a11y" && "$GATE" != "mutation" && "$GATE" != "eval" && "$GATE" != "verify" && "$GATE" != "uat" ]]; then
-      record_result "SKIP" "changed" "no stack-affecting changes"
+    if [[ ${#SELECTED[@]} -eq 0 && "$GATE" != "security" && "$GATE" != "arch" && "$GATE" != "a11y" && "$GATE" != "mutation" && "$GATE" != "contract" && "$GATE" != "eval" && "$GATE" != "verify" && "$GATE" != "uat" ]]; then
+      record_result "SKIP" "$MODE" "no stack-affecting changes"
       if [[ "$JSON_OUT" -eq 1 ]]; then
-        emit_summary "✓ No stack-affecting changes; nothing to check." ""
+        emit_summary "✓ No stack-affecting changes ($MODE); nothing to check." ""
       else
-        echo "✓ No stack-affecting changes; nothing to check."
+        echo "✓ No stack-affecting changes ($MODE); nothing to check."
       fi
       exit 0
     fi ;;
@@ -549,6 +582,37 @@ if [[ "$GATE" == "uat" ]]; then
   exit $FAILED
 fi
 
+if [[ "$GATE" == "contract" ]]; then
+  echo "Gate: contract (OpenAPI 3.1 sync + oasdiff breaking-change check)"
+  RESULTS=(); FAILED=0
+
+  if [[ ! -f "scripts/api-contract.sh" ]]; then
+    echo "✗ [contract:sync] scripts/api-contract.sh not found"
+    RESULTS+=("FAIL  contract:sync  (script missing)"); FAILED=1
+  else
+    start=$SECONDS
+    echo; echo "━━ [contract] /bin/bash scripts/api-contract.sh check"
+    if /bin/bash scripts/api-contract.sh check; then
+      RESULTS+=("PASS  contract:sync-check  ($((SECONDS - start))s)")
+    else
+      RESULTS+=("FAIL  contract:sync-check  ($((SECONDS - start))s)"); FAILED=1
+    fi
+
+    start=$SECONDS
+    echo; echo "━━ [contract] /bin/bash scripts/api-contract.sh breaking"
+    if /bin/bash scripts/api-contract.sh breaking; then
+      RESULTS+=("PASS  contract:oasdiff-breaking  ($((SECONDS - start))s)")
+    else
+      RESULTS+=("FAIL  contract:oasdiff-breaking  ($((SECONDS - start))s)"); FAILED=1
+    fi
+  fi
+
+  echo; echo "══════════ Summary ══════════"
+  printf '%s\n' "${RESULTS[@]}"
+  [[ $FAILED -eq 0 ]] && echo "✓ Contract gate passed." || echo "✗ Contract gate failed."
+  exit $FAILED
+fi
+
 if [[ "$GATE" == "all" ]]; then GATES=(quality build test); else GATES=("$GATE"); fi
 
 # --- run ---------------------------------------------------------------------
@@ -568,7 +632,12 @@ for s in "${SELECTED[@]}"; do
     record_result "FAIL" "$s" "dependency install"; FAILED=1; continue
   fi
   for g in "${GATES[@]}"; do
-    cmd="$(stack_cmd "$s" "$g")"
+    cmd="$(stack_cmd "$s" "$g" || true)"
+    if [[ -z "$cmd" ]]; then
+      log "⚠ [$s] gate:$g skipped: no $g command configured"
+      record_result "SKIP" "$s:$g" "no command configured"
+      continue
+    fi
     log ""; log "━━ [$s] gate:$g → (cd $dir) $cmd"
     start=$SECONDS
     if ( cd "$dir" && run_step_cmd bash -c "$cmd" ); then

@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("../../build-logic")
     repositories {
         google {
             content {
@@ -17,7 +18,12 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
     }
+    versionCatalogs {
+        create("libs") {
+            from(files("../../gradle/libs.versions.toml"))
+        }
+    }
 }
 
 rootProject.name = "PulseAccountability"
-include(":app")
+include(":app", ":google-auth")

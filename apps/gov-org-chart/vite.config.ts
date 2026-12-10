@@ -10,6 +10,10 @@ export default defineConfig({
         target: 'http://localhost:3001',
         changeOrigin: true,
       },
+      '/__feedback': {
+        target: process.env.FEEDBACK_RUNTIME_URL ?? 'http://localhost:3001',
+        changeOrigin: true,
+      },
     },
   },
   build: {

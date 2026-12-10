@@ -3,6 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  formatCodemodReportMarkdown,
+  runBoundedCodemodLoop,
+} from "./codemod-loop.js";
+import {
   generateApp,
   generateSlice,
   type FactoryStack,
@@ -24,7 +28,8 @@ Commands:
   gen:slice <app> <slice>                               Scaffold a vertical slice in apps/<app>
   verify [--target=<pkg>] [--json]                      Run factory guardrails, WCAG/Zero-PII, and test gates
   plan:critic <file> [--json]                           Audit a plan/spec for completeness and risk escalation
-  scorecard [--json] [--write]                          Generate engineering & release readiness scorecard
+  scorecard [--json] [--write] [--check]                Generate engineering & release readiness scorecard (--check fails on red capabilities)
+  codemod:loop --scope=<path[,path2]> [options]         Run bounded agentic codemod loop (RFC-0005 / STE-66)
   uat [--manifest=<path>] [--spec=<path>] [--surface=<name>] [--dry-run] [--json]
                                                         Run spec-bound automated UAT against production entrypoints
 `);
@@ -161,6 +166,7 @@ export function runCli(rawArgv: string[]): number {
       const rootDir = readFlagValue(rest, "--root") ?? process.cwd();
       const json = rest.includes("--json");
       const write = rest.includes("--write");
+      const check = rest.includes("--check");
       const report = generateScorecard(rootDir);
 
       if (write) {
@@ -186,7 +192,54 @@ export function runCli(rawArgv: string[]): number {
       } else {
         console.log(formatScorecardTable(report));
       }
+      if (check) {
+        const allPassed = Object.values(report.capabilities).every(
+          (cap) => cap.passed,
+        );
+        return allPassed ? 0 : 1;
+      }
       return 0;
+    }
+
+    if (command === "codemod:loop") {
+      const rawScope = readFlagValue(rest, "--scope");
+      const scopes = (rawScope ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (scopes.length === 0) {
+        console.error(
+          "Error: codemod:loop requires --scope=<path[,path2]> (e.g. --scope=packages/utils).",
+        );
+        printUsage();
+        return 1;
+      }
+      const rootDir = readFlagValue(rest, "--root") ?? process.cwd();
+      const maxAttemptsRaw = readFlagValue(rest, "--max-attempts");
+      const maxFilesRaw = readFlagValue(rest, "--max-files");
+      const allowModerateBlastRadius = rest.includes("--allow-moderate");
+      const autoRollback = !rest.includes("--no-rollback");
+      const json = rest.includes("--json");
+
+      const result = runBoundedCodemodLoop({
+        rootDir,
+        scopes,
+        maxAttempts: maxAttemptsRaw
+          ? Number.parseInt(maxAttemptsRaw, 10)
+          : undefined,
+        maxTouchedFiles: maxFilesRaw
+          ? Number.parseInt(maxFilesRaw, 10)
+          : undefined,
+        allowModerateBlastRadius,
+        autoRollback,
+      });
+
+      if (json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(formatCodemodReportMarkdown(result));
+      }
+      return result.passed ? 0 : 1;
     }
 
     console.error(`Unknown command: ${command}`);

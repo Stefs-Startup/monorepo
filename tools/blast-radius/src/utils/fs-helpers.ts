@@ -4,6 +4,7 @@ import { isIgnoredRepoPath, toPosixPath } from "./git.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
+  ".claude",
   ".gradle",
   ".idea",
   ".turbo",
