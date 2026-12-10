@@ -7,6 +7,7 @@ import {
   evaluateToolchainParity,
   extractRepoToolchainPins,
   normalizeMajorVersion,
+  parseMiseTasks,
   parseMiseToml,
   runToolchainParityCli,
 } from "./check-toolchain-parity.mjs";
@@ -26,6 +27,24 @@ function writeRepoFixture(rootDir, overrides = {}) {
       "",
       "[tasks.bootstrap]",
       'run = "./scripts/bootstrap.sh"',
+      "",
+      '[tasks."validate:parity"]',
+      'run = "node scripts/check-toolchain-parity.mjs"',
+      "",
+      '[tasks."validate:changed"]',
+      'run = "./scripts/check.sh --changed"',
+      "",
+      '[tasks."validate:quality"]',
+      'run = "./scripts/check.sh --changed --gate quality"',
+      "",
+      '[tasks."eval:factory"]',
+      'run = "./scripts/check.sh --gate eval"',
+      "",
+      "[tasks.uat]",
+      'run = "./scripts/check.sh --gate uat"',
+      "",
+      '[tasks."uat:ci"]',
+      'run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json"',
     ].join("\n"),
     ".nvmrc": "20\n",
     ".node-version": "20\n",
@@ -33,6 +52,9 @@ function writeRepoFixture(rootDir, overrides = {}) {
       name: "fixture-root",
       packageManager: "pnpm@9.12.3",
     }),
+    "scripts/bootstrap.sh": "#!/usr/bin/env bash\n",
+    "scripts/check.sh": "#!/usr/bin/env bash\n",
+    "scripts/check-toolchain-parity.mjs": "// parity\n",
     "apps/pulse/backend/build.gradle.kts":
       "java {\n  toolchain {\n    languageVersion = JavaLanguageVersion.of(21)\n  }\n}\n",
     "apps/pulse/kmp/build.gradle.kts": "kotlin {\n  jvmToolchain(17)\n}\n",
@@ -187,4 +209,47 @@ test("runToolchainParityCli handles --json, --help, pass, and drift failure exit
     assert.equal(runToolchainParityCli([`--root=${tmpDir}`]), 1);
     assert.equal(runToolchainParityCli([`--root=${tmpDir}`, "--json"]), 1);
   });
+});
+
+test("parseMiseTasks and evaluateToolchainParity verify required mise tasks and script paths", () => {
+  const parsed = parseMiseTasks(`
+[tools]
+node = "20"
+
+[tasks.bootstrap]
+description = "Bootstrap"
+run = "./scripts/bootstrap.sh"
+
+[tasks."validate:parity"]
+description = "Parity"
+run = "node scripts/check-toolchain-parity.mjs"
+
+[tasks.parity]
+depends = ["validate:parity"]
+`);
+  assert.equal(parsed.bootstrap.run, "./scripts/bootstrap.sh");
+  assert.equal(parsed["validate:parity"].run, "node scripts/check-toolchain-parity.mjs");
+  assert.deepEqual(parsed.parity.depends, ["validate:parity"]);
+
+  withTempFixture(
+    {
+      "mise.toml": [
+        "[tools]",
+        'node = "20"',
+        'pnpm = "9.12.3"',
+        'java = "temurin-21"',
+        "[env]",
+        'ANDROID_COMPILE_SDK = "35"',
+        'KMP_JVM_TOOLCHAIN = "17"',
+        "[tasks.bootstrap]",
+        'run = "./scripts/nonexistent.sh"',
+      ].join("\n"),
+    },
+    (tmpDir) => {
+      const report = evaluateToolchainParity(tmpDir);
+      assert.equal(report.passed, false);
+      assert.ok(report.mismatches.some((m) => m.includes("validate:parity")));
+      assert.ok(report.mismatches.some((m) => m.includes("scripts/nonexistent.sh")));
+    },
+  );
 });

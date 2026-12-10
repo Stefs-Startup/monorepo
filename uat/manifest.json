@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "name": "Monorepo Core Automated UAT",
+  "scenarios": [
+    {
+      "id": "UAT-TOOLCHAIN-001",
+      "title": "Toolchain and mise.toml task-contract parity passes",
+      "surface": "toolchain",
+      "entrypoint": "scripts/check-toolchain-parity.mjs",
+      "requirements": ["UAT-TOOLCHAIN-PARITY"],
+      "type": "command",
+      "command": "node scripts/check-toolchain-parity.mjs --json",
+      "expectExitCode": 0,
+      "expectJsonPath": {
+        "passed": true
+      },
+      "tags": ["fast", "parity", "ci"]
+    },
+    {
+      "id": "UAT-DISCOVERY-001",
+      "title": "CI project discovery resolves Gradle and Node stacks",
+      "surface": "ci",
+      "entrypoint": ".github/scripts/discover_projects.py",
+      "requirements": ["UAT-CI-DISCOVERY"],
+      "type": "command",
+      "command": "python3 .github/scripts/discover_projects.py",
+      "expectExitCode": 0,
+      "expectStdoutIncludes": ["reusable-gradle", "reusable-node"],
+      "tags": ["fast", "ci"]
+    },
+    {
+      "id": "UAT-FACTORY-001",
+      "title": "Factory slice verification passes for @cmp/web",
+      "surface": "factory",
+      "entrypoint": "packages/factory/dist/src/cli.js",
+      "requirements": ["UAT-FACTORY-VERIFY"],
+      "type": "command",
+      "command": "node packages/factory/dist/src/cli.js verify --target=@cmp/web --json",
+      "expectExitCode": 0,
+      "expectJsonPath": {
+        "passed": true
+      },
+      "tags": ["factory", "ci"]
+    },
+    {
+      "id": "UAT-FACTORY-002",
+      "title": "Release readiness scorecard CLI emits overallScore JSON",
+      "surface": "factory",
+      "entrypoint": "packages/factory/dist/src/cli.js",
+      "requirements": ["UAT-FACTORY-SCORECARD"],
+      "type": "command",
+      "command": "node packages/factory/dist/src/cli.js scorecard --json",
+      "expectExitCode": 0,
+      "expectStdoutIncludes": ["overallScore"],
+      "tags": ["factory", "ci"]
+    },
+    {
+      "id": "UAT-WEB-001",
+      "title": "Live @cmp/web server responds HTTP 200 with accessible Focus Horizon landmark",
+      "surface": "web",
+      "entrypoint": "apps/web/e2e/server.mjs",
+      "requirements": ["UAT-WEB-LIVE-SERVER"],
+      "type": "http",
+      "setupServer": {
+        "command": "node apps/web/e2e/server.mjs",
+        "readyUrl": "http://127.0.0.1:4199/",
+        "readyStatus": 200,
+        "readyTimeoutMs": 10000,
+        "env": {
+          "PORT": "4199",
+          "HOST": "127.0.0.1"
+        }
+      },
+      "http": {
+        "url": "http://127.0.0.1:4199/",
+        "method": "GET",
+        "expectStatus": 200,
+        "expectBodyIncludes": [
+          "@cmp/web — Focus Horizon",
+          "Skip to main content",
+          "main-content"
+        ]
+      },
+      "tags": ["web", "http", "ci"]
+    }
+  ]
+}

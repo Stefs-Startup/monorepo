@@ -1,0 +1,93 @@
+name: "Automated UAT & Evaluation Gate"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      surface:
+        description: "Optional UAT surface filter (e.g. web, factory, toolchain, ci)"
+        type: string
+        required: false
+        default: ""
+      spec_path:
+        description: "Optional Markdown spec path for REQ-*/UAT-* coverage validation"
+        type: string
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  uat-and-eval:
+    name: "Evaluation & Spec-Bound UAT"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Verify toolchain and mise.toml task parity
+        run: node scripts/check-toolchain-parity.mjs
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @cmp/factory and @cmp/web production entrypoints
+        run: pnpm --filter @cmp/factory... --filter @cmp/web... build
+
+      - name: Run @cmp/factory golden-dataset evaluation suite
+        run: pnpm --filter @cmp/factory run eval
+
+      - name: Execute automated UAT manifest
+        env:
+          INPUT_SURFACE: ${{ inputs.surface }}
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+        run: |
+          args=(--manifest=uat/manifest.json --out=uat-report.json --md-out=uat-report.md)
+          if [ -n "$INPUT_SURFACE" ]; then
+            args+=(--surface="$INPUT_SURFACE")
+          fi
+          if [ -n "$INPUT_SPEC_PATH" ]; then
+            args+=(--spec="$INPUT_SPEC_PATH")
+          fi
+          node packages/factory/dist/src/cli.js uat "${args[@]}"
+
+      - name: Publish UAT report to step summary
+        if: always()
+        run: |
+          if [ -f uat-report.md ]; then
+            cat uat-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload UAT report artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uat-report
+          path: |
+            uat-report.json
+            uat-report.md
+          retention-days: 14

@@ -32,6 +32,7 @@ on:
       - "apps/web/**"
       - "packages/**"
       - "tools/**"
+      - "uat/**"
       - ".github/workflows/ci-stack-pnpm-turborepo.yml"
   pull_request:
     branches:
@@ -46,6 +47,7 @@ on:
       - "apps/web/**"
       - "packages/**"
       - "tools/**"
+      - "uat/**"
       - ".github/workflows/ci-stack-pnpm-turborepo.yml"
   merge_group:
   workflow_dispatch:

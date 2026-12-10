@@ -13,6 +13,7 @@ import {
   formatScorecardTable,
   generateScorecard,
 } from "./scorecard.js";
+import { runUatCli } from "./uat-cli.js";
 import { verifyWorkspace } from "./verify.js";
 
 function printUsage(): void {
@@ -24,6 +25,8 @@ Commands:
   verify [--target=<pkg>] [--json]                      Run factory guardrails, WCAG/Zero-PII, and test gates
   plan:critic <file> [--json]                           Audit a plan/spec for completeness and risk escalation
   scorecard [--json] [--write]                          Generate engineering & release readiness scorecard
+  uat [--manifest=<path>] [--spec=<path>] [--surface=<name>] [--dry-run] [--json]
+                                                        Run spec-bound automated UAT against production entrypoints
 `);
 }
 
@@ -210,5 +213,13 @@ function isExecutedDirectly(): boolean {
 }
 
 if (isExecutedDirectly()) {
-  process.exitCode = runCli(process.argv.slice(2));
+  const rawArgv = process.argv.slice(2);
+  const argv = rawArgv[0] === "--" ? rawArgv.slice(1) : rawArgv;
+  if (argv[0] === "uat") {
+    runUatCli(argv.slice(1)).then((code) => {
+      process.exitCode = code;
+    });
+  } else {
+    process.exitCode = runCli(rawArgv);
+  }
 }

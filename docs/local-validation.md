@@ -23,6 +23,7 @@ scripts/check.sh --list      # show the exact command behind every stack/gate
 | `android` | `apps/pulse` | `./gradlew :app:lintDebug` | `./gradlew :app:assembleDebug` | `./gradlew :app:testDebugUnitTest` |
 | `kmp` | `apps/pulse/kmp` | `./gradlew codeQuality` | `./gradlew jvmJar compileProductionExecutableKotlinWasmJs` | `./gradlew jvmTest` |
 | `ytm-menubar` | `apps/ytm-menubar` | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift build --build-system native` (`MacOSX26.5.sdk`) | `swift test --build-system native` (with `Testing.framework` `-F` flags) |
+| `gov-org-chart` | `apps/gov-org-chart` | `npm run lint && npm run typecheck` | `npm run build` | `npm test` (Node 22+) |
 
 `pnpm-turborepo` covers `apps/web`, `packages/*`, and `tools/*` (`@cmp/blast-radius`, `@cmp/blast-radius-ui`). `scripts/check.sh --changed` maps changes under `tools/*` to `pnpm-turborepo`, matching `.github/workflows/ci-stack-pnpm-turborepo.yml`.
 
@@ -36,6 +37,9 @@ Gate 4 (Release Readiness Scorecard) only aggregates Gates 1-3, so it has no loc
 | `arch` | JS/TS & JVM | `dependency-cruiser` (JS/TS module boundaries) / ArchUnit (`./gradlew test`) | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
 | `a11y` | `apps/web` | Playwright + `@axe-core/playwright` (`test:a11y`, WCAG 2.2 AA) | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
 | `mutation` | JS/TS & JVM | Stryker (`stryker.config.mjs`) / PITest | `SKIP` (or `FAIL` with `CHECK_STRICT=1`) |
+| `eval` | `@cmp/factory` | Golden-dataset evaluation (`plan-critic.eval.test.ts`) | Fails if Node/pnpm unavailable |
+| `verify` | Workspace | `@cmp/factory` guardrails, WCAG/Zero-PII self-test, `REQ-*` traceability | Fails if Node/pnpm unavailable |
+| `uat` | Repo-wide | Spec-bound automated UAT (`uat/manifest.json` against production entrypoints) | Fails if any probe or coverage fails |
 
 Example:
 
@@ -44,7 +48,40 @@ scripts/check.sh --gate security
 scripts/check.sh --gate arch
 scripts/check.sh --gate a11y
 scripts/check.sh --gate mutation
+scripts/check.sh --gate eval --json
+scripts/check.sh --gate verify --json
+scripts/check.sh --gate uat --json
 ```
+
+## `mise.toml` Task Hierarchy (`validate:*`, `eval:*`, `uat:*`)
+
+`mise.toml` groups local, sandbox, and CI commands into three composable namespaces (verified by `node scripts/check-toolchain-parity.mjs`):
+
+| Namespace | Tasks | Purpose |
+| :--- | :--- | :--- |
+| `validate:*` | `validate:parity`, `validate:discover`, `validate:changed`, `validate:quality`, `validate:build`, `validate:test`, `validate:arch`, `validate:security`, `validate:a11y`, `validate:slice`, `validate:all` | 1:1 local parity with `scripts/check.sh` and GitHub Actions CI gates. |
+| `eval:*` | `eval:factory`, `eval:scorecard`, `eval:spec`, `eval:critic` | Deterministic evaluation suites, release-readiness scorecard, and spec/plan critics. |
+| `uat:*` | `uat`, `uat:dry-run`, `uat:web`, `uat:factory`, `uat:ci` | Automated UAT against production entrypoints (`uat/manifest.json`) with JSON/Markdown reports. |
+
+Legacy aliases `mise run parity`, `mise run discover`, and `mise run check` remain supported.
+
+## Spec-Bound Automated UAT (`uat/manifest.json`)
+
+Tasks described in Markdown specs (`REQ-*` / `UAT-*` acceptance criteria) can be evaluated directly against real production entrypoints via `@cmp/factory`:
+
+```bash
+# Dry-run: validate manifest schema and spec requirement coverage without executing probes
+node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --spec=path/to/spec.md --dry-run --json
+
+# Run all or surface-scoped UAT probes and emit JSON + Markdown reports
+node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --out=uat-report.json --md-out=uat-report.md
+node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --surface=web
+```
+
+- **`command` probes** run real CLI/binary commands and assert exit codes, stdout substrings, and JSON dot-paths (`expectJsonPath`).
+- **`http` probes** optionally boot `setupServer`, poll `readyUrl`, assert HTTP status/body substrings, and tear down the server process tree cleanly.
+- **`manual` probes** emit `MANUAL_REQUIRED` and a `NEEDS_HUMAN_UAT` verdict (exit `0` by default, or exit `2` with `--strict-manual`) so human-only steps are never reported as automated passes.
+- In CI, [`.github/workflows/uat.yml`](../.github/workflows/uat.yml) runs `check-toolchain-parity.mjs`, `@cmp/factory` evals, and `uat/manifest.json`, publishing the Markdown report to `$GITHUB_STEP_SUMMARY` and uploading `uat-report.json` / `uat-report.md`.
 
 ## Git hooks (Lefthook)
 

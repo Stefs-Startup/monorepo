@@ -1,4 +1,5 @@
-# Single source of truth for local, agent-sandbox, and CI toolchain pins (STE-53).
+# Single source of truth for local, agent-sandbox, and CI toolchain pins (STE-53)
+# and structured validation / evaluation / automated UAT tasks.
 # Verified for drift against .nvmrc, package.json, Gradle builds, and CI workflows
 # via: node scripts/check-toolchain-parity.mjs
 
@@ -11,18 +12,113 @@ java = "temurin-21"
 ANDROID_COMPILE_SDK = "35"
 KMP_JVM_TOOLCHAIN = "17"
 
+# -----------------------------------------------------------------------------
+# Bootstrap & Environment
+# -----------------------------------------------------------------------------
 [tasks.bootstrap]
 description = "Bootstrap a fresh worktree or agent sandbox non-interactively"
 run = "./scripts/bootstrap.sh"
 
-[tasks.parity]
-description = "Verify mise.toml toolchain pins match CI, Node, and Gradle configs"
+# -----------------------------------------------------------------------------
+# Validation (1:1 parity with scripts/check.sh & GitHub Actions CI)
+# -----------------------------------------------------------------------------
+[tasks."validate:parity"]
+description = "Verify mise.toml toolchain and task parity against CI, Node, and Gradle configs"
 run = "node scripts/check-toolchain-parity.mjs"
 
-[tasks.discover]
+[tasks."validate:discover"]
 description = "Run CI project discovery"
 run = "python3 .github/scripts/discover_projects.py"
 
-[tasks.check]
-description = "Run CI-parity validation for changed stacks"
+[tasks."validate:changed"]
+description = "Run CI-parity validation (quality, build, test) for changed stacks"
 run = "./scripts/check.sh --changed"
+
+[tasks."validate:quality"]
+description = "Run Gate 1 (quality) for changed stacks"
+run = "./scripts/check.sh --changed --gate quality"
+
+[tasks."validate:build"]
+description = "Run Gate 2 (build) for changed stacks"
+run = "./scripts/check.sh --changed --gate build"
+
+[tasks."validate:test"]
+description = "Run Gate 3 (test) for changed stacks"
+run = "./scripts/check.sh --changed --gate test"
+
+[tasks."validate:arch"]
+description = "Run architecture boundary gate (dependency-cruiser + ArchUnit)"
+run = "./scripts/check.sh --gate arch"
+
+[tasks."validate:security"]
+description = "Run repo-wide security gate (gitleaks + osv-scanner)"
+run = "./scripts/check.sh --gate security"
+
+[tasks."validate:a11y"]
+description = "Run WCAG 2.2 AA Playwright accessibility gate"
+run = "./scripts/check.sh --gate a11y"
+
+[tasks."validate:slice"]
+description = "Run @cmp/factory workspace & slice verification gate"
+run = "./scripts/check.sh --gate verify"
+
+[tasks."validate:all"]
+description = "Run every CI gate across every stack"
+run = "./scripts/check.sh --all"
+
+# -----------------------------------------------------------------------------
+# Evaluation (Golden datasets, spec readiness, plan critic & scorecard)
+# -----------------------------------------------------------------------------
+[tasks."eval:factory"]
+description = "Run deterministic @cmp/factory golden-dataset evaluation tests"
+run = "./scripts/check.sh --gate eval"
+
+[tasks."eval:scorecard"]
+description = "Generate the 10-capability engineering & release readiness scorecard"
+run = "node packages/factory/dist/src/cli.js scorecard"
+
+[tasks."eval:spec"]
+description = "Validate a Markdown task spec against the agent-ready 4-section contract"
+run = "node packages/factory/dist/src/agent-ready-spec-cli.js"
+
+[tasks."eval:critic"]
+description = "Audit a plan or spec with the deterministic planning critic"
+run = "node packages/factory/dist/src/cli.js plan:critic"
+
+# -----------------------------------------------------------------------------
+# Automated UAT (Spec-bound production-entrypoint checks)
+# -----------------------------------------------------------------------------
+[tasks.uat]
+description = "Run full automated UAT suite against production entrypoints"
+run = "./scripts/check.sh --gate uat"
+
+[tasks."uat:dry-run"]
+description = "Validate UAT manifest contract and spec traceability without executing probes"
+run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --dry-run"
+
+[tasks."uat:web"]
+description = "Run automated UAT scenarios for the web surface"
+run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --surface=web"
+
+[tasks."uat:factory"]
+description = "Run automated UAT scenarios for the factory surface"
+run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --surface=factory"
+
+[tasks."uat:ci"]
+description = "Run full automated UAT suite and emit JSON + Markdown reports for CI"
+run = "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --out=uat-report.json --md-out=uat-report.md"
+
+# -----------------------------------------------------------------------------
+# Backwards-compatible aliases
+# -----------------------------------------------------------------------------
+[tasks.parity]
+description = "Alias for validate:parity"
+depends = ["validate:parity"]
+
+[tasks.discover]
+description = "Alias for validate:discover"
+depends = ["validate:discover"]
+
+[tasks.check]
+description = "Alias for validate:changed"
+depends = ["validate:changed"]

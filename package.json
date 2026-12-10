@@ -25,6 +25,10 @@
     "mutation:test": "npx --yes @stryker-mutator/core run",
     "check": "scripts/check.sh --changed",
     "check:all": "scripts/check.sh --all",
+    "validate:parity": "node scripts/check-toolchain-parity.mjs",
+    "eval:factory": "pnpm --filter @cmp/factory run eval",
+    "uat": "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json",
+    "uat:dry-run": "node packages/factory/dist/src/cli.js uat --manifest=uat/manifest.json --dry-run",
     "prepare": "lefthook install"
   },
   "devDependencies": {

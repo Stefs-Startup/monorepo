@@ -7,4 +7,6 @@ export * from "./pr-guard-github.js";
 export * from "./pr-guard-policy.js";
 export * from "./req-trace.js";
 export * from "./scorecard.js";
+export * from "./uat-cli.js";
+export * from "./uat.js";
 export * from "./verify.js";

@@ -31,6 +31,9 @@ packages:
   - 'apps/*'
   - '!apps/pulse'
   - '!apps/pulse/**'
+  # Standalone Node 22+ app built via npm (avoids workspace:* and Node 20 lockfile)
+  - '!apps/gov-org-chart'
+  - '!apps/gov-org-chart/**'
 
   # Shared libraries consumed by apps and other packages.
   # Examples: ui components, utility functions, shared types, config presets.

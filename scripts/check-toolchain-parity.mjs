@@ -34,6 +34,40 @@ function parseTomlScalar(rawValue) {
   return trimmed;
 }
 
+export const REQUIRED_MISE_TASKS = [
+  "bootstrap",
+  "validate:parity",
+  "validate:changed",
+  "validate:quality",
+  "eval:factory",
+  "uat",
+  "uat:ci",
+];
+
+function unquoteTomlKey(rawKey) {
+  const trimmed = rawKey.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseTomlStringArray(rawValue) {
+  const trimmed = rawValue.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
+    return [];
+  }
+  const inner = trimmed.slice(1, -1);
+  const items = [];
+  for (const match of inner.matchAll(/["']([^"']+)["']/g)) {
+    items.push(match[1]);
+  }
+  return items;
+}
+
 /**
  * Parses `[tools]` and `[env]` key-value entries from a `mise.toml` manifest.
  */
@@ -72,6 +106,65 @@ export function parseMiseToml(content) {
 }
 
 /**
+ * Parses `[tasks.<name>]` and `[tasks."<name>"]` blocks from a `mise.toml` manifest.
+ */
+export function parseMiseTasks(content) {
+  const tasks = {};
+  let currentTask = null;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    const sectionMatch = line.match(/^\[([^\]]+)\]$/);
+    if (sectionMatch) {
+      const sectionName = sectionMatch[1].trim();
+      if (sectionName.startsWith("tasks.")) {
+        const taskName = unquoteTomlKey(sectionName.slice("tasks.".length));
+        currentTask = taskName || null;
+        if (currentTask && !tasks[currentTask]) {
+          tasks[currentTask] = {};
+        }
+      } else {
+        currentTask = null;
+      }
+      continue;
+    }
+    if (!currentTask) {
+      continue;
+    }
+    const eqIdx = line.indexOf("=");
+    if (eqIdx === -1) {
+      continue;
+    }
+    const key = line.slice(0, eqIdx).trim();
+    const rawVal = line.slice(eqIdx + 1).trim();
+    if (key === "depends") {
+      tasks[currentTask].depends = parseTomlStringArray(rawVal);
+    } else if (key === "description" || key === "run") {
+      tasks[currentTask][key] = parseTomlScalar(rawVal);
+    }
+  }
+
+  return tasks;
+}
+
+function extractLocalScriptRefs(runCommand) {
+  if (!runCommand) {
+    return [];
+  }
+  const refs = new Set();
+  const pattern =
+    /(?:^|[\s"'=])((?:\.\/)?(?:scripts|\.github\/scripts)\/[A-Za-z0-9._/-]+\.(?:sh|mjs|js|py))\b/g;
+  for (const match of runCommand.matchAll(pattern)) {
+    const normalized = match[1].replace(/^\.\//, "");
+    refs.add(normalized);
+  }
+  return [...refs];
+}
+
+/**
  * Extracts the leading integer major version from strings like `temurin-21`, `v20.18.0`, or `17`.
  */
 export function normalizeMajorVersion(raw) {
@@ -107,6 +200,7 @@ function extractWorkflowJavaVersions(workflowText) {
 export function extractRepoToolchainPins(rootDir) {
   const miseContent = readOptionalText(path.join(rootDir, "mise.toml"));
   const { tools: miseTools, env: miseEnv } = parseMiseToml(miseContent);
+  const miseTasks = parseMiseTasks(miseContent);
 
   const nvmrc = readOptionalText(path.join(rootDir, ".nvmrc")).trim();
   const nodeVersionFile = readOptionalText(path.join(rootDir, ".node-version")).trim();
@@ -148,6 +242,7 @@ export function extractRepoToolchainPins(rootDir) {
   return {
     miseTools,
     miseEnv,
+    miseTasks,
     nvmrc: nvmrc || null,
     nodeVersionFile: nodeVersionFile || null,
     packageManagerPnpm,
@@ -245,6 +340,31 @@ export function evaluateToolchainParity(rootDir = process.cwd()) {
   for (const [relPath, versions] of Object.entries(pins.ciJavaVersions)) {
     const actual = versions.length === 1 ? versions[0] : versions.join(",");
     addCheck(`CI Java version (${path.basename(relPath)})`, miseJavaMajor, actual || null, relPath);
+  }
+
+  for (const taskName of REQUIRED_MISE_TASKS) {
+    const task = pins.miseTasks[taskName];
+    const hasRunOrDepends = Boolean(
+      task && (task.run || (Array.isArray(task.depends) && task.depends.length > 0)),
+    );
+    addCheck(
+      `mise task (${taskName})`,
+      "defined",
+      hasRunOrDepends ? "defined" : null,
+      "mise.toml",
+    );
+  }
+
+  for (const [taskName, task] of Object.entries(pins.miseTasks)) {
+    for (const relScript of extractLocalScriptRefs(task.run)) {
+      const exists = fs.existsSync(path.join(rootDir, relScript));
+      addCheck(
+        `mise task script (${taskName} -> ${relScript})`,
+        relScript,
+        exists ? relScript : null,
+        "mise.toml",
+      );
+    }
   }
 
   const mismatches = checks
