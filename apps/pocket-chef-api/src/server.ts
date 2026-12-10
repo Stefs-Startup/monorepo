@@ -722,7 +722,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         const body = {
           status: "ok",
           service: "@cmp/pocket-chef-api",
-          version: "0.3.0",
+          version: "0.4.0",
           protocolVersion: A2UI_VERSION,
           catalogId: POCKET_CHEF_CATALOG_ID,
           provider,

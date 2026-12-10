@@ -1,6 +1,6 @@
 # @cmp/pocket-chef-api
 
-Remote personal culinary companion SSE API for Pocket Chef v0.3.0 with multi-provider LLM streaming, deterministic open-ended fallback, strict A2UI v1.0 wire validation, 8-allergen output firewall, Zero-PII observability (`@cmp/observability`), and closed-loop `<eval_loop_calibration>`.
+Remote bounded relational food companion SSE API for Pocket Chef v0.4.0 ([RFC-0006](../../docs/rfcs/0006-pocket-chef-bounded-relational-food-companion.md) takeout & dining wedge: `TrustStage`, `TakeoutAxes`, `micro_check_completed` signal, and trust-ramped Habit Mirror) with multi-provider LLM streaming, deterministic open-ended fallback, strict A2UI v1.0 wire validation, 8-allergen output firewall, Zero-PII observability (`@cmp/observability`), and closed-loop `<eval_loop_calibration>`.
 
 ## Requirements
 
