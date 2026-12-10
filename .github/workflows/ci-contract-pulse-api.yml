@@ -176,7 +176,7 @@ jobs:
 
       - name: Setup Java 21 (Temurin)
         if: steps.scope.outputs.run_full == 'true'
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: "temurin"
           java-version: "21"
@@ -187,7 +187,7 @@ jobs:
 
       - name: Setup Node.js
         if: steps.scope.outputs.run_full == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ".nvmrc"
           cache: "npm"
@@ -215,7 +215,7 @@ jobs:
           (steps.scope.outputs.spec_changed == 'true' || steps.scope.outputs.run_full == 'true') &&
           steps.scope.outputs.diff_tool == 'oasdiff'
         continue-on-error: true
-        uses: oasdiff/oasdiff-action/breaking@14ca7009a63c417dfe27b7c44359c4bcccaf8eee # v0.2.1
+        uses: oasdiff/oasdiff-action/breaking@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
         with:
           base: .contract-ci-tmp/base-pulse-api.openapi.json
           revision: apps/pulse/contracts/pulse-api.openapi.json
@@ -233,7 +233,7 @@ jobs:
           (steps.scope.outputs.spec_changed == 'true' || steps.scope.outputs.run_full == 'true') &&
           steps.scope.outputs.diff_tool == 'oasdiff'
         continue-on-error: true
-        uses: oasdiff/oasdiff-action/changelog@14ca7009a63c417dfe27b7c44359c4bcccaf8eee # v0.2.1
+        uses: oasdiff/oasdiff-action/changelog@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
         with:
           base: .contract-ci-tmp/base-pulse-api.openapi.json
           revision: apps/pulse/contracts/pulse-api.openapi.json
