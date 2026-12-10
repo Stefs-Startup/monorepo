@@ -1,6 +1,8 @@
 package com.pocketchef.demo
 
+import com.pocketchef.demo.data.RemoteMemoryCodec
 import com.pocketchef.demo.domain.model.MicroCheckOutcome
+import com.pocketchef.demo.domain.model.RelationshipMemory
 import com.pocketchef.demo.domain.model.TakeoutAxes
 import com.pocketchef.demo.domain.model.TakeoutRejectionReason
 import com.pocketchef.demo.domain.model.TrustStage
@@ -59,5 +61,16 @@ class Rfc0006TakeoutCompanionTest {
         val stage3 = buildHabitMirrorInsight(TrustStage.IDEAL_FLOW_PARTNERSHIP, axes, recentVetoCount = 3)
         assertNotNull(stage3)
         assertTrue(stage3?.observation?.contains("3 recent skips") == true)
+    }
+
+    @Test
+    fun `remote memory codec preserves takeoutAxes across wire round-trip`() {
+        val updatedAxes = TakeoutAxes().applyMicroCheck(MicroCheckOutcome.TOO_HEAVY)
+        val original = RelationshipMemory(userTurnCount = 5, takeoutAxes = updatedAxes)
+        val encoded = RemoteMemoryCodec.encodeMemory(original)
+        val decoded = RemoteMemoryCodec.decodeMemorySafe(encoded).getOrThrow()
+        assertEquals(updatedAxes.tastyHealthy, decoded.takeoutAxes.tastyHealthy, 0.0001)
+        assertEquals(updatedAxes.portion, decoded.takeoutAxes.portion, 0.0001)
+        assertEquals(TrustStage.CURIOUS_REFLECTION, decoded.trustStage)
     }
 }
