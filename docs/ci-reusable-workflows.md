@@ -118,8 +118,6 @@ You don't write a job per app. [`discover_projects.py`](../.github/scripts/disco
 | `reusable-gradle` | `apps/pulse/kmp` | kmp, JDK 21 |
 | `reusable-node` | `apps/pulse/web` | npm, Node 20: lint typecheck build test -> dist |
 | `reusable-node` | `.` | pnpm, Node 20: lint typecheck build test -> apps/*/dist, packages/*/dist, tools/*/dist |
-| `reusable-node` | `.` | pnpm, Node 20: lint typecheck build test -> apps/*/dist, packages/*/dist, tools/*/dist |
-| `reusable-node` | `.` | pnpm, Node 20: lint typecheck build test -> apps/*/dist, packages/*/dist, tools/*/dist |
 | `(excluded)` | `apps/backstage` | *(excluded via `.github/ci-projects.json`)* |
 <!-- END AUTO-GENERATED:discovered-projects -->
 
