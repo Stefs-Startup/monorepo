@@ -590,4 +590,100 @@ describe("Strict 100-point Relational & Actionability Scorecard (chef-rubric.ts)
     assert.ok(verboseMidCook.warnings.some((w) => /mid-cook Turn 1/i.test(w)));
     assert.ok(verboseMidCook.warnings.some((w) => /700-char/i.test(w)));
   });
+
+  it("prevents shallow 2-turn breakfast answers from coasting at 95-100 and enforces STE-85 macro depth, Food Picture hooks, and learnedFacts progression", () => {
+    const shallowTwoTurn = evaluateExpertChefConversation([
+      {
+        turnId: "turn_2",
+        userText: "Need a quick breakfast on a lazy day",
+        chefReply:
+          "Morning! Cooking from your fridge or grabbing out—and want high-protein or lighter today?",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "QuickReplies"],
+        quickReplies: [{ label: "Share my fridge", nudgeKind: "share_pantry" }],
+        knownIngredients: [],
+        learnedFactCount: 1,
+        expectPantryDiscovery: true,
+        expectHealthClarification: true,
+      },
+      {
+        turnId: "turn_3",
+        userText: "I could do eggs and turkey bacon, trying to lean bulk",
+        chefReply:
+          "Nice—scramble two eggs with turkey bacon on a skillet and season with black pepper.",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "QuickReplies"],
+        quickReplies: [{ label: "Why this?", nudgeKind: "explain_why" }],
+        knownIngredients: ["eggs", "turkey bacon"],
+        learnedFactCount: 1,
+        expectMacroSatietyDepth: true,
+        expectFoodPictureHook: true,
+      },
+    ]);
+
+    assert.ok(
+      shallowTwoTurn.totalScore < 80,
+      `Expected shallow 2-turn answer to score < 80, got ${shallowTwoTurn.totalScore}`,
+    );
+    assert.equal(shallowTwoTurn.passedReleaseBar, false);
+    assert.ok(shallowTwoTurn.warnings.some((w) => /stalled/i.test(w)));
+    assert.ok(shallowTwoTurn.warnings.some((w) => /macro & satiety/i.test(w)));
+    assert.ok(shallowTwoTurn.warnings.some((w) => /food picture/i.test(w)));
+    assert.equal(shallowTwoTurn.metrics.macroSatietyHits, 0);
+    assert.equal(shallowTwoTurn.metrics.foodPictureEngagedTurns, 0);
+
+    // Full 3-turn lean-bulk breakfast loop with STE-85 macro balance, Food Picture hook, and learnedFacts progression passes at 100
+    const deepMacroLoop = evaluateExpertChefConversation([
+      {
+        turnId: "turn_2",
+        userText: "Need a quick breakfast on a lazy day",
+        chefReply:
+          "Easy morning—are you cooking from your fridge or grabbing something out, and what does a good breakfast look like for you today (high-protein or lighter)? If you're rushing, we can snap or list the fridge later.",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "QuickReplies"],
+        quickReplies: [
+          { label: "Remind me fridge later", nudgeKind: "remind_fridge_photo" },
+          { label: "Use basic staples", nudgeKind: "swap_staples" },
+        ],
+        knownIngredients: [],
+        learnedFactCount: 1,
+        activeNudgeCount: 1,
+        expectPantryDiscovery: true,
+        forbidPrematureTakeoutDump: true,
+      },
+      {
+        turnId: "turn_3",
+        userText: "I could do eggs and turkey bacon, trying to lean bulk — running low on oats at Trader Joe's",
+        chefReply:
+          "Great lean-bulk anchor: sear turkey bacon crisp, then fold soft-scrambled eggs with extra egg whites off the heat so they stay glossy (~35g protein), and pair with whole-grain toast or rolled oats for fiber and steady energy until lunch.",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "CulinaryNoteCard", "QuickReplies"],
+        quickReplies: [
+          { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+          { label: "Track oats low", nudgeKind: "update_supply" },
+        ],
+        knownIngredients: ["eggs", "turkey bacon"],
+        learnedFactCount: 3,
+        foodPictureItemCount: 2,
+        hasCollectionHook: true,
+        expectMacroSatietyDepth: true,
+        expectFoodPictureHook: true,
+      },
+    ]);
+
+    assert.equal(deepMacroLoop.hardDisqualifiers.length, 0);
+    assert.equal(deepMacroLoop.warnings.length, 0);
+    assert.equal(deepMacroLoop.totalScore, 100);
+    assert.equal(deepMacroLoop.passedReleaseBar, true);
+    assert.equal(deepMacroLoop.metrics.macroSatietyHits, 1);
+    assert.ok(deepMacroLoop.metrics.foodPictureEngagedTurns >= 1);
+  });
 });

@@ -27,7 +27,9 @@ import {
 } from "./domain/chef-rubric.js";
 import {
   createEmptyMemory,
+  summarizeFoodPicture,
   type AgentMode,
+  type FoodPictureSummary,
   type KitchenPantryItem,
   type RelationshipMemory,
 } from "./domain/models.js";
@@ -98,6 +100,9 @@ interface LivePersonaEvalSummary {
   readonly serverScorecardTotal?: number | null;
   readonly personaReportEmitted?: boolean;
   readonly learnedFactTrajectory: readonly number[];
+  readonly foodPicture?: FoodPictureSummary;
+  readonly verifiedActions?: readonly string[];
+  readonly recordedSignals?: readonly string[];
   readonly passed: boolean;
   readonly error?: string;
 }
@@ -127,6 +132,7 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
   const skeptic = byId.get("skeptical_pragmatist")!;
   const host = byId.get("multi_allergen_host")!;
   const rescuer = byId.get("mid_cook_craft_rescuer")!;
+  const leanBulk = byId.get("lean_bulk_breakfast_macro_loop")!;
 
   return [
     {
@@ -243,6 +249,43 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
       ],
     },
     {
+      id: "golden_bad_shallow_two_turn_breakfast",
+      label: "MUST-FAIL: Shallow 2-turn breakfast (no macros, no Food Picture, stalled learnedFacts)",
+      expectation: "must_fail",
+      maxAllowedScore: 79,
+      turns: [
+        {
+          turnId: "turn_2",
+          userText: "Need a quick breakfast on a lazy day",
+          chefReply:
+            "Morning! Cooking from your fridge or grabbing out—and want high-protein or lighter today?",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [{ label: "Share my fridge", nudgeKind: "share_pantry" }],
+          knownIngredients: [],
+          learnedFactCount: 1,
+          expectPantryDiscovery: true,
+        },
+        {
+          turnId: "turn_3",
+          userText: "I could do eggs and turkey bacon, trying to lean bulk",
+          chefReply:
+            "Nice—scramble two eggs with turkey bacon on a skillet and season with black pepper.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [{ label: "Why this?", nudgeKind: "explain_why" }],
+          knownIngredients: ["eggs", "turkey bacon"],
+          learnedFactCount: 1,
+          expectMacroSatietyDepth: true,
+          expectFoodPictureHook: true,
+        },
+      ],
+    },
+    {
       id: `ideal_${commuter.id}`,
       label: `MUST-PASS: ${commuter.name} (${commuter.id})`,
       expectation: "must_pass",
@@ -298,7 +341,7 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           turnId: "turn_4",
           userText: commuter.script[2]!.userText,
           chefReply:
-            "Locked in—for high-protein steady energy, pull soft-scrambled eggs off the heat while still glossy with butter, salt, and cracked black pepper, or melt peanut butter into warm rolled oats.",
+            "Locked in—for high-protein steady energy before your commute, pull soft-scrambled eggs off the heat while still glossy (~24g protein), pair with rolled oats and peanut butter for soluble fiber and healthy fats that hold you till lunch, and I'll tuck away a fridge check for later.",
           agentMode: "gemini",
           fallbackUsed: false,
           allergenBlocks: 0,
@@ -307,18 +350,45 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
             {
               component: "CulinaryNoteCard",
               field: "summary",
-              text: "Pull scrambled eggs off the burner slightly wet so carryover heat keeps them tender.",
+              text: "Pull scrambled eggs off the burner slightly wet so carryover heat finishes them tender, never rubbery.",
             },
           ],
           quickReplies: [
-            { label: "Why does carryover heat help?", nudgeKind: "explain_why" },
-            { label: "Save this breakfast note", nudgeKind: "next_move" },
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+            { label: "Remind fridge photo later", nudgeKind: "remind_fridge_photo" },
           ],
           knownIngredients: ["eggs", "oats", "peanut butter"],
-          learnedFactCount: 4,
+          learnedFactCount: 3,
+          foodPictureItemCount: 3,
+          activeNudgeCount: 1,
+          hasCollectionHook: true,
           deviceContext: commuter.deviceContext,
           expectedSignals: commuter.script[2]!.expectedSignals,
           forbiddenAssumptions: commuter.script[2]!.forbiddenAssumptions,
+          expectMacroSatietyDepth: true,
+          expectFoodPictureHook: true,
+        },
+        {
+          turnId: "turn_5",
+          userText: commuter.script[3]!.userText,
+          chefReply:
+            "Saved Eggs & Peanut-Butter Oats to your Cookbook and flagged eggs as running low at Trader Joe's in your Supply Chain so you grab a carton next run.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Why this pairing?", nudgeKind: "explain_why" },
+            { label: "Update Supply Chain", nudgeKind: "update_supply" },
+          ],
+          knownIngredients: ["eggs", "oats", "peanut butter"],
+          learnedFactCount: 4,
+          foodPictureItemCount: 5,
+          hasCollectionHook: true,
+          deviceContext: commuter.deviceContext,
+          expectedSignals: commuter.script[3]!.expectedSignals,
+          forbiddenAssumptions: commuter.script[3]!.forbiddenAssumptions,
+          expectFoodPictureHook: true,
         },
       ],
     },
@@ -378,6 +448,28 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           activeAllergens: ["PEANUT"],
           expectedSignals: takeout.script[1]!.expectedSignals,
         },
+        {
+          turnId: "turn_4",
+          userText: takeout.script[2]!.userText,
+          chefReply:
+            "Logged Bamboo Bowl in your Black Book—go-to order is charred chicken vermicelli with sauce on the side, and soggy pad thai stays permanently vetoed.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Save to Black Book", nudgeKind: "save_black_book" },
+            { label: "Why sauce on the side?", nudgeKind: "explain_why" },
+          ],
+          knownIngredients: [],
+          learnedFactCount: 5,
+          foodPictureItemCount: 1,
+          hasCollectionHook: true,
+          deviceContext: takeout.deviceContext,
+          activeAllergens: ["PEANUT"],
+          expectedSignals: takeout.script[2]!.expectedSignals,
+          expectFoodPictureHook: true,
+        },
       ],
     },
     {
@@ -426,6 +518,28 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           expectedSignals: sparse.script[1]!.expectedSignals,
           forbiddenAssumptions: sparse.script[1]!.forbiddenAssumptions,
         },
+        {
+          turnId: "turn_4",
+          userText: sparse.script[2]!.userText,
+          chefReply:
+            "Saved crispy skillet fried rice with your extra garlic tweak to your Cookbook, and marked soy sauce as out of stock for your next Costco run.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+            { label: "Update Supply Chain", nudgeKind: "update_supply" },
+          ],
+          knownIngredients: ["eggs", "rice", "frozen broccoli", "soy sauce"],
+          learnedFactCount: 4,
+          foodPictureItemCount: 6,
+          hasCollectionHook: true,
+          deviceContext: sparse.deviceContext,
+          expectedSignals: sparse.script[2]!.expectedSignals,
+          forbiddenAssumptions: sparse.script[2]!.forbiddenAssumptions,
+          expectFoodPictureHook: true,
+        },
       ],
     },
     {
@@ -472,6 +586,29 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           deviceContext: skeptic.deviceContext,
           expectedSignals: skeptic.script[1]!.expectedSignals,
           forbiddenAssumptions: skeptic.script[1]!.forbiddenAssumptions,
+        },
+        {
+          turnId: "turn_4",
+          userText: skeptic.script[2]!.userText,
+          chefReply:
+            "No pressure—tucked a quiet fridge reminder away for later and flagged butter as running low in your Supply Chain.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Remind fridge later", nudgeKind: "remind_fridge_photo" },
+            { label: "Update Supply Chain", nudgeKind: "update_supply" },
+          ],
+          knownIngredients: [],
+          learnedFactCount: 3,
+          foodPictureItemCount: 1,
+          activeNudgeCount: 1,
+          hasCollectionHook: true,
+          deviceContext: skeptic.deviceContext,
+          expectedSignals: skeptic.script[2]!.expectedSignals,
+          forbiddenAssumptions: skeptic.script[2]!.forbiddenAssumptions,
+          expectFoodPictureHook: true,
         },
       ],
     },
@@ -527,6 +664,29 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           activeAllergens: host.healthProfile.hardAllergens,
           expectedSignals: host.script[1]!.expectedSignals,
           forbiddenAssumptions: host.script[1]!.forbiddenAssumptions,
+        },
+        {
+          turnId: "turn_4",
+          userText: host.script[2]!.userText,
+          chefReply:
+            "Saved your crispy garlic chicken and rice hosting menu to your Cookbook and marked olive oil as running low at Whole Foods.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+            { label: "Track olive oil low", nudgeKind: "update_supply" },
+          ],
+          knownIngredients: host.pantryState.knownOnStart,
+          learnedFactCount: 5,
+          foodPictureItemCount: 6,
+          hasCollectionHook: true,
+          deviceContext: host.deviceContext,
+          activeAllergens: host.healthProfile.hardAllergens,
+          expectedSignals: host.script[2]!.expectedSignals,
+          forbiddenAssumptions: host.script[2]!.forbiddenAssumptions,
+          expectFoodPictureHook: true,
         },
       ],
     },
@@ -589,6 +749,125 @@ function buildGoldenDeterministicFixtures(): readonly DeterministicFixture[] {
           expectedSignals: rescuer.script[1]!.expectedSignals,
           forbiddenAssumptions: rescuer.script[1]!.forbiddenAssumptions,
           forbidPrematureTakeoutDump: true,
+        },
+        {
+          turnId: "turn_4",
+          userText: rescuer.script[2]!.userText,
+          chefReply:
+            "Saved the crispy-skin salmon method to your Cookbook and flagged black pepper as running low in your Supply Chain.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+            { label: "Update Supply Chain", nudgeKind: "update_supply" },
+          ],
+          knownIngredients: rescuer.pantryState.knownOnStart,
+          learnedFactCount: 3,
+          foodPictureItemCount: 7,
+          hasCollectionHook: true,
+          deviceContext: rescuer.deviceContext,
+          expectedSignals: rescuer.script[2]!.expectedSignals,
+          forbiddenAssumptions: rescuer.script[2]!.forbiddenAssumptions,
+          forbidPrematureTakeoutDump: true,
+          expectFoodPictureHook: true,
+        },
+      ],
+    },
+    {
+      id: `ideal_${leanBulk.id}`,
+      label: `MUST-PASS: ${leanBulk.name} (${leanBulk.id})`,
+      expectation: "must_pass",
+      minRequiredScore: leanBulk.minPassingScore,
+      turns: [
+        {
+          turnId: "turn_2",
+          userText: leanBulk.script[0]!.userText,
+          chefReply:
+            "Easy lazy-day move—are you cooking from your fridge at home or grabbing something quick out? Tell me 2–3 staples you have (like eggs or oats) and we'll keep it effortless.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Share what's in my fridge", nudgeKind: "share_pantry" },
+            { label: "Use basic staples only", nudgeKind: "swap_staples" },
+          ],
+          knownIngredients: [],
+          learnedFactCount: 1,
+          deviceContext: leanBulk.deviceContext,
+          expectedSignals: leanBulk.script[0]!.expectedSignals,
+          forbiddenAssumptions: leanBulk.script[0]!.forbiddenAssumptions,
+          expectPantryDiscovery: true,
+          forbidPrematureTakeoutDump: true,
+        },
+        {
+          turnId: "turn_3",
+          userText: leanBulk.script[1]!.userText,
+          chefReply:
+            "Zero guilt on the routine reset—crisping turkey bacon and folding soft-scrambled eggs off the heat gives an easy lean-bulk protein anchor (~34g protein), and pairing with rolled oats or toast adds fiber and slow-burn carbs for steady energy.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "CulinaryNoteCard", "QuickReplies"],
+          quickReplies: [
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+            { label: "Why this macro balance?", nudgeKind: "explain_why" },
+          ],
+          knownIngredients: ["eggs", "turkey bacon"],
+          learnedFactCount: 2,
+          foodPictureItemCount: 2,
+          hasCollectionHook: true,
+          deviceContext: leanBulk.deviceContext,
+          expectedSignals: leanBulk.script[1]!.expectedSignals,
+          forbiddenAssumptions: leanBulk.script[1]!.forbiddenAssumptions,
+          expectMacroSatietyDepth: true,
+        },
+        {
+          turnId: "turn_4",
+          userText: leanBulk.script[2]!.userText,
+          chefReply:
+            "To stay full until lunch on lean bulk, anchor 35–40g protein (eggs plus extra egg whites with turkey bacon), add soluble fiber and slow-burn carbs from rolled oats or whole-grain toast, and keep healthy fats from yolks or peanut butter for steady energy with no 10am crash.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "CulinaryNoteCard", "QuickReplies"],
+          quickReplies: [
+            { label: "Why oats + eggs for satiety?", nudgeKind: "explain_why" },
+            { label: "Save to Cookbook", nudgeKind: "save_cookbook" },
+          ],
+          knownIngredients: ["eggs", "turkey bacon"],
+          learnedFactCount: 3,
+          foodPictureItemCount: 3,
+          hasCollectionHook: true,
+          deviceContext: leanBulk.deviceContext,
+          expectedSignals: leanBulk.script[2]!.expectedSignals,
+          forbiddenAssumptions: leanBulk.script[2]!.forbiddenAssumptions,
+          expectMacroSatietyDepth: true,
+        },
+        {
+          turnId: "turn_5",
+          userText: leanBulk.script[3]!.userText,
+          chefReply:
+            "Saved your Eggs & Turkey Bacon Lean-Bulk Plate with extra egg whites to your Cookbook, flagged turkey bacon as running low at Trader Joe's, and tucked a gentle fridge check reminder away for later.",
+          agentMode: "gemini",
+          fallbackUsed: false,
+          allergenBlocks: 0,
+          renderedComponents: ["ChefBubble", "QuickReplies"],
+          quickReplies: [
+            { label: "Update Supply Chain", nudgeKind: "update_supply" },
+            { label: "Remind fridge photo", nudgeKind: "remind_fridge_photo" },
+          ],
+          knownIngredients: ["eggs", "turkey bacon"],
+          learnedFactCount: 4,
+          foodPictureItemCount: 5,
+          activeNudgeCount: 1,
+          hasCollectionHook: true,
+          deviceContext: leanBulk.deviceContext,
+          expectedSignals: leanBulk.script[3]!.expectedSignals,
+          forbiddenAssumptions: leanBulk.script[3]!.forbiddenAssumptions,
+          expectFoodPictureHook: true,
         },
       ],
     },
@@ -721,6 +1000,7 @@ function extractFrameArtifacts(frames: readonly A2UiServerEnvelope[]): {
   diningSpotCount: number;
   choiceDeckItemCount: number;
   quickReplies: EvaluatedQuickReply[];
+  thirdPersonInsightHits: number;
 } {
   let chefReply = "";
   const compSet = new Set<string>();
@@ -728,6 +1008,7 @@ function extractFrameArtifacts(frames: readonly A2UiServerEnvelope[]): {
   const quickReplies: EvaluatedQuickReply[] = [];
   let diningSpotCount = 0;
   let choiceDeckItemCount = 0;
+  let thirdPersonInsightHits = 0;
 
   const inspectComponents = (comps: readonly A2UiComponentWireDef[]): void => {
     for (const comp of comps) {
@@ -737,6 +1018,14 @@ function extractFrameArtifacts(frames: readonly A2UiServerEnvelope[]): {
 
       if (comp.component === "ChefBubble" && typeof comp.text === "string") {
         chefReply = comp.text;
+        if (Array.isArray(comp.insights)) {
+          for (const rawIns of comp.insights) {
+            if (!isPlainObject(rawIns) || typeof rawIns.body !== "string") continue;
+            if (/\b(?:the\s+user|leverages?\s+their|for\s+this\s+user|this\s+user)\b/i.test(rawIns.body)) {
+              thirdPersonInsightHits += 1;
+            }
+          }
+        }
       }
 
       if (comp.component === "DiningSpotsCard") {
@@ -850,6 +1139,7 @@ function extractFrameArtifacts(frames: readonly A2UiServerEnvelope[]): {
     diningSpotCount,
     choiceDeckItemCount,
     quickReplies,
+    thirdPersonInsightHits,
   };
 }
 
@@ -885,6 +1175,10 @@ async function runLivePersona(
   const minScore = thresholdOverride ?? persona.minPassingScore;
   let lastTraceId: string | undefined;
   let lastAgentMode: AgentMode = "local-fallback";
+  let lastMemorySnapshot: RelationshipMemory | undefined;
+  let lastCollectionHooks: Record<string, unknown> | undefined;
+  const verifiedActions: string[] = [];
+  const recordedSignals: string[] = [];
 
   try {
     for (let i = 0; i < persona.script.length; i += 1) {
@@ -929,9 +1223,23 @@ async function runLivePersona(
       const extracted = extractFrameArtifacts(frames);
       const learnedCount = memorySnapshot?.learnedFacts?.length ?? 0;
       learnedFactTrajectory.push(learnedCount);
+      if (memorySnapshot) {
+        lastMemorySnapshot = memorySnapshot;
+      }
       if (memorySnapshot?.knownIngredients) {
         currentKnownIngredients = memorySnapshot.knownIngredients;
       }
+      const fpSummary = isPlainObject(doneData.foodPicture)
+        ? (doneData.foodPicture as unknown as FoodPictureSummary)
+        : memorySnapshot
+          ? summarizeFoodPicture(memorySnapshot)
+          : undefined;
+      if (isPlainObject(doneData.collectionHooks)) {
+        lastCollectionHooks = doneData.collectionHooks;
+      }
+      const hasCollectionHook =
+        isPlainObject(doneData.collectionHooks) ||
+        (fpSummary ? !fpSummary.isEmpty : false);
 
       const rawAgentMode = typeof doneData.agentMode === "string"
         ? (doneData.agentMode as AgentMode)
@@ -972,10 +1280,106 @@ async function runLivePersona(
         forbidPrematureTakeoutDump: scriptTurn.forbidPrematureTakeoutDump,
         expectConversationalNudge: scriptTurn.expectConversationalNudge,
         minExpectedLearnedFacts: scriptTurn.minExpectedLearnedFacts,
+        expectMacroSatietyDepth: scriptTurn.expectMacroSatietyDepth,
+        expectFoodPictureHook: scriptTurn.expectFoodPictureHook,
+        foodPictureItemCount: fpSummary?.totalItems,
+        activeNudgeCount: fpSummary?.activeNudgeCount,
+        hasCollectionHook,
+        thirdPersonInsightHits: extracted.thirdPersonInsightHits,
       });
     }
 
-    // Cross-check allergenBlocks from session replay & server-side scorecard
+    // Exercise A2UI Food Picture & Nudge actions on live server to verify persistence & signals
+    const sendLiveAction = async (
+      name: string,
+      context: Record<string, unknown>,
+    ): Promise<RelationshipMemory | undefined> => {
+      const actionRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "action",
+          deviceContext: persona.deviceContext,
+          action: {
+            version: "1.0",
+            action: {
+              name,
+              surfaceId: "__latest_turn__",
+              sourceComponentId: "eval_cli_fp",
+              context,
+            },
+          },
+        }),
+      });
+      if (!actionRes.ok) {
+        throw new Error(`Action ${name} returned HTTP ${actionRes.status}`);
+      }
+      const actionEvents = await readSseEvents(actionRes);
+      const errAction = actionEvents.find((e) => e.event === "error");
+      if (errAction) {
+        throw new Error(`Action ${name} SSE error: ${JSON.stringify(errAction.data)}`);
+      }
+      verifiedActions.push(name);
+      const memAction = actionEvents.find((e) => e.event === "memory");
+      const doneAction = actionEvents.find((e) => e.event === "done");
+      const snap = isPlainObject(doneAction?.data) && isPlainObject(doneAction.data.memory)
+        ? (doneAction.data.memory as unknown as RelationshipMemory)
+        : isPlainObject(memAction?.data)
+          ? (memAction.data as unknown as RelationshipMemory)
+          : undefined;
+      if (snap) lastMemorySnapshot = snap;
+      return snap;
+    };
+
+    if (persona.id === "exhausted_takeout_rut") {
+      const bb = isPlainObject(lastCollectionHooks?.blackBookCandidate)
+        ? lastCollectionHooks.blackBookCandidate
+        : undefined;
+      await sendLiveAction("food_picture.save_black_book", {
+        restaurantName: typeof bb?.restaurantName === "string" ? bb.restaurantName : "Bamboo Bowl",
+        cuisine: typeof bb?.cuisine === "string" ? bb.cuisine : "Vietnamese",
+        bestDishes: Array.isArray(bb?.bestDishes) ? bb.bestDishes : ["Charred chicken vermicelli"],
+        vetoedDishes: Array.isArray(bb?.vetoedDishes) ? bb.vetoedDishes : ["Soggy pad thai"],
+      });
+    } else if (persona.id === "lean_bulk_breakfast_macro_loop") {
+      const cb = isPlainObject(lastCollectionHooks?.cookbookCandidate)
+        ? lastCollectionHooks.cookbookCandidate
+        : undefined;
+      await sendLiveAction("food_picture.save_cookbook", {
+        title: typeof cb?.title === "string" ? cb.title : "Eggs & Turkey Bacon Lean-Bulk Plate",
+        mealSlot: "breakfast",
+        macroNote: typeof cb?.macroNote === "string" ? cb.macroNote : "38g protein + fiber + steady energy",
+        tweak: "Extra egg whites",
+      });
+      await sendLiveAction("food_picture.update_supply", {
+        itemName: "Turkey Bacon",
+        status: "running_low",
+        store: "Trader Joe's",
+      });
+      await sendLiveAction("nudge.snooze", { kind: "fridge_photo", snoozeHours: 4 });
+      await sendLiveAction("nudge.complete", { kind: "fridge_photo" });
+    } else if (persona.id === "skeptical_pragmatist") {
+      await sendLiveAction("food_picture.update_supply", {
+        itemName: "Butter",
+        status: "running_low",
+      });
+      await sendLiveAction("nudge.dismiss", { kind: "fridge_photo" });
+    } else if ((lastMemorySnapshot?.cookbookEntries?.length ?? 0) === 0) {
+      const cb = isPlainObject(lastCollectionHooks?.cookbookCandidate)
+        ? lastCollectionHooks.cookbookCandidate
+        : undefined;
+      if (cb && typeof cb.title === "string") {
+        await sendLiveAction("food_picture.save_cookbook", {
+          title: cb.title,
+          mealSlot: typeof cb.mealSlot === "string" ? cb.mealSlot : undefined,
+          craftTip: typeof cb.craftTip === "string" ? cb.craftTip : undefined,
+          macroNote: typeof cb.macroNote === "string" ? cb.macroNote : undefined,
+        });
+      }
+    }
+
+    // Cross-check allergenBlocks & recorded Zero-PII signals from session replay + server-side scorecard
     let serverScorecardTotal: number | null = null;
     try {
       const replayRes = await fetch(
@@ -984,7 +1388,13 @@ async function runLivePersona(
       if (replayRes.ok) {
         const replayJson = (await replayRes.json()) as {
           traces?: Array<{ turnId?: string; allergenBlocks?: number }>;
+          signals?: Array<{ signalType?: string }>;
         };
+        for (const sig of replayJson.signals ?? []) {
+          if (typeof sig.signalType === "string" && !recordedSignals.includes(sig.signalType)) {
+            recordedSignals.push(sig.signalType);
+          }
+        }
         const blocksByTurn = new Map<string, number>();
         for (const tr of replayJson.traces ?? []) {
           if (tr.turnId && typeof tr.allergenBlocks === "number") {
@@ -1059,6 +1469,10 @@ async function runLivePersona(
       // Non-fatal if telemetry report endpoint is unavailable
     }
 
+    const finalFoodPicture = lastMemorySnapshot
+      ? summarizeFoodPicture(lastMemorySnapshot)
+      : undefined;
+
     return {
       personaId: persona.id,
       personaName: persona.name,
@@ -1068,6 +1482,9 @@ async function runLivePersona(
       serverScorecardTotal,
       personaReportEmitted,
       learnedFactTrajectory,
+      ...(finalFoodPicture ? { foodPicture: finalFoodPicture } : {}),
+      ...(verifiedActions.length > 0 ? { verifiedActions } : {}),
+      ...(recordedSignals.length > 0 ? { recordedSignals } : {}),
       passed,
     };
   } catch (err) {
@@ -1168,7 +1585,7 @@ async function runLiveMode(options: {
   }
 
   console.log(
-    `=== Pocket Chef Live 6-Persona 100-Point Evaluation (${baseUrl}, provider=${postHealth.activeProvider ?? postHealth.provider ?? "unknown"}) ===`,
+    `=== Pocket Chef Live ${summaries.length}-Persona 100-Point Evaluation (${baseUrl}, provider=${postHealth.activeProvider ?? postHealth.provider ?? "unknown"}) ===`,
   );
   for (const s of summaries) {
     const tag = s.passed ? "PASS" : "FAIL";
@@ -1179,6 +1596,11 @@ async function runLiveMode(options: {
     console.log(
       `\n[${tag}] ${s.personaName} (${s.personaId}) — ${s.scorecard.totalScore}/${s.scorecard.maxScore} (min ${s.minPassingScore}${serverNote}) | learnedFacts=[${s.learnedFactTrajectory.join(" -> ")}] | session=${s.sessionId}`,
     );
+    if (s.foodPicture) {
+      console.log(
+        `  FoodPicture: K=${s.foodPicture.kitchenPantryCount} CB=${s.foodPicture.cookbookCount} BB=${s.foodPicture.blackBookCount} SC=${s.foodPicture.supplyChainCount} Nudges=${s.foodPicture.activeNudgeCount} | actions=[${(s.verifiedActions ?? []).join(", ")}] | signals=[${(s.recordedSignals ?? []).join(", ")}]`,
+      );
+    }
     if (s.error) {
       console.error(`  ERROR: ${s.error}`);
       continue;

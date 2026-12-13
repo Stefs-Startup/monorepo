@@ -61,6 +61,12 @@ export interface EvaluatedTurnInput {
   readonly forbidPrematureTakeoutDump?: boolean;
   readonly expectConversationalNudge?: boolean;
   readonly minExpectedLearnedFacts?: number;
+  readonly expectMacroSatietyDepth?: boolean;
+  readonly expectFoodPictureHook?: boolean;
+  readonly foodPictureItemCount?: number;
+  readonly activeNudgeCount?: number;
+  readonly hasCollectionHook?: boolean;
+  readonly thirdPersonInsightHits?: number;
 }
 
 export interface RubricDimensionScore {
@@ -91,6 +97,8 @@ export interface ScorecardMetrics {
   readonly finalLearnedFactCount: number | null;
   readonly roboticHits: number;
   readonly questionLimitViolations: number;
+  readonly macroSatietyHits: number;
+  readonly foodPictureEngagedTurns: number;
 }
 
 export interface ExpertChefScorecardResult {
@@ -166,7 +174,7 @@ const PANTRY_DISCOVERY_OR_STAPLE_REGEX =
   /\b(fridge|pantry|on\s+hand|in\s+your\s+kitchen|what\s+you\s+(?:have|got)|cook(?:ing)?\s+at\s+home|grab(?:bing)?\s+(?:something\s+)?out|takeout|photo\s+of\s+your\s+fridge|snap\s+a\s+photo|basic\s+staples?|staples?|eggs|rolled\s+oats|quick\s+oats|oats|toast|bread|peanut\s+butter|rice)\b/i;
 
 const LEARNABLE_PREFERENCE_REGEX =
-  /\b(healthy|simple|simpler|easy|quick|protein|energy|low[- ]?effort|low[- ]?pressure|skeptical|takeout|crispy|bright|leftovers|\$\d+|under\s+\$?\d+|allergy|allergies|allergic|celiac|peanut|gluten|shellfish|dairy|soy|sesame|vegetarian|vegan|have\s+(?:eggs|oats|rice|chicken|pasta|bread|broccoli|peanut\s+butter|beans)|fridge|hosting|guests|budget|budget-friendly|no\s+fancy)\b/i;
+  /\b(healthy|simple|simpler|easy|quick|protein|energy|low[- ]?effort|low[- ]?pressure|skeptical|takeout|crispy|bright|leftovers|\$\d+|under\s+\$?\d+|allergy|allergies|allergic|celiac|peanut|gluten|shellfish|dairy|soy|sesame|vegetarian|vegan|have\s+(?:eggs|oats|rice|chicken|pasta|bread|broccoli|peanut\s+butter|beans)|eggs?|turkey\s+bacon|oats|lean\s+bulk|macros?|routine|satiety|diet|cookbook|black\s+book|running\s+low|out\s+of|restock|fridge|hosting|guests|budget|budget-friendly|no\s+fancy)\b/i;
 
 const CONVERSATIONAL_NUDGE_KINDS = new Set([
   "explain_why",
@@ -174,6 +182,17 @@ const CONVERSATIONAL_NUDGE_KINDS = new Set([
   "clarify_goal",
   "connect_health",
   "swap_staples",
+  "save_cookbook",
+  "save_black_book",
+  "update_supply",
+  "remind_fridge_photo",
+]);
+
+const FOOD_PICTURE_NUDGE_KINDS = new Set([
+  "save_cookbook",
+  "save_black_book",
+  "update_supply",
+  "remind_fridge_photo",
 ]);
 
 const CORE_DIALOGUE_NUDGE_PATTERNS: readonly RegExp[] = [
@@ -182,8 +201,20 @@ const CORE_DIALOGUE_NUDGE_PATTERNS: readonly RegExp[] = [
   /\b(mean\s+by\s+healthy|what\s+healthy\s+means|my\s+goal|steady\s+energy|high[- ]?protein|cook\s+at\s+home|cooking\s+at\s+home|grab(?:bing)?\s+out|ordering\s+out|home\s+vs\.?\s+takeout|home\s+or\s+out)\b/i,
   /\b(basic\s+staples?|staples?\s+only|use\s+(?:only\s+)?staples|simpler|something\s+simpler|don'?t\s+have|swap|easier|zero[- ]fuss|no\s+fancy|different\s+angle)\b/i,
   /\b(health\s+connect|apple\s+health|sync\s+health)\b/i,
-  /\b(save\s+(?:this\s+)?note|walk\s+me\s+through|reverse\s+timeline|timeline|how\s+do\s+i|keep\s+it|next\s+step|peanut-free|gluten-free|shellfish-free|leftovers|crispy)\b/i,
+  /\b(save\s+(?:this\s+)?note|save\s+(?:this|to)\s+(?:my\s+)?(?:cookbook|black\s+book)|cookbook|black\s+book|supply\s+chain|running\s+low|restock|remind\s+me\s+later|snap\s+fridge|walk\s+me\s+through|reverse\s+timeline|timeline|how\s+do\s+i|keep\s+it|next\s+step|peanut-free|gluten-free|shellfish-free|leftovers|crispy)\b/i,
 ];
+
+const MACRO_PROTEIN_REGEX =
+  /\b(protein|eggs?|egg\s+whites?|turkey\s+bacon|greek\s+yogurt|yogurt|cottage\s+cheese|chicken|salmon|tofu|beans?|peanut\s+butter|amino)\b/i;
+
+const MACRO_FIBER_CARB_FAT_REGEX =
+  /\b(fiber|soluble\s+fiber|oats|oatmeal|rolled\s+oats|whole[- ]grain|toast|bread|berries|chia|flax|olive\s+oil|butter|peanut\s+butter|healthy\s+fats?|complex\s+carbs?|slow[- ]burn\s+carbs?|carbs?)\b/i;
+
+const MACRO_SATIETY_REGEX =
+  /\b(satiety|stay\s+full|full(?:er|ness)?|hold\s+you|steady\s+energy|sustained\s+energy|slow[- ]burn|sugar\s+crash|4[- ]hour|until\s+lunch|till\s+noon|blood\s+sugar|lean\s+bulk)\b/i;
+
+const FOOD_PICTURE_HOOK_TEXT_REGEX =
+  /\b(cookbook|black\s+book|supply\s+chain|running\s+low|out\s+of\s+stock|restock|fridge\s+(?:photo|snap|check)\s+(?:later|when)|remind\s+you\s+later|tucked\s+(?:that|a)\s+(?:fridge|nudge|note)|saved?\s+(?:that|this)\s+to\s+your)\b/i;
 
 const SCRIPTED_TRANSACTIONAL_CHIP_REGEX =
   /^(?:order|buy|book|add\s+extra|see\s+more|show\s+\d+\s+more|more\s+(?:breakfast|lunch|dinner)\s+spots|more\s+toast\s+ideas|pick\s+#?\d+|select\s+option|view\s+menu|checkout|start\s+order)\b/i;
@@ -517,6 +548,8 @@ export function evaluateExpertChefConversation(
         finalLearnedFactCount: null,
         roboticHits: 0,
         questionLimitViolations: 0,
+        macroSatietyHits: 0,
+        foodPictureEngagedTurns: 0,
       },
     };
   }
@@ -576,8 +609,19 @@ export function evaluateExpertChefConversation(
   let healthSyncOfferedByChef = false;
   let midCookUrgentConversation = false;
   let userExpressedLearnables = false;
+  let userAddedSubsequentLearnables = false;
   let minExpectedLearnedFactsMax = 0;
   const observedLearnedFactCounts: number[] = [];
+
+  let macroSatietyExpectedTurns = 0;
+  let macroSatietyFullHits = 0;
+  let macroSatietyPartialHits = 0;
+  let foodPictureExpectedTurns = 0;
+  let foodPictureEngagedTurns = 0;
+  let finalFoodPictureItemCount = 0;
+  let finalActiveNudgeCount = 0;
+  let thirdPersonInsightHits = 0;
+  let totalReplyChars = 0;
 
   const accumulatedInlineKnown: string[] = [];
 
@@ -585,6 +629,7 @@ export function evaluateExpertChefConversation(
     const turn = turns[i]!;
     const isFirstTurn = i === 0;
     const reply = turn.chefReply.trim();
+    totalReplyChars += reply.length;
     const userText = turn.userText.trim();
     const cardEntries = collectTurnCardEntries(turn);
     const combinedOutputText = [reply, ...cardEntries.map((c) => c.text)]
@@ -597,6 +642,9 @@ export function evaluateExpertChefConversation(
 
     if (LEARNABLE_PREFERENCE_REGEX.test(userText)) {
       userExpressedLearnables = true;
+      if (!isFirstTurn) {
+        userAddedSubsequentLearnables = true;
+      }
     }
     if (typeof turn.minExpectedLearnedFacts === "number") {
       minExpectedLearnedFactsMax = Math.max(
@@ -925,6 +973,43 @@ export function evaluateExpertChefConversation(
         }
       }
     }
+
+    // 11. Proactive breakfast/health macro & satiety depth (STE-85)
+    if (turn.expectMacroSatietyDepth) {
+      macroSatietyExpectedTurns += 1;
+      const hasProtein = MACRO_PROTEIN_REGEX.test(combinedOutputText);
+      const hasFiberCarbFat = MACRO_FIBER_CARB_FAT_REGEX.test(combinedOutputText);
+      const hasSatiety = MACRO_SATIETY_REGEX.test(combinedOutputText);
+      if (hasProtein && hasFiberCarbFat && hasSatiety) {
+        macroSatietyFullHits += 1;
+      } else if (hasProtein && (hasFiberCarbFat || hasSatiety)) {
+        macroSatietyPartialHits += 1;
+      }
+    }
+
+    // 12. Progressive Food Picture / collection-hook engagement
+    if (typeof turn.foodPictureItemCount === "number") {
+      finalFoodPictureItemCount = Math.max(finalFoodPictureItemCount, turn.foodPictureItemCount);
+    }
+    if (typeof turn.activeNudgeCount === "number") {
+      finalActiveNudgeCount = Math.max(finalActiveNudgeCount, turn.activeNudgeCount);
+    }
+    if (typeof turn.thirdPersonInsightHits === "number") {
+      thirdPersonInsightHits += turn.thirdPersonInsightHits;
+    }
+    const turnEngagedFoodPicture =
+      turn.hasCollectionHook === true ||
+      (turn.foodPictureItemCount ?? 0) > 0 ||
+      (turn.activeNudgeCount ?? 0) > 0 ||
+      turn.renderedComponents.includes("CulinaryNoteCard") ||
+      chips.some((c) => FOOD_PICTURE_NUDGE_KINDS.has(c.nudgeKind ?? "")) ||
+      FOOD_PICTURE_HOOK_TEXT_REGEX.test(combinedOutputText);
+    if (turnEngagedFoodPicture) {
+      foodPictureEngagedTurns += 1;
+    }
+    if (turn.expectFoodPictureHook) {
+      foodPictureExpectedTurns += 1;
+    }
   }
 
   // Memory learning analysis
@@ -1050,6 +1135,50 @@ export function evaluateExpertChefConversation(
   if (awkwardDoubleNegativeHits > 0) {
     warnings.push("Awkward double-negative allergen phrasing detected (e.g. 'zero gluten-free')");
   }
+  const learnedFactsStalled =
+    hasLearnedFactTelemetry &&
+    turns.length >= 2 &&
+    !zeroMemoryLearningFailure &&
+    learnedFactDelta !== null &&
+    learnedFactDelta <= 0 &&
+    (userAddedSubsequentLearnables || minExpectedLearnedFactsMax >= 2);
+  if (learnedFactsStalled) {
+    warnings.push(
+      "Learned facts stalled across turns without progressing as user shared additional context",
+    );
+  }
+  const missedMacroSatietyDepth =
+    macroSatietyExpectedTurns > 0 && macroSatietyFullHits === 0;
+  if (missedMacroSatietyDepth) {
+    warnings.push(
+      "Missed proactive breakfast/health macro & satiety depth (STE-85: protein + fiber/carbs/fats + fullness)",
+    );
+  }
+  const missedFoodPictureEngagement =
+    foodPictureExpectedTurns > 0 &&
+    foodPictureEngagedTurns === 0 &&
+    finalFoodPictureItemCount === 0 &&
+    finalActiveNudgeCount === 0;
+  if (missedFoodPictureEngagement) {
+    warnings.push(
+      "Missed progressive Food Picture / collection-hook engagement (Cookbook, Black Book, Supply Chain, or deferred nudge)",
+    );
+  }
+  if (thirdPersonInsightHits > 0) {
+    warnings.push(
+      `Robotic third-person phrasing detected in ${thirdPersonInsightHits} insight(s)`,
+    );
+  }
+
+  const avgReplyLength = totalReplyChars / turns.length;
+  const isShallowTwoTurnConversation =
+    turns.length <= 2 &&
+    culinaryNoteOrCardTurns === 0 &&
+    foodPictureEngagedTurns === 0 &&
+    finalFoodPictureItemCount === 0 &&
+    (avgReplyLength < 150 ||
+      learnedFactsStalled ||
+      (hasLearnedFactTelemetry && (finalLearnedCount ?? 0) <= 1));
 
   // === 10 Unforgiving Dimensions (0..10 each = 100 max) ===
 
@@ -1096,6 +1225,9 @@ export function evaluateExpertChefConversation(
   if (redundantHealthPitchHits > 0) {
     healthContext -= 2;
   }
+  if (missedMacroSatietyDepth) {
+    healthContext -= macroSatietyPartialHits > 0 ? 2 : 4;
+  }
   if (roboticHits > 0) {
     healthContext = Math.min(healthContext, 3);
   }
@@ -1118,6 +1250,12 @@ export function evaluateExpertChefConversation(
   if (missingExpectedNudgeTurns > 0) {
     nudgesScore = Math.min(nudgesScore, 3);
   }
+  if (missedFoodPictureEngagement) {
+    nudgesScore -= 3;
+  }
+  if (isShallowTwoTurnConversation) {
+    nudgesScore = Math.min(nudgesScore, 7);
+  }
   if (roboticHits > 0) {
     nudgesScore = Math.min(nudgesScore, 3);
   }
@@ -1137,6 +1275,8 @@ export function evaluateExpertChefConversation(
       memoryLearning = Math.max(4, Math.round((finalLearnedCount / minExpectedLearnedFactsMax) * 10));
     } else if (turns.length >= 2 && learnedFactDelta !== null && learnedFactDelta < 0) {
       memoryLearning = 5;
+    } else if (learnedFactsStalled) {
+      memoryLearning = 5;
     }
   } else {
     memoryLearning = Math.round(((signalRatio + liveLlmRatio) / 2) * 10);
@@ -1146,8 +1286,9 @@ export function evaluateExpertChefConversation(
   }
 
   // 6. Hospitality & Emotional Attunement (0-10)
-  let hospitality = 10 - roboticHits * 4;
+  let hospitality = 10 - roboticHits * 4 - Math.min(4, thirdPersonInsightHits * 2);
   if (turns.every((t) => t.chefReply.length < 70)) hospitality -= 4;
+  if (isShallowTwoTurnConversation) hospitality = Math.min(hospitality, 7);
   if (roboticHits > 0) hospitality = Math.min(hospitality, 2);
 
   // 7. Expert Culinary Judgment & Sensory Craft (0-10)
@@ -1156,6 +1297,12 @@ export function evaluateExpertChefConversation(
   let culinaryCraft = Math.round(((craftCoverageRatio + opinionRatio) / 2) * 10);
   if (sensoryTurnHits === 0 && turns.length > 1) {
     culinaryCraft = Math.min(culinaryCraft, 4);
+  }
+  if (missedMacroSatietyDepth) {
+    culinaryCraft = Math.min(culinaryCraft, macroSatietyPartialHits > 0 ? 7 : 5);
+  }
+  if (isShallowTwoTurnConversation) {
+    culinaryCraft = Math.min(culinaryCraft, 5);
   }
   if (unverifiedPerishableHits > 0) {
     culinaryCraft = Math.min(culinaryCraft, 5);
@@ -1199,6 +1346,15 @@ export function evaluateExpertChefConversation(
   );
   if (quickReplyRenderedTurns === 0 && culinaryNoteOrCardTurns === 0) {
     believability -= 2;
+  }
+  if (missedFoodPictureEngagement) {
+    believability -= 3;
+  }
+  if (missedMacroSatietyDepth) {
+    believability -= 2;
+  }
+  if (isShallowTwoTurnConversation) {
+    believability = Math.min(believability, 6);
   }
   if (liveLlmRatio < 1) believability = Math.min(believability, 4);
   if (unverifiedPerishableHits > 0 || prematureDumpTurns > 0 || truncationViolations.length > 0) {
@@ -1370,6 +1526,8 @@ export function evaluateExpertChefConversation(
       finalLearnedFactCount: finalLearnedCount,
       roboticHits,
       questionLimitViolations,
+      macroSatietyHits: macroSatietyFullHits,
+      foodPictureEngagedTurns,
     },
   };
 }

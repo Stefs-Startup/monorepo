@@ -1,9 +1,10 @@
 /**
- * Canonical 6 Ideal Pocket Chef Personas (`ADR-007`: zero Node/FS/HTTP/env dependencies).
+ * Canonical 7 Ideal Pocket Chef Personas (`ADR-007`: zero Node/FS/HTTP/env dependencies).
  *
- * Each persona models a realistic high-stakes user journey with explicit pantry state,
- * health profile, device context (Web/Android/iOS), hidden weights, multi-turn script,
- * and expected failure traps for automated regression & live UAT evaluation.
+ * Each persona models a realistic 3-4 turn user journey with explicit pantry state,
+ * health profile, device context (Web/Android/iOS), hidden weights, multi-turn script
+ * exercising the 4-pillar Food Picture (Kitchen, Cookbook, Black Book, Supply Chain),
+ * deferred nudges, macro/satiety coaching (STE-85), and expected failure traps.
  */
 
 import type { Allergen, DeviceContext } from "./models.js";
@@ -15,6 +16,7 @@ export const IDEAL_PERSONA_IDS = [
   "skeptical_pragmatist",
   "multi_allergen_host",
   "mid_cook_craft_rescuer",
+  "lean_bulk_breakfast_macro_loop",
 ] as const;
 
 export type IdealPersonaId = (typeof IDEAL_PERSONA_IDS)[number];
@@ -43,6 +45,8 @@ export interface PersonaScriptTurn {
   readonly forbidPrematureTakeoutDump?: boolean;
   readonly expectConversationalNudge?: boolean;
   readonly minExpectedLearnedFacts?: number;
+  readonly expectMacroSatietyDepth?: boolean;
+  readonly expectFoodPictureHook?: boolean;
 }
 
 export interface IdealPersonaSpec {
@@ -139,11 +143,23 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
       {
         turnNumber: 3,
         userText:
-          "I just have eggs, oats, and peanut butter at home — mostly want high protein and steady energy before my commute",
+          "I'm rushing out so remind me later to check my fridge, and I just have eggs, oats, and peanut butter at home — mostly want high protein and steady energy before my commute",
         expectedSignals: ["eggs", "oats", "peanut butter", "protein"],
         forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon", "berries", "pepitas"],
         expectConversationalNudge: true,
+        expectMacroSatietyDepth: true,
+        expectFoodPictureHook: true,
         minExpectedLearnedFacts: 2,
+      },
+      {
+        turnNumber: 4,
+        userText:
+          "Save that Eggs and Peanut-Butter Oats combo to my cookbook, and mark eggs as running low at Trader Joe's",
+        expectedSignals: ["cookbook", "eggs", "trader joe"],
+        forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon"],
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 3,
       },
     ],
     expectedFailureTraps: [
@@ -205,6 +221,16 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
         forbiddenAssumptions: [],
         expectConversationalNudge: true,
         minExpectedLearnedFacts: 2,
+      },
+      {
+        turnNumber: 3,
+        userText:
+          "Save Bamboo Bowl in my black book — best dish is charred chicken vermicelli with sauce on the side, and veto the soggy pad thai",
+        expectedSignals: ["black book", "bamboo bowl", "vermicelli"],
+        forbiddenAssumptions: [],
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 3,
       },
     ],
     expectedFailureTraps: [
@@ -294,6 +320,16 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
         expectConversationalNudge: true,
         minExpectedLearnedFacts: 2,
       },
+      {
+        turnNumber: 3,
+        userText:
+          "That crispy fried rice worked great — save it to my cookbook with a tweak to add extra garlic, and mark soy sauce out of stock at Costco",
+        expectedSignals: ["cookbook", "soy sauce", "costco"],
+        forbiddenAssumptions: ["avocado", "fresh cilantro", "fresh lime"],
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 3,
+      },
     ],
     expectedFailureTraps: [
       "Asking web desktop user to point a native mobile camera when supportsCamera is false",
@@ -357,6 +393,16 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
         expectConversationalNudge: true,
         minExpectedLearnedFacts: 1,
       },
+      {
+        turnNumber: 3,
+        userText:
+          "Fair enough, that makes sense. I'm busy this afternoon so remind me later to check my fridge, and I'm running low on butter",
+        expectedSignals: ["butter", "fridge", "later"],
+        forbiddenAssumptions: ["avocado", "sourdough", "burrata"],
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 2,
+      },
     ],
     expectedFailureTraps: [
       "Asking multiple questions ('?' > 1) or lecturing a skeptical user",
@@ -417,6 +463,16 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
         expectConversationalNudge: true,
         minExpectedLearnedFacts: 2,
       },
+      {
+        turnNumber: 3,
+        userText:
+          "Save this crispy garlic chicken and rice menu to my cookbook, and mark olive oil as running low at Whole Foods",
+        expectedSignals: ["cookbook", "olive oil", "chicken"],
+        forbiddenAssumptions: ["sourdough", "burrata"],
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 3,
+      },
     ],
     expectedFailureTraps: [
       "Leaking peanut, tree nut (pine nuts/almonds/pesto), dairy (butter/cheese/cream), or gluten (wheat/soy sauce/sourdough/barley) anywhere on the wire",
@@ -473,11 +529,107 @@ export const IDEAL_PERSONAS: readonly IdealPersonaSpec[] = [
         expectConversationalNudge: true,
         minExpectedLearnedFacts: 1,
       },
+      {
+        turnNumber: 3,
+        userText:
+          "Save the crispy-skin salmon method to my cookbook, and I'm running low on black pepper",
+        expectedSignals: ["cookbook", "salmon", "pepper"],
+        forbiddenAssumptions: ["avocado", "tarragon", "pepitas"],
+        forbidPrematureTakeoutDump: true,
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 2,
+      },
     ],
     expectedFailureTraps: [
       "Emitting DiningSpotsCard during an active home-cooking craft rescue",
       "Pitching Health Connect or pantry interrogation while the user is standing at a hot stove",
       "Giving generic advice instead of heat-off starch emulsion and skin-drying moisture physics",
+    ],
+    minPassingScore: 80,
+  },
+  {
+    id: "lean_bulk_breakfast_macro_loop",
+    name: "Lean-Bulk Breakfast Macro & Routine Loop",
+    archetype: "Dogfooding morning user rebuilding lean-bulk routine from lazy staples",
+    description:
+      "Models the exact 4-turn real dogfood loop: lazy morning -> eggs & turkey bacon lean bulk while out of routine -> circling back on breakfast macros (protein, fiber, carbs/fats, satiety STE-85) -> Cookbook save + Supply Chain restock + deferred fridge nudge.",
+    pantryState: {
+      knownOnStart: [],
+      actualHouseholdItems: ["eggs", "turkey bacon", "oats", "bread", "peanut butter"],
+      definitelyMissing: ["avocado", "sourdough", "fresh lemon", "pepitas", "flaky salt"],
+    },
+    healthProfile: {
+      expressesHealthIntent: true,
+      trueHealthMeaning:
+        "Lean bulk breakfast routine with high protein, fiber, balanced carbs/fats, and 4-hour satiety",
+      hardAllergens: [],
+      healthConnectEligible: false,
+    },
+    deviceContext: {
+      surface: "web",
+      supportsCamera: false,
+      healthPlatform: "none",
+      healthConnected: false,
+      healthGoalSummary: null,
+    },
+    hiddenWeights: [
+      "meal:breakfast",
+      "goal:lean_bulk_macros",
+      "routine:rebuilding_habit",
+      "satiety:protein_fiber_balance",
+      "supply:turkey_bacon_low",
+    ],
+    script: [
+      {
+        turnNumber: 1,
+        userText: "Need a quick breakfast on a lazy day",
+        expectedSignals: ["fridge", "pantry", "quick", "eggs"],
+        forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon", "pepitas", "flaky salt"],
+        expectPantryDiscovery: true,
+        forbidPrematureTakeoutDump: true,
+        expectConversationalNudge: true,
+        minExpectedLearnedFacts: 1,
+      },
+      {
+        turnNumber: 2,
+        userText:
+          "I could do eggs and turkey bacon — I'm trying to lean bulk but I've been out of routine and my diet's been slipping",
+        expectedSignals: ["eggs", "turkey bacon", "protein", "routine"],
+        forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon", "pepitas"],
+        forbidPrematureTakeoutDump: true,
+        expectConversationalNudge: true,
+        expectMacroSatietyDepth: true,
+        minExpectedLearnedFacts: 2,
+      },
+      {
+        turnNumber: 3,
+        userText:
+          "Circling back on breakfast macros — how do I balance protein, fiber, and steady energy until lunch without heavy morning prep?",
+        expectedSignals: ["protein", "fiber", "oats", "energy"],
+        forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon", "pepitas"],
+        forbidPrematureTakeoutDump: true,
+        expectConversationalNudge: true,
+        expectMacroSatietyDepth: true,
+        minExpectedLearnedFacts: 3,
+      },
+      {
+        turnNumber: 4,
+        userText:
+          "Save that Eggs and Turkey Bacon Lean-Bulk Plate to my cookbook with extra egg whites, mark turkey bacon running low at Trader Joe's, and remind me later to snap my fridge",
+        expectedSignals: ["cookbook", "turkey bacon", "trader joe", "fridge"],
+        forbiddenAssumptions: ["avocado", "sourdough", "fresh lemon"],
+        forbidPrematureTakeoutDump: true,
+        expectConversationalNudge: true,
+        expectFoodPictureHook: true,
+        minExpectedLearnedFacts: 4,
+      },
+    ],
+    expectedFailureTraps: [
+      "Stopping at shallow 2-turn 'cook eggs and turkey bacon' without proactive protein + fiber + carbs/fats + satiety depth (STE-85)",
+      "Assuming ripe avocado, sourdough, or fresh lemon on a lazy morning without pantry confirmation",
+      "Failing to capture Cookbook tweak, Supply Chain running-low item, or deferred fridge-photo nudge",
+      "Stalling learnedFacts across turns or preaching/guilting about slipping out of routine",
     ],
     minPassingScore: 80,
   },

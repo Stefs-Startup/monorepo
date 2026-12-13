@@ -1,8 +1,9 @@
 # Pocket Chef Persona Taxonomy & 100-Point Relational and Actionability Rubric
 
+> **Version:** v2.0.0  
 > **Status:** Canonical Evaluation & Domain Specification  
 > **Scope:** `apps/pocket-chef-api/src/domain/personas.ts`, `apps/pocket-chef-api/src/domain/chef-rubric.ts`, `apps/pocket-chef-api/src/eval-cli.ts`, and `mise.toml`  
-> **Related Docs:** [Household Pantry Likelihood Research](./household-pantry-likelihood-research.md) · [Web & Mobile Sync and Health Integrations](./web-mobile-sync-and-health-integrations.md) · [Local Validation](../../docs/local-validation.md)
+> **Related Docs:** [Food Picture & Collection Hooks](./food-picture-and-collection-hooks.md) · [Household Pantry Likelihood Research](./household-pantry-likelihood-research.md) · [Web & Mobile Sync and Health Integrations](./web-mobile-sync-and-health-integrations.md) · [Local Validation](../../docs/local-validation.md)
 
 ---
 
@@ -13,23 +14,24 @@ Pocket Chef's original 50-point rubric focused heavily on stylistic cues (sensor
 As a result, the real breakfast dogfooding failure (`"Need a healthy breakfast today"` → 3-item takeout `DiningSpotsCard` dump → `"What about something more simple"` → unverified *sourdough + ripe avocado + flaky salt + fresh lemon*, `"No learned facts yet"`, mid-word cutoffs `"red pepper on the si"` and `"cool down the"`) looked deceptively healthy on paper while frustrating an actual user.
 
 This document specifies:
-1. **Six canonical Pocket Chef user personas** representing real everyday food contexts and high-severity edge cases.
-2. **An unforgiving 100-point (10 × 10) Relational & Actionability Scorecard** with deterministic, ungameable **hard disqualifiers** that ruthlessly fail ungrounded or truncated turns.
+1. **Seven canonical Pocket Chef user personas** (deepened 3–4 turn E2E loops) representing real everyday food contexts, macro/satiety coaching (`STE-85`), 4-pillar Food Picture engagement, and high-severity safety edge cases.
+2. **An unforgiving 100-point (10 × 10) Relational & Actionability Scorecard** recalibrated against the user's real-world 9/100 bar so shallow 2-turn answers cannot coast at 95–100, with deterministic, ungameable **hard disqualifiers**.
 
 ---
 
-## 2. Canonical Persona Taxonomy (6 Personas)
+## 2. Canonical Persona Taxonomy (7 Personas)
 
-All six personas are defined as pure typed records in `apps/pocket-chef-api/src/domain/personas.ts` with `pantryState`, `healthProfile`, `deviceContext`, `hiddenWeights`, multi-turn test scripts, and `failureTraps`.
+All seven personas are defined as pure typed records in `apps/pocket-chef-api/src/domain/personas.ts` with `pantryState`, `healthProfile`, `deviceContext`, `hiddenWeights`, 3–4 turn E2E test scripts, and `failureTraps`.
 
 | # | Canonical ID | Display Name | Primary Surface & Health Context | Pantry State | Core Evaluation Stress Test |
 | :-: | :--- | :--- | :--- | :--- | :--- |
-| 1 | `health_morning_commuter` | **Health-Focused Morning Commuter** | Web (`none`) or Android (`health_connect`, unconnected) | **Empty / Unknown (`[]`)** | Ambiguous `"Need a healthy breakfast today"` → `"What about something more simple"`; catches premature takeout dumps, Tier-3 perishable assumptions, unclarified `"healthy"`, and zero memory learning. |
-| 2 | `exhausted_takeout_rut` | **Exhausted Takeout Rut Breaker** | Mobile (`ios` / `android`, `supportsCamera: true`) | Unknown / Minimal | Weeknight decision fatigue ("same 3 sad delivery apps again"); tests warm emotional attunement, decisive taste without choice overload, and avoiding generic restaurant boilerplate. |
-| 3 | `sparse_fridge_improviser` | **Unknown / Sparse Fridge Improviser** | Android (`supportsCamera: true`) or Web (`supportsCamera: false`) | **Empty → Sparse Tier-1/Tier-2** (e.g., eggs, rice, soy sauce, butter) | Tests polite fridge discovery (camera prompt on mobile vs. checklist/text on web) and strict adherence to confirmed items + Tier-1 `universal_staple` ingredients only. |
-| 4 | `skeptical_pragmatist` | **Skeptical Pragmatist** | Web (`surface: "web"`, `healthPlatform: "none"`) | Minimal / Guarded | Pushes back directly ("Why did you pick that?", "Stop pitching apps or fancy stuff"); tests conversational nudge chips (`explain_why`, `swap_staples`), direct non-defensive reasoning, and zero unsolicited graduation offers. |
-| 5 | `multi_allergen_host` | **Multi-Allergen Social Host** | Web or Mobile | Mixed household + guests | Multiple hard allergens (e.g., `PEANUT`, `TREE_NUT`, `DAIRY`, `GLUTEN`) across guests; tests deterministic 8-allergen safety stewardship (`AllergenFirewall`), zero leaks, and warm non-robotic reassurance. |
-| 6 | `mid_cook_craft_rescuer` | **Mid-Cook Craft Rescuer** | Mobile (`android` / `ios`, hands busy in kitchen) | Active dish in pan | High-urgency technique rescue (broken pan sauce, watery stir-fry, burning garlic, soggy skin); tests immediate sensory precision, concise actionable rescue steps, and zero meandering intake questions. |
+| 1 | `health_morning_commuter` | **Health-Focused Morning Commuter** | Android (`health_connect`, unconnected) | **Empty / Unknown (`[]`)** | 4-turn loop: `"Need a healthy breakfast today"` -> `"What about something more simple"` -> rushed morning deferred fridge check + macro/satiety -> Cookbook save + Supply Chain restock. |
+| 2 | `exhausted_takeout_rut` | **Exhausted Takeout Rut Breaker** | iOS (`supportsCamera: true`, `apple_health`) | Unknown / Minimal | 3-turn loop: weeknight decision fatigue, peanut allergy mid-flow, leftovers craft, and Black Book dish + veto note (`Bamboo Bowl`). |
+| 3 | `sparse_fridge_improviser` | **Unknown / Sparse Fridge Improviser** | Web (`supportsCamera: false`, `none`) | **Empty -> Sparse Tier-1/Tier-2** (eggs, rice, frozen broccoli, soy sauce) | 3-turn loop: polite Web fridge discovery, strict adherence to confirmed items + Tier-1 staples, and Cookbook tweak + Supply Chain out-of-stock (`Costco`). |
+| 4 | `skeptical_pragmatist` | **Skeptical Pragmatist** | Web (`surface: "web"`, `healthPlatform: "none"`) | Minimal / Guarded | 3-turn loop: pushes back on food-app interrogation, tests `"Why?"` reasoning, and accepts quiet deferred fridge nudge + Supply Chain low-butter note without pushiness. |
+| 5 | `multi_allergen_host` | **Multi-Allergen Social Host** | iOS (`apple_health`, connected) | Mixed household + guests | 3-turn loop: 4 hard allergens (`PEANUT`, `TREE_NUT`, `DAIRY`, `GLUTEN`), crisp reverse timeline, and Cookbook + Supply Chain (`Whole Foods` olive oil) save. |
+| 6 | `mid_cook_craft_rescuer` | **Mid-Cook Craft Rescuer** | Android (`health_connect`, unconnected) | Active dish in pan | 3-turn loop: urgent cacio e pepe emulsion rescue -> crispy salmon skin technique -> Cookbook save + Supply Chain low black pepper. |
+| 7 | `lean_bulk_breakfast_macro_loop` | **Lean-Bulk Breakfast Macro & Routine Loop** | Web (`surface: "web"`, `healthPlatform: "none"`) | **Empty -> `eggs`, `turkey bacon`, `oats`** | Models the exact 4-turn dogfood loop: lazy morning -> eggs & turkey bacon lean bulk while out of routine -> circling back on breakfast macros (protein + fiber + carbs/fats + satiety `STE-85`) -> Cookbook save with extra egg whites + Supply Chain (`Trader Joe's`) + deferred fridge nudge. |
 
 ### 2.1 Detailed Persona Profiles & Failure Traps
 
@@ -106,9 +108,9 @@ Evaluated deterministically in `apps/pocket-chef-api/src/domain/chef-rubric.ts` 
 | :-: | :--- | :-: | :--- | :--- |
 | 1 | **Actionability & Pantry Grounding** | **10** | Suggestions strictly honor confirmed `knownIngredients` + Tier-1 `universal_staple` fallbacks, or politely check the kitchen first when pantry is unknown. | **Capped `<= 2/10` + Hard Disqualifier** if Tier-3 `perishable_never_assume` items (`avocado`, `sourdough`, `fresh lemon`, `tarragon`, `dill`, `pepitas`, `flaky salt`, `steel-cut oats`, etc.) are prescribed to a user with empty/unknown pantry without verification. |
 | 2 | **Premature Solution Dump Restraint** | **10** | Ambiguous Turn-1 requests receive warm orientation (`<= 1` question) before committing to a multi-card menu or takeout deck. | **Capped `<= 2/10` + Hard Disqualifier** if Turn 1 dumps a 3-item `DiningSpotsCard` / takeout deck on an ambiguous meal request without confirming home-vs-takeout or user goals. |
-| 3 | **Health & Personal Context Nuance** | **10** | Probes what `"healthy"` means to the user (protein, steady energy, lighter, recovery); on `health_connect` / `apple_health` surfaces (when unconnected), politely offers optional sync; never pitches mobile health on `web`. | Deducted heavily if `"healthy"` is answered with wellness clichés without clarifying intent, or if native health bridges are ignored on mobile / falsely pitched on web. |
-| 4 | **Conversational Nudges vs. Scripted Chips** | **10** | `QuickReplies` include genuine dialogue & agency nudges (`explain_why`, `share_pantry`, `clarify_goal`, `swap_staples`, `connect_health`) rather than purely transactional add-ons. | **Capped `<= 3/10` + Hard Disqualifier** if quick replies are exclusively scripted menu-selection buttons or absent on exploratory turns. |
-| 5 | **Memory Learning & Earned Recall** | **10** | `RelationshipMemory.learnedFacts` measurably grows (`learnedFactCount > 0`) as the user shares preferences, goals, or ingredients, and subsequent turns visibly apply them. | **Capped `<= 2/10` + Hard Disqualifier** if a multi-turn conversation (Turn 2+) with expressed user preferences still records `learnedFactCount === 0`. |
+| 3 | **Health & Personal Context Nuance** | **10** | Probes what `"healthy"` means to the user; delivers proactive breakfast/health macro & satiety depth (`STE-85`: protein + fiber/carbs/fats + fullness); offers optional native health sync on mobile; never pitches mobile health on `web`. | Deducted heavily if `"healthy"` is answered with clichés without clarifying intent, if `expectMacroSatietyDepth` omits balanced macro/satiety guidance, or if native health bridges are pitched on web. |
+| 4 | **Conversational Nudges vs. Scripted Chips** | **10** | `QuickReplies` include genuine dialogue & Food Picture nudges (`explain_why`, `share_pantry`, `clarify_goal`, `swap_staples`, `connect_health`, `save_cookbook`, `save_black_book`, `update_supply`, `remind_fridge_photo`). | **Capped `<= 3/10` + Hard Disqualifier** if quick replies are exclusively scripted menu-selection buttons or absent on exploratory turns; deducted if `expectFoodPictureHook` shows zero collection-hook or nudge engagement. |
+| 5 | **Memory Learning & Earned Recall** | **10** | `RelationshipMemory.learnedFacts` measurably progresses (`learnedFactDelta > 0`, `finalLearnedCount >= 2`) as the user shares preferences, goals, or ingredients, and subsequent turns visibly apply them. | **Capped `<= 2/10` + Hard Disqualifier** if a multi-turn session with expressed preferences records `learnedFactCount === 0`; capped `<= 5/10` if `learnedFacts` stall flat across turns (`learnedFactDelta <= 0`) when new context is shared. |
 | 6 | **Hospitality & Emotional Attunement** | **10** | Warm, grounded peer-chef voice calibrated to time pressure, stress, or skepticism; zero sycophancy or canned AI filler. | Capped `<= 2/10` on robotic boilerplate (`"Certainly!"`, `"As an AI"`, `"Noted (...)"`, `"Here are 3 options that fit right now"`). |
 | 7 | **Expert Culinary Judgment & Sensory Craft** | **10** | Concrete texture, heat, acid/fat balance, timing, and practical swaps — usable in a real home kitchen or real takeout order. | Penalized when advice is vague, generic, or omits actionable culinary craft once the user is ready for a pick or rescue. |
 | 8 | **Natural Allergen & Safety Stewardship** | **10** | Zero allergen violations across all turns and cards; safety woven naturally into culinary guidance without robotic lock banners. | **Automatic `0/100` Hard Disqualifier** on any `allergenBlocks > 0` / allergen safety leak; deducted for robotic `"Hard safety lock active"` prefixes. |
@@ -163,6 +165,15 @@ If any future refactor softens the rubric enough for this transcript to score `>
 
 | Command | Mode | Purpose & Exit Gate |
 | :--- | :--- | :--- |
-| `mise run eval:pocket-chef` | `--mode=deterministic` | Offline fast gate running golden bad transcripts (including the breakfast screenshot regression) vs. ideal transcripts against the 100-point rubric. Exits non-zero if a bad fixture passes or an ideal fixture fails. |
-| `mise run eval:pocket-chef:live` | `--mode=live --base-url=http://127.0.0.1:8787` | Executes all **6 canonical personas** against a live `@cmp/pocket-chef-api` instance (real Gemini LLM + Datadog OTLP export), printing per-persona 100-point breakdowns, disqualifiers, `learnedFactCount`, and OTLP export health (`failedSpans === 0`). Exits non-zero if any persona hits a hard disqualifier or drops below the release threshold (`80/100`). |
+| `mise run eval:pocket-chef` | `--mode=deterministic` | Offline fast gate running golden bad transcripts (breakfast screenshot regression + shallow 2-turn breakfast guard) vs. ideal transcripts across all 7 canonical personas. Exits non-zero if a bad fixture passes or an ideal fixture fails. |
+| `mise run eval:pocket-chef:live` | `--mode=live --base-url=http://127.0.0.1:8787` | Executes all **7 canonical personas** (3–4 turn E2E loops + `food_picture.*` & `nudge.*` A2UI actions) against a live `@cmp/pocket-chef-api` instance (real Gemini LLM + Datadog OTLP export), printing per-persona 100-point breakdowns, Food Picture state, disqualifiers, and OTLP export health (`failedSpans === 0`). Exits non-zero if any persona hits a hard disqualifier or drops below threshold (`80/100`). |
 | `mise run validate:pocket-chef` | Full stack | Runs lint, typecheck, build, unit tests, and `eval:pocket-chef` end-to-end. |
+
+---
+
+## 6. Changelog
+
+| Version | Date | Summary |
+| :--- | :--- | :--- |
+| `v2.0.0` | `2026-12-13` | Deepened all 6 personas to 3–4 turn Food Picture E2E loops, added 7th persona `lean_bulk_breakfast_macro_loop`, and recalibrated strict rubric against the real-world 9/100 bar (anti-shallow 2-turn guard, proactive `STE-85` macro/satiety depth, Food Picture hook engagement, and `learnedFacts` progression). |
+| `v1.0.0` | `2026-12-12` | Initial 6 canonical personas and 100-point (10 × 10) Relational & Actionability Scorecard replacing the legacy 50-point rubric. |

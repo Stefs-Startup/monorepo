@@ -1002,6 +1002,174 @@ export function renderPocketChefWebClientHtml(
       border-radius: 999px;
       display: inline-block;
     }
+    .fp-shell {
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      padding: 0.35rem 1.25rem;
+    }
+    .fp-shell[data-earned="false"] {
+      background: var(--bg);
+      padding: 0.24rem 1.25rem;
+    }
+    .fp-strip {
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .fp-strip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 0.22rem 0.55rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      text-align: left;
+    }
+    .fp-strip-btn:hover {
+      background: var(--surface-alt);
+      color: var(--ink);
+    }
+    .fp-shell[data-earned="true"] .fp-strip-btn {
+      color: var(--ink);
+      border-color: var(--border);
+      background: var(--bg);
+    }
+    .fp-pillars {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .fp-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.22rem;
+      padding: 0.1rem 0.48rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: var(--surface-alt);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .fp-pill.lit {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border-color: #F59E0B;
+    }
+    .fp-pill.warn {
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+      border-color: #F59E0B;
+    }
+    .fp-drawer {
+      max-width: 780px;
+      margin: 0.45rem auto 0.2rem auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.75rem 0.85rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.65rem;
+    }
+    .fp-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.6rem 0.7rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+    .fp-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent-dark);
+    }
+    .fp-entry {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.42rem 0.55rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.8rem;
+      line-height: 1.38;
+    }
+    .fp-entry-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.15rem;
+    }
+    .fp-mini-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      padding: 0.14rem 0.45rem;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .fp-mini-btn:hover { background: var(--surface-alt); }
+    .fp-mini-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+    }
+    .fp-mini-btn.danger {
+      color: var(--err-ink);
+      border-color: #FECACA;
+    }
+    .hook-save-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: 0.15rem;
+    }
+    .deferred-nudge-bar {
+      max-width: 780px;
+      margin: 0 auto 0.55rem auto;
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 10px;
+      padding: 0.5rem 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+    }
+    .deferred-nudge-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 0.12rem;
+      min-width: 180px;
+      flex: 1;
+    }
+    .deferred-nudge-title { font-weight: 700; color: var(--accent-dark); }
+    .deferred-nudge-reason { color: var(--muted); font-size: 0.78rem; }
+    .deferred-nudge-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -1025,9 +1193,20 @@ export function renderPocketChefWebClientHtml(
 
   <div id="workspace" class="workspace">
     <main class="app-pane">
+      <section id="food-picture-shell" class="fp-shell" data-earned="false" aria-label="Food Picture Summary">
+        <div class="fp-strip">
+          <button id="btn-toggle-food-picture" type="button" class="fp-strip-btn" aria-expanded="false" aria-controls="food-picture-drawer">
+            <span id="fp-strip-label">Food Picture · builds as we chat</span>
+            <span id="fp-pillar-pills" class="fp-pillars"></span>
+          </button>
+          <span id="fp-strip-chevron" class="subtitle" style="margin:0;font-size:0.75rem;"></span>
+        </div>
+        <div id="food-picture-drawer" class="fp-drawer hidden"></div>
+      </section>
       <div id="chef-view" class="scroll-area" aria-live="polite"></div>
       <div id="kitchen-view" class="scroll-area hidden"></div>
       <form id="composer-form" class="composer">
+        <div id="deferred-nudge-bar" class="deferred-nudge-bar hidden" role="status" aria-live="polite"></div>
         <div id="pantry-helper-drawer" class="pantry-helper-drawer hidden" aria-label="Share Fridge and Pantry">
           <div class="pantry-helper-head">
             <span>Share what's actually in your fridge &amp; pantry</span>
@@ -1264,11 +1443,22 @@ export function renderPocketChefWebClientHtml(
         },
         selectedStaples: new Set(),
         openInsights: new Set(),
+        foodPictureDrawerOpen: false,
+        shownNudgeIds: new Set(),
+        turnHooks: {},
         policyRevision: 0,
         activeDirectives: [],
         busy: false,
       };
       localStorage.setItem("pocket_chef_session_id", state.sessionId);
+
+      const elFoodPictureShell = document.getElementById("food-picture-shell");
+      const elBtnToggleFoodPicture = document.getElementById("btn-toggle-food-picture");
+      const elFpStripLabel = document.getElementById("fp-strip-label");
+      const elFpPillarPills = document.getElementById("fp-pillar-pills");
+      const elFpStripChevron = document.getElementById("fp-strip-chevron");
+      const elFoodPictureDrawer = document.getElementById("food-picture-drawer");
+      const elDeferredNudgeBar = document.getElementById("deferred-nudge-bar");
 
       const elChefView = document.getElementById("chef-view");
       const elKitchenView = document.getElementById("kitchen-view");
@@ -2352,7 +2542,409 @@ export function renderPocketChefWebClientHtml(
         return bar;
       }
 
+      function renderFoodPictureAndNudgeBar() {
+        const m = state.memory;
+        const pantry = (m && Array.isArray(m.knownIngredients) ? m.knownIngredients : []).filter((p) => !p.used);
+        const notes = m && Array.isArray(m.culinaryNotes) ? m.culinaryNotes : [];
+        const cookbook = m && Array.isArray(m.cookbookEntries) ? m.cookbookEntries : [];
+        const blackBook = m && Array.isArray(m.blackBookEntries) ? m.blackBookEntries : [];
+        const supply = m && Array.isArray(m.supplyChainEntries) ? m.supplyChainEntries : [];
+        const nudges = m && Array.isArray(m.pendingNudges) ? m.pendingNudges : [];
+
+        const kitchenCount = pantry.length + notes.length;
+        const lowSupplyCount = supply.filter(
+          (s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed",
+        ).length;
+        const totalEarned = kitchenCount + cookbook.length + blackBook.length + supply.length;
+        const earned = totalEarned > 0;
+
+        elFoodPictureShell.dataset.earned = earned ? "true" : "false";
+        elBtnToggleFoodPicture.setAttribute("aria-expanded", state.foodPictureDrawerOpen ? "true" : "false");
+        elFpStripLabel.textContent = earned
+          ? "Food Picture (" + totalEarned + ")"
+          : "Food Picture · builds as we chat";
+        elFpStripChevron.textContent = earned
+          ? (state.foodPictureDrawerOpen ? "Hide ▴" : "Open ▾")
+          : "";
+
+        elFpPillarPills.innerHTML = "";
+        if (earned) {
+          const pillars = [
+            { label: "Kitchen", count: kitchenCount, warn: false },
+            { label: "Cookbook", count: cookbook.length, warn: false },
+            { label: "Black Book", count: blackBook.length, warn: false },
+            {
+              label: "Supply Chain",
+              count: supply.length,
+              warn: lowSupplyCount > 0,
+              suffix: lowSupplyCount > 0 ? " (" + lowSupplyCount + " low)" : "",
+            },
+          ];
+          for (const p of pillars) {
+            const cls = "fp-pill" + (p.warn ? " warn" : p.count > 0 ? " lit" : "");
+            elFpPillarPills.appendChild(
+              el("span", cls, p.label + " " + p.count + (p.suffix || "")),
+            );
+          }
+        }
+
+        elFoodPictureDrawer.classList.toggle("hidden", !state.foodPictureDrawerOpen || !earned);
+        elFoodPictureDrawer.innerHTML = "";
+        if (state.foodPictureDrawerOpen && earned) {
+          // 1. Kitchen card
+          const kCard = el("div", "fp-card");
+          const kHead = el("div", "fp-card-head");
+          kHead.appendChild(el("span", "", "Kitchen (" + kitchenCount + ")"));
+          const kShare = el("button", "fp-mini-btn", "Update Fridge");
+          kShare.type = "button";
+          kShare.addEventListener("click", () => {
+            elPantryDrawer.classList.remove("hidden");
+            renderStapleChips();
+            elPantryCustomInput.focus();
+          });
+          kHead.appendChild(kShare);
+          kCard.appendChild(kHead);
+          if (pantry.length > 0) {
+            kCard.appendChild(el("div", "fp-entry", "On hand: " + pantry.map((p) => p.name).join(", ")));
+          }
+          for (const n of notes.slice(0, 4)) {
+            kCard.appendChild(el("div", "fp-entry", "Note: " + (n.title || n.summary || "Chef note")));
+          }
+          if (kitchenCount === 0) {
+            kCard.appendChild(el("div", "subtitle", "No fridge items pinned yet."));
+          }
+          elFoodPictureDrawer.appendChild(kCard);
+
+          // 2. Cookbook card
+          const cbCard = el("div", "fp-card");
+          cbCard.appendChild(el("div", "fp-card-head", "Cookbook (" + cookbook.length + ")"));
+          if (cookbook.length === 0) {
+            cbCard.appendChild(el("div", "subtitle", "Saved builds & tweaks appear here."));
+          } else {
+            for (const entry of cookbook) {
+              const row = el("div", "fp-entry");
+              row.appendChild(
+                el(
+                  "strong",
+                  "",
+                  entry.title + (entry.cookedCount > 1 ? " (" + entry.cookedCount + "x)" : ""),
+                ),
+              );
+              const metaParts = [entry.mealSlot, entry.macroNote, entry.craftTip].filter(Boolean);
+              if (metaParts.length > 0) {
+                row.appendChild(el("div", "subtitle", metaParts.join(" · ")));
+              }
+              if (Array.isArray(entry.userTweaks) && entry.userTweaks.length > 0) {
+                row.appendChild(el("div", "", "Tweaks: " + entry.userTweaks.join("; ")));
+              }
+              const acts = el("div", "fp-entry-actions");
+              const cookBtn = el("button", "fp-mini-btn", "+1 Cooked");
+              cookBtn.type = "button";
+              cookBtn.addEventListener("click", () => {
+                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "cookbook", action: "increment" });
+                sendAction(
+                  currentTurnId(),
+                  "food_picture_drawer",
+                  "food_picture.save_cookbook",
+                  { id: entry.id, title: entry.title, incrementCooked: true },
+                  null,
+                );
+              });
+              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+              rmBtn.type = "button";
+              rmBtn.addEventListener("click", () => {
+                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "cookbook", action: "remove" });
+                sendAction(
+                  currentTurnId(),
+                  "food_picture_drawer",
+                  "food_picture.save_cookbook",
+                  { id: entry.id, title: entry.title, remove: true },
+                  null,
+                );
+              });
+              acts.appendChild(cookBtn);
+              acts.appendChild(rmBtn);
+              row.appendChild(acts);
+              cbCard.appendChild(row);
+            }
+          }
+          elFoodPictureDrawer.appendChild(cbCard);
+
+          // 3. Black Book card
+          const bbCard = el("div", "fp-card");
+          bbCard.appendChild(el("div", "fp-card-head", "Black Book (" + blackBook.length + ")"));
+          if (blackBook.length === 0) {
+            bbCard.appendChild(el("div", "subtitle", "Spots, go-to orders, & vetoes appear here."));
+          } else {
+            for (const entry of blackBook) {
+              const row = el("div", "fp-entry");
+              const header = [entry.restaurantName, entry.cuisine, entry.priceTier].filter(Boolean).join(" · ");
+              row.appendChild(el("strong", "", header));
+              if (Array.isArray(entry.bestDishes) && entry.bestDishes.length > 0) {
+                row.appendChild(el("div", "", "Order: " + entry.bestDishes.join(", ")));
+              }
+              if (Array.isArray(entry.vetoedDishes) && entry.vetoedDishes.length > 0) {
+                row.appendChild(el("div", "subtitle", "Skip: " + entry.vetoedDishes.join(", ")));
+              }
+              if (entry.craftNote) {
+                row.appendChild(el("div", "subtitle", entry.craftNote));
+              }
+              const acts = el("div", "fp-entry-actions");
+              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+              rmBtn.type = "button";
+              rmBtn.addEventListener("click", () => {
+                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "black_book", action: "remove" });
+                sendAction(
+                  currentTurnId(),
+                  "food_picture_drawer",
+                  "food_picture.save_black_book",
+                  { id: entry.id, restaurantName: entry.restaurantName, remove: true },
+                  null,
+                );
+              });
+              acts.appendChild(rmBtn);
+              row.appendChild(acts);
+              bbCard.appendChild(row);
+            }
+          }
+          elFoodPictureDrawer.appendChild(bbCard);
+
+          // 4. Supply Chain card
+          const scCard = el("div", "fp-card");
+          scCard.appendChild(el("div", "fp-card-head", "Supply Chain (" + supply.length + ")"));
+          if (supply.length === 0) {
+            scCard.appendChild(el("div", "subtitle", "Low / restock items appear here."));
+          } else {
+            for (const entry of supply) {
+              const row = el("div", "fp-entry");
+              row.appendChild(
+                el(
+                  "strong",
+                  "",
+                  entry.itemName + (entry.store ? " @ " + entry.store : ""),
+                ),
+              );
+              row.appendChild(
+                el("div", "subtitle", "Status: " + String(entry.status || "running_low").replace(/_/g, " ")),
+              );
+              const acts = el("div", "fp-entry-actions");
+              const statuses = [
+                { key: "running_low", label: "Low" },
+                { key: "out", label: "Out" },
+                { key: "on_hand", label: "Restocked" },
+              ];
+              for (const st of statuses) {
+                const sBtn = el(
+                  "button",
+                  "fp-mini-btn" + (entry.status === st.key ? " active" : ""),
+                  st.label,
+                );
+                sBtn.type = "button";
+                sBtn.addEventListener("click", () => {
+                  mirrorRumAction("pocket_chef.food_picture_saved", {
+                    pillar: "supply_chain",
+                    action: "save",
+                    status: st.key,
+                  });
+                  sendAction(
+                    currentTurnId(),
+                    "food_picture_drawer",
+                    "food_picture.update_supply",
+                    { id: entry.id, itemName: entry.itemName, status: st.key, store: entry.store || undefined },
+                    null,
+                  );
+                });
+                acts.appendChild(sBtn);
+              }
+              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+              rmBtn.type = "button";
+              rmBtn.addEventListener("click", () => {
+                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "supply_chain", action: "remove" });
+                sendAction(
+                  currentTurnId(),
+                  "food_picture_drawer",
+                  "food_picture.update_supply",
+                  { id: entry.id, itemName: entry.itemName, remove: true },
+                  null,
+                );
+              });
+              acts.appendChild(rmBtn);
+              row.appendChild(acts);
+              scCard.appendChild(row);
+            }
+          }
+          elFoodPictureDrawer.appendChild(scCard);
+        }
+
+        // Quiet, dismissible Deferred Nudge bar
+        const activeNudge = nudges.find((n) => n.status === "pending");
+        elDeferredNudgeBar.innerHTML = "";
+        if (!activeNudge) {
+          elDeferredNudgeBar.classList.add("hidden");
+        } else {
+          elDeferredNudgeBar.classList.remove("hidden");
+          if (!state.shownNudgeIds.has(activeNudge.id)) {
+            state.shownNudgeIds.add(activeNudge.id);
+            emitUiSignal("nudge_shown", currentTurnId(), activeNudge.kind, {
+              nudgeId: activeNudge.id,
+              nudgeKind: activeNudge.kind,
+            });
+          }
+          const copy = el("div", "deferred-nudge-copy");
+          copy.appendChild(el("div", "deferred-nudge-title", activeNudge.title || "Snap your fridge when free"));
+          if (activeNudge.reason) {
+            copy.appendChild(el("div", "deferred-nudge-reason", activeNudge.reason));
+          }
+          elDeferredNudgeBar.appendChild(copy);
+
+          const actions = el("div", "deferred-nudge-actions");
+          const btnSnap = el("button", "btn-primary", "Snap fridge now");
+          btnSnap.id = "btn-nudge-complete";
+          btnSnap.type = "button";
+          btnSnap.addEventListener("click", () => {
+            emitUiSignal("nudge_acted", currentTurnId(), "complete", {
+              action: "complete",
+              nudgeId: activeNudge.id,
+              nudgeKind: activeNudge.kind,
+            });
+            sendAction(
+              currentTurnId(),
+              "deferred_nudge",
+              "nudge.complete",
+              { nudgeId: activeNudge.id, kind: activeNudge.kind },
+              null,
+            );
+            elPantryDrawer.classList.remove("hidden");
+            renderStapleChips();
+            elPantryCustomInput.focus();
+          });
+
+          const btnSnooze = el("button", "ghost", "Remind later");
+          btnSnooze.id = "btn-nudge-snooze";
+          btnSnooze.type = "button";
+          btnSnooze.addEventListener("click", () => {
+            emitUiSignal("nudge_acted", currentTurnId(), "snooze", {
+              action: "snooze",
+              nudgeId: activeNudge.id,
+              nudgeKind: activeNudge.kind,
+            });
+            sendAction(
+              currentTurnId(),
+              "deferred_nudge",
+              "nudge.snooze",
+              { nudgeId: activeNudge.id, kind: activeNudge.kind, snoozeHours: 6 },
+              null,
+            );
+          });
+
+          const btnDismiss = el("button", "ghost", "Dismiss");
+          btnDismiss.id = "btn-nudge-dismiss";
+          btnDismiss.type = "button";
+          btnDismiss.addEventListener("click", () => {
+            emitUiSignal("nudge_dismissed", currentTurnId(), activeNudge.kind, {
+              action: "dismiss",
+              nudgeId: activeNudge.id,
+              nudgeKind: activeNudge.kind,
+            });
+            sendAction(
+              currentTurnId(),
+              "deferred_nudge",
+              "nudge.dismiss",
+              { nudgeId: activeNudge.id, kind: activeNudge.kind },
+              null,
+            );
+          });
+
+          actions.appendChild(btnSnap);
+          actions.appendChild(btnSnooze);
+          actions.appendChild(btnDismiss);
+          elDeferredNudgeBar.appendChild(actions);
+        }
+      }
+
+      function renderTurnCollectionHookBar(turnId) {
+        const hooks = state.turnHooks[turnId];
+        if (!hooks) return null;
+        const m = state.memory;
+        const savedCookbooks = new Set(
+          (m && Array.isArray(m.cookbookEntries) ? m.cookbookEntries : []).map((c) =>
+            String(c.title || "").trim().toLowerCase(),
+          ),
+        );
+        const savedBlackBooks = new Set(
+          (m && Array.isArray(m.blackBookEntries) ? m.blackBookEntries : []).map((b) =>
+            String(b.restaurantName || "").trim().toLowerCase(),
+          ),
+        );
+        const bar = el("div", "hook-save-bar");
+
+        if (hooks.cookbookCandidate && hooks.cookbookCandidate.title) {
+          const cb = hooks.cookbookCandidate;
+          const already = savedCookbooks.has(String(cb.title).trim().toLowerCase());
+          const btn = el(
+            "button",
+            "fp-mini-btn" + (already ? " active" : ""),
+            already ? "Saved in Cookbook: " + cb.title : "+ Save to Cookbook: " + cb.title,
+          );
+          btn.type = "button";
+          if (!already) {
+            btn.addEventListener("click", () => {
+              mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "cookbook", action: "save" });
+              sendAction(
+                turnId,
+                "collection_hook",
+                "food_picture.save_cookbook",
+                {
+                  title: cb.title,
+                  mealSlot: cb.mealSlot,
+                  craftTip: cb.craftTip,
+                  macroNote: cb.macroNote,
+                  baseIngredients: cb.baseIngredients,
+                  userTweaks: cb.userTweaks,
+                },
+                null,
+              );
+            });
+          }
+          bar.appendChild(btn);
+        }
+
+        if (hooks.blackBookCandidate && hooks.blackBookCandidate.restaurantName) {
+          const bb = hooks.blackBookCandidate;
+          const already = savedBlackBooks.has(String(bb.restaurantName).trim().toLowerCase());
+          const btn = el(
+            "button",
+            "fp-mini-btn" + (already ? " active" : ""),
+            already ? "Saved in Black Book: " + bb.restaurantName : "+ Save to Black Book: " + bb.restaurantName,
+          );
+          btn.type = "button";
+          if (!already) {
+            btn.addEventListener("click", () => {
+              mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "black_book", action: "save" });
+              sendAction(
+                turnId,
+                "collection_hook",
+                "food_picture.save_black_book",
+                {
+                  restaurantName: bb.restaurantName,
+                  cuisine: bb.cuisine,
+                  bestDishes: bb.bestDishes,
+                  vetoedDishes: bb.vetoedDishes,
+                  craftNote: bb.craftNote,
+                  priceTier: bb.priceTier,
+                },
+                null,
+              );
+            });
+          }
+          bar.appendChild(btn);
+        }
+
+        return bar.childElementCount > 0 ? bar : null;
+      }
+
       function renderAll() {
+        renderFoodPictureAndNudgeBar();
         elChefView.innerHTML = "";
         for (const sid of state.turnOrder) {
           const s = state.surfaces[sid];
@@ -2363,7 +2955,9 @@ export function renderPocketChefWebClientHtml(
           }
           const rendered = renderComponent(s, "root");
           if (rendered) wrap.appendChild(rendered);
-          if (sid !== "turn_0" && sid !== "turn_1") {
+          const hookBar = renderTurnCollectionHookBar(sid);
+          if (hookBar) wrap.appendChild(hookBar);
+          if (sid !== "turn_0" && sid !== "turn_1" && !String(sid).startsWith("action_")) {
             wrap.appendChild(renderFeedbackBar(sid));
           }
           elChefView.appendChild(wrap);
@@ -2627,6 +3221,9 @@ export function renderPocketChefWebClientHtml(
               if (eventName === "meta") {
                 turnMeta = parsed;
                 if (userLabel && parsed.turnId) state.turnUserLabels[parsed.turnId] = userLabel;
+                if (parsed.turnId && parsed.collectionHooks) {
+                  state.turnHooks[parsed.turnId] = parsed.collectionHooks;
+                }
                 if (isConversationTurn && parsed.agentMode) {
                   elObsMode.textContent = parsed.agentMode;
                   elProviderPill.textContent = "Provider: " + parsed.agentMode;
@@ -2644,6 +3241,9 @@ export function renderPocketChefWebClientHtml(
                   persistDeviceContext();
                 }
               } else if (eventName === "done") {
+                if (parsed.turnId && parsed.collectionHooks) {
+                  state.turnHooks[parsed.turnId] = parsed.collectionHooks;
+                }
                 if (parsed.memory) {
                   state.memory = parsed.memory;
                   if (parsed.memory.deviceContext) {
@@ -3007,6 +3607,23 @@ export function renderPocketChefWebClientHtml(
         }
       });
 
+      elBtnToggleFoodPicture.addEventListener("click", () => {
+        const m = state.memory;
+        const pantry = (m && Array.isArray(m.knownIngredients) ? m.knownIngredients : []).filter((p) => !p.used);
+        const notes = m && Array.isArray(m.culinaryNotes) ? m.culinaryNotes : [];
+        const cookbook = m && Array.isArray(m.cookbookEntries) ? m.cookbookEntries : [];
+        const blackBook = m && Array.isArray(m.blackBookEntries) ? m.blackBookEntries : [];
+        const supply = m && Array.isArray(m.supplyChainEntries) ? m.supplyChainEntries : [];
+        const total = pantry.length + notes.length + cookbook.length + blackBook.length + supply.length;
+        if (total === 0) {
+          elPantryDrawer.classList.toggle("hidden");
+          renderStapleChips();
+          return;
+        }
+        state.foodPictureDrawerOpen = !state.foodPictureDrawerOpen;
+        renderFoodPictureAndNudgeBar();
+      });
+
       document.getElementById("btn-new-session").addEventListener("click", () => {
         if (feedbackModalState.open) closeFeedbackModal();
         state.sessionId = crypto.randomUUID();
@@ -3016,6 +3633,9 @@ export function renderPocketChefWebClientHtml(
         state.turnUserLabels = {};
         state.turnFeedback = {};
         state.openInsights.clear();
+        state.foodPictureDrawerOpen = false;
+        state.shownNudgeIds.clear();
+        state.turnHooks = {};
         state.traces = [];
         state.memory = null;
         state.scorecard = null;
