@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pocketchef.demo.BuildConfig
 import com.pocketchef.demo.domain.a2ui.A2UiClientActionEnvelope
 import com.pocketchef.demo.domain.a2ui.MY_KITCHEN_SURFACE_ID
 import com.pocketchef.demo.domain.model.ConnectionState
@@ -782,11 +783,17 @@ private fun ServerAndEvalSettingsSheet(
             )
         }
 
+        val defaultHomelabUrl = BuildConfig.DEFAULT_POCKET_CHEF_SERVER_URL
+            .ifBlank { "https://raspberrypi.tail9b71e5.ts.net:8787" }
+
         OutlinedTextField(
             value = draftUrl,
             onValueChange = { draftUrl = it },
             label = { Text("Pocket Chef API URL") },
-            placeholder = { Text("http://10.0.2.2:8787") },
+            placeholder = { Text(defaultHomelabUrl) },
+            supportingText = {
+                Text("Use Tailscale HTTPS (*.ts.net) on physical devices so Android TLS trusts the connection and eval_queue.jsonl flushes automatically.")
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -795,6 +802,12 @@ private fun ServerAndEvalSettingsSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            OutlinedButton(
+                onClick = { draftUrl = defaultHomelabUrl },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text("Homelab (Tailscale)")
+            }
             OutlinedButton(
                 onClick = { draftUrl = "http://10.0.2.2:8787" },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),

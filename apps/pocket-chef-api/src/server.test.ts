@@ -722,4 +722,1342 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("serves Pocket Chef A2UI web client, session replay API, and exports Zero-PII Datadog OTLP spans", async () => {
+    const exportedBodies: string[] = [];
+    const exportedHeaders: Record<string, string>[] = [];
+    const api = createPocketChefApiServer({
+      dataDir: null,
+      llmConfig: { providerOverride: "local" },
+      otlpConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://otlp.datadoghq.com/v1/traces",
+        headers: { "dd-api-key": "dd-secret-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          exportedBodies.push(String(init?.body ?? ""));
+          exportedHeaders.push((init?.headers as Record<string, string>) ?? {});
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch,
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Web client at GET /
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.ok(webHtml.includes("Pocket Chef"));
+      assert.ok(webHtml.includes("Observability &amp; Loop Inspector"));
+      assert.ok(webHtml.includes("Device / Sync Surface"));
+      assert.ok(webHtml.includes("Share Fridge / Pantry"));
+      assert.ok(webHtml.includes("100-Point Scorecard &amp; Disqualifiers"));
+      assert.ok(webHtml.includes("Why this?"));
+      assert.ok(webHtml.includes("/api/v1/chef/stream"));
+
+      // 2. Run a turn containing PII to verify scrubbing across replay + OTLP
+      const sessionId = "11111111-2222-4333-8444-555555555555";
+      const streamRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "I want spicy Thai takeout tonight, contact me at chef.fan@example.com",
+        }),
+      });
+      assert.equal(streamRes.status, 200);
+      await readSseResponse(streamRes);
+
+      // Give microtask/promise a tick for async OTLP export
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(exportedBodies.length, 1);
+      assert.equal(exportedHeaders[0]?.["dd-api-key"], "dd-secret-key");
+      assert.equal(exportedBodies[0]!.includes("chef.fan@example.com"), false);
+      assert.ok(exportedBodies[0]!.includes("[REDACTED_EMAIL]"));
+      assert.ok(exportedBodies[0]!.includes("gen_ai.prompt"));
+      assert.ok(exportedBodies[0]!.includes("gen_ai.completion"));
+      assert.ok(exportedBodies[0]!.includes("4bf92f3577b34da6a3ce929d0e0e4736"));
+
+      // 3. Verify /api/v1/evals/sessions and /replay
+      const sessionsRes = await fetch(`${baseUrl}/api/v1/evals/sessions`);
+      assert.equal(sessionsRes.status, 200);
+      const sessionsJson = (await sessionsRes.json()) as {
+        sessions: Array<{ sessionId: string; turnCount: number; latestUserInput?: string }>;
+      };
+      assert.equal(sessionsJson.sessions.length, 1);
+      assert.equal(sessionsJson.sessions[0]?.sessionId, sessionId);
+      assert.equal(sessionsJson.sessions[0]?.turnCount, 1);
+      assert.ok(sessionsJson.sessions[0]?.latestUserInput?.includes("[REDACTED_EMAIL]"));
+
+      const replayRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sessionId}/replay`,
+      );
+      assert.equal(replayRes.status, 200);
+      const replayJson = (await replayRes.json()) as {
+        traces: Array<{ userInput?: string; chefReply?: string; renderedComponents?: string[] }>;
+      };
+      assert.equal(replayJson.traces.length, 1);
+      assert.ok(replayJson.traces[0]?.userInput?.includes("spicy Thai takeout"));
+      assert.equal(replayJson.traces[0]?.userInput?.includes("chef.fan@example.com"), false);
+      assert.ok(Boolean(replayJson.traces[0]?.chefReply));
+      assert.ok((replayJson.traces[0]?.renderedComponents ?? []).includes("ChefBubble"));
+
+      // 4. Verify /evals HTML includes Conversation & Loop Replay + 100-point Scorecards + OTLP status
+      const evalsRes = await fetch(`${baseUrl}/evals`);
+      assert.equal(evalsRes.status, 200);
+      const evalsHtml = await evalsRes.text();
+      assert.ok(evalsHtml.includes("Conversation &amp; Loop Replay"));
+      assert.ok(evalsHtml.includes("100-Point Relational &amp; Actionability Scorecards"));
+      assert.ok(evalsHtml.includes("DATADOG"));
+      assert.ok(evalsHtml.includes("Open Pocket Chef Web Client"));
+
+      // 5. Verify strict 100-point Expert Chef scorecard endpoint
+      const scoreRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sessionId}/scorecard`,
+      );
+      assert.equal(scoreRes.status, 200);
+      const scoreJson = (await scoreRes.json()) as {
+        scorecard: { totalScore: number; maxScore: number; hardDisqualifiers: string[] };
+      };
+      assert.equal(scoreJson.scorecard.maxScore, 100);
+      assert.ok(scoreJson.scorecard.hardDisqualifiers.length >= 1);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("syncs DeviceContext 1:1 across Web/Mobile, persists scrubbed LLM learnedWeights into learnedFacts, and feeds full fidelity into 100-point scorecard", async () => {
+    const dataDir = makeTempDir();
+    let turnIndex = 0;
+
+    const mockUpstream = http.createServer(async (_req, res) => {
+      turnIndex += 1;
+      const spec =
+        turnIndex === 1
+          ? {
+              reply:
+                "Happy to keep breakfast light and steady! Quick check before I pitch ideas: are we cooking from your kitchen or grabbing something out, and what does healthy mean to you today (protein, sustained energy, or lighter calories)? If you want, you can also snap a quick fridge photo or opt into Android Health Connect.",
+              whyThisFits:
+                "Checks your pantry and personal definition of healthy before recommending specialty ingredients.",
+              quickReplies: [
+                {
+                  label: "Here's what's in my fridge",
+                  payload: "I have eggs, oats, milk, and peanut butter.",
+                  nudgeKind: "share_pantry",
+                },
+                {
+                  label: "Why are you asking?",
+                  payload: "Why did you ask about my fridge and what healthy means?",
+                  nudgeKind: "explain_why",
+                },
+                {
+                  label: "Just use basic staples",
+                  payload: "Just give me something fast with eggs or oats.",
+                  nudgeKind: "swap_staples",
+                },
+              ],
+              hiddenWeightsObserved: [
+                "prefers simple high-protein morning fuel",
+                "prefers simple high-protein morning fuel",
+                "wants steady energy email chef.user@example.com",
+              ],
+            }
+          : {
+              reply:
+                "With eggs and oats on hand, go for a 5-minute soft-scrambled egg bowl over warm salted oats — silky curds, zero specialty shopping, and steady protein for your morning.",
+              whyThisFits:
+                "Uses only Tier-1 staples you already confirmed with fast cleanup.",
+              choiceDeck: {
+                title: "Simple Staple Breakfasts",
+                subtitle: "Built strictly from what you have on hand.",
+                items: [
+                  {
+                    id: "savory_egg_oats",
+                    title: "5-Min Soft-Scramble & Warm Oats",
+                    subtitle: "Creamy eggs folded over savory oats with a pinch of salt and pepper.",
+                    whyThisFits: "High protein, under 6 minutes, zero grocery run.",
+                    timeMinutes: 6,
+                    estimatedCostDollars: 2,
+                    ctaLabel: "Make this",
+                  },
+                ],
+              },
+              quickReplies: [
+                {
+                  label: "Why this combo?",
+                  payload: "Why did you suggest savory egg oats?",
+                  nudgeKind: "explain_why",
+                },
+                {
+                  label: "Swap for sweet oats",
+                  payload: "What about a sweet peanut butter oat bowl instead?",
+                  nudgeKind: "swap_staples",
+                },
+              ],
+              hiddenWeightsObserved: ["likes fast low-cleanup weekday breakfasts"],
+            };
+
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(spec) } }] })}\n\n`,
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockUpstream.listen(0, "127.0.0.1", resolve));
+    const upAddr = mockUpstream.address() as { port: number };
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: {
+        providerOverride: "openai",
+        openaiApiKey: "sk-test-sync-key",
+        openaiBaseUrl: `http://127.0.0.1:${upAddr.port}`,
+        firstByteTimeoutMs: 2000,
+        totalTimeoutMs: 4000,
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      const sharedSessionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+      // 1. Create session with Android DeviceContext (including PII in healthGoalSummary)
+      const createRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sharedSessionId,
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+            healthConnected: false,
+            healthGoalSummary: "Morning protein focus, contact alice@example.com",
+          },
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const createdJson = (await createRes.json()) as {
+        sessionId: string;
+        deviceContext: {
+          surface: string;
+          supportsCamera: boolean;
+          healthPlatform: string;
+          healthConnected: boolean;
+          healthGoalSummary: string | null;
+        };
+        memory: RelationshipMemory;
+      };
+      assert.equal(createdJson.deviceContext.surface, "android");
+      assert.equal(createdJson.deviceContext.supportsCamera, true);
+      assert.equal(createdJson.deviceContext.healthPlatform, "health_connect");
+      assert.equal(
+        createdJson.deviceContext.healthGoalSummary?.includes("alice@example.com"),
+        false,
+      );
+      assert.ok(
+        createdJson.deviceContext.healthGoalSummary?.includes("[REDACTED_EMAIL]"),
+      );
+      assert.equal(createdJson.memory.deviceContext?.surface, "android");
+
+      // 2. GET /api/v1/sessions/:id returns synced DeviceContext
+      const getRes = await fetch(`${baseUrl}/api/v1/sessions/${sharedSessionId}`);
+      assert.equal(getRes.status, 200);
+      const getJson = (await getRes.json()) as {
+        deviceContext: { surface: string; healthPlatform: string };
+        memory: RelationshipMemory;
+      };
+      assert.equal(getJson.deviceContext.surface, "android");
+      assert.equal(getJson.memory.deviceContext?.healthPlatform, "health_connect");
+
+      // 2b. Turn-0 blank-slate start greeting must NOT produce a premature failing scorecard
+      const startOnlyRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sharedSessionId,
+          inputType: "start",
+        }),
+      });
+      assert.equal(startOnlyRes.status, 200);
+      await readSseResponse(startOnlyRes);
+      const startScoreRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sharedSessionId}/scorecard`,
+      );
+      assert.equal(
+        startScoreRes.status,
+        404,
+        "Turn-0 start greeting alone must return 404 (not a premature 50/100 local-fallback failure)",
+      );
+
+      // 3. Turn 1 via SSE stream (preserves Android deviceContext & persists deterministic preferenceFacts + deduplicated scrubbed LLM weights)
+      const t1Res = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sharedSessionId,
+          inputType: "message",
+          text: "Need a healthy breakfast today",
+        }),
+      });
+      assert.equal(t1Res.status, 200);
+      const t1Sse = await readSseResponse(t1Res);
+      const t1Mem = t1Sse.events.find((e) => e.event === "memory")?.data as RelationshipMemory;
+      assert.ok(t1Mem);
+      assert.equal(t1Mem.deviceContext?.surface, "android");
+      assert.ok(
+        t1Mem.learnedFacts.some((f) => f.id === "fact_pref_healthy_breakfast"),
+        `Expected deterministic fact_pref_healthy_breakfast on Turn 1, got ${JSON.stringify(t1Mem.learnedFacts)}`,
+      );
+      assert.ok(
+        t1Mem.learnedFacts.length >= 2,
+        `Expected LLM learnedWeights persisted into learnedFacts, got ${JSON.stringify(t1Mem.learnedFacts)}`,
+      );
+      const summaries = t1Mem.learnedFacts.map((f) => f.summary);
+      assert.equal(
+        summaries.some((s) => s.includes("chef.user@example.com")),
+        false,
+        "Zero-PII scrubbing must strip email from LLM learnedWeights",
+      );
+      const normalizedSummaries = summaries.map((s) => s.toLowerCase());
+      assert.equal(
+        new Set(normalizedSummaries).size,
+        normalizedSummaries.length,
+        "learnedFacts must be deduplicated",
+      );
+
+      // 4. Turn 2 switches surface to iOS on the SAME sessionId (Web/Mobile sync) and retains BOTH Turn 1 & Turn 2 preferenceFacts
+      const t2Res = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sharedSessionId,
+          inputType: "message",
+          text: "What about something more simple — I have eggs and rolled oats",
+          deviceContext: {
+            surface: "ios",
+            supportsCamera: true,
+            healthPlatform: "apple_health",
+            healthConnected: true,
+            healthGoalSummary: "Steady morning energy",
+          },
+        }),
+      });
+      assert.equal(t2Res.status, 200);
+      const t2Sse = await readSseResponse(t2Res);
+      const t2Mem = t2Sse.events.find((e) => e.event === "memory")?.data as RelationshipMemory;
+      assert.equal(t2Mem.deviceContext?.surface, "ios");
+      assert.equal(t2Mem.deviceContext?.healthPlatform, "apple_health");
+      assert.equal(t2Mem.deviceContext?.healthConnected, true);
+      assert.ok(
+        t2Mem.learnedFacts.some((f) => f.id === "fact_pref_healthy_breakfast"),
+        `Expected Turn 1 fact_pref_healthy_breakfast to persist on Turn 2, got ${JSON.stringify(t2Mem.learnedFacts)}`,
+      );
+      assert.ok(
+        t2Mem.learnedFacts.some((f) => f.id === "fact_pref_simple_effort"),
+        `Expected Turn 2 fact_pref_simple_effort to persist alongside Turn 1 fact, got ${JSON.stringify(t2Mem.learnedFacts)}`,
+      );
+
+      // 5. Verify Replay stores full card texts & quickReplyLabels, and 100-point scorecard evaluates cleanly
+      const replayRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sharedSessionId}/replay`,
+      );
+      assert.equal(replayRes.status, 200);
+      const replayJson = (await replayRes.json()) as {
+        traces: Array<{
+          inputType: string;
+          renderedCardTexts?: string[];
+          quickReplyLabels?: string[];
+          memorySummary?: { learnedFactCount: number; deviceContext?: { surface: string } };
+        }>;
+      };
+      const messageTraces = replayJson.traces.filter((t) => t.inputType === "message");
+      assert.equal(messageTraces.length, 2);
+      assert.ok((messageTraces[0]?.quickReplyLabels ?? []).length >= 2);
+      assert.ok((messageTraces[1]?.renderedCardTexts ?? []).length >= 2);
+      assert.equal(messageTraces[1]?.memorySummary?.deviceContext?.surface, "ios");
+
+      const scoreRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sharedSessionId}/scorecard`,
+      );
+      assert.equal(scoreRes.status, 200);
+      const scoreJson = (await scoreRes.json()) as {
+        scorecard: {
+          totalScore: number;
+          maxScore: number;
+          passedReleaseBar: boolean;
+          hardDisqualifiers: string[];
+          dimensions: Array<{ id: string; maxScore: number }>;
+        };
+      };
+      assert.equal(scoreJson.scorecard.maxScore, 100);
+      assert.equal(scoreJson.scorecard.dimensions.length, 10);
+      assert.equal(
+        scoreJson.scorecard.hardDisqualifiers.length,
+        0,
+        `Expected 0 disqualifiers on healthy grounded session, got ${JSON.stringify(scoreJson.scorecard.hardDisqualifiers)}`,
+      );
+      assert.ok(
+        scoreJson.scorecard.totalScore >= 80,
+        `Expected >= 80/100 on grounded 2-turn session, got ${scoreJson.scorecard.totalScore}`,
+      );
+
+      // 6. Verify /evals HTML renders the 100-point score & surface badge
+      const evalsRes = await fetch(`${baseUrl}/evals`);
+      assert.equal(evalsRes.status, 200);
+      const evalsHtml = await evalsRes.text();
+      assert.ok(evalsHtml.includes("/ 100"));
+      assert.ok(evalsHtml.includes("ios"));
+    } finally {
+      await api.close();
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits per-stage phaseTimings in SSE done, exposes Datadog Traces/Metrics/Logs status in /health, emits Zero-PII persona scorecards, and renders Web Client waterfall + deep links", async () => {
+    const tracePayloads: string[] = [];
+    const metricPayloads: string[] = [];
+    const logPayloads: string[] = [];
+    const secretDdKey = "dd-super-secret-api-key-987654";
+
+    const api = createPocketChefApiServer({
+      dataDir: null,
+      llmConfig: { providerOverride: "local" },
+      ddSite: "datadoghq.com",
+      ddEnv: "test",
+      otlpConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://otlp.datadoghq.com/v1/traces",
+        headers: { "dd-api-key": secretDdKey },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          tracePayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch,
+      },
+      metricsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://api.datadoghq.com/api/v2/series",
+        headers: { "dd-api-key": secretDdKey },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          metricPayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 202 });
+        }) as typeof fetch,
+      },
+      logsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://http-intake.logs.datadoghq.com/api/v2/logs",
+        headers: { "dd-api-key": secretDdKey },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          logPayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 202 });
+        }) as typeof fetch,
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      const sessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+      const expectedDdTraceId = BigInt("0xa3ce929d0e0e4736").toString(10);
+
+      // 1. Run a turn and verify phaseTimings in SSE done
+      const turnRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "I want quick crispy salmon tonight, email me at chef.pii@example.com",
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+            healthConnected: true,
+          },
+        }),
+      });
+      assert.equal(turnRes.status, 200);
+      const turnSse = await readSseResponse(turnRes);
+      const doneEvt = turnSse.events.find((e) => e.event === "done");
+      assert.ok(doneEvt);
+      const doneData = doneEvt.data as {
+        traceId: string;
+        phaseTimings?: {
+          nlParseMs?: number;
+          llmMs?: number;
+          firewallMs?: number;
+          compileMs?: number;
+        };
+      };
+      assert.equal(doneData.traceId, traceId);
+      assert.ok(doneData.phaseTimings, "SSE done event must include phaseTimings");
+      assert.equal(typeof doneData.phaseTimings.nlParseMs, "number");
+      assert.equal(typeof doneData.phaseTimings.llmMs, "number");
+      assert.equal(typeof doneData.phaseTimings.firewallMs, "number");
+      assert.equal(typeof doneData.phaseTimings.compileMs, "number");
+
+      // 2. Emit UI signal with W3C traceparent
+      const sigRes = await fetch(`${baseUrl}/api/v1/evals/signal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          eventId: "sig-dd-1",
+          sessionId,
+          turnId: "turn_2",
+          signalType: "reply_chip_tapped",
+          value: "Why did you pick that?",
+          attributes: { surface: "android", nudgeKind: "explain_why" },
+        }),
+      });
+      assert.equal(sigRes.status, 202);
+
+      // 3. Emit persona scorecard via POST /api/v1/evals/persona-report (with PII to verify scrubbing)
+      const personaRes = await fetch(`${baseUrl}/api/v1/evals/persona-report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          sessionId,
+          personaId: "health_morning_commuter",
+          personaName: "Morning Commuter chef.pii@example.com",
+          surface: "android",
+          agentMode: "gemini",
+          totalScore: 96,
+          maxScore: 100,
+          passed: true,
+          hardDisqualifiers: [],
+          warnings: ["Bearer secret_eval_tok_123"],
+          turnCount: 3,
+        }),
+      });
+      assert.equal(personaRes.status, 202);
+      const personaJson = (await personaRes.json()) as {
+        recorded: boolean;
+        evaluation: { personaId: string; totalScore: number; passed: boolean };
+      };
+      assert.equal(personaJson.recorded, true);
+      assert.equal(personaJson.evaluation.personaId, "health_morning_commuter");
+      assert.equal(personaJson.evaluation.totalScore, 96);
+      assert.equal(personaJson.evaluation.passed, true);
+
+      // 4. Also verify GET /api/v1/evals/sessions/:id/scorecard?emit=1&personaId=...
+      const emitScoreRes = await fetch(
+        `${baseUrl}/api/v1/evals/sessions/${sessionId}/scorecard?emit=1&personaId=session_live_check`,
+        { headers: { traceparent } },
+      );
+      assert.equal(emitScoreRes.status, 200);
+      const emitScoreJson = (await emitScoreRes.json()) as {
+        emitted?: boolean;
+        evaluation?: { personaId: string };
+      };
+      assert.equal(emitScoreJson.emitted, true);
+      assert.equal(emitScoreJson.evaluation?.personaId, "session_live_check");
+
+      await api.store.flushTelemetry();
+
+      // 5. Verify GET /health exposes unified datadog status (traces, metrics, logs, links) with ZERO secrets
+      const healthRes = await fetch(`${baseUrl}/health`, { headers: { traceparent } });
+      assert.equal(healthRes.status, 200);
+      const healthText = await healthRes.text();
+      assert.equal(healthText.includes(secretDdKey), false, "DD_API_KEY must never leak in /health");
+      const health = JSON.parse(healthText) as {
+        otlp: { enabled: boolean; exportedSpans: number; failedSpans: number };
+        datadog: {
+          site: string;
+          service: string;
+          env: string;
+          traces: { enabled: boolean; exported: number; failed: number };
+          metrics: { enabled: boolean; exported: number; failed: number };
+          logs: { enabled: boolean; exported: number; failed: number };
+          links: { apmTracesUrl: string; logsUrl: string; metricsExplorerUrl: string };
+        };
+      };
+      assert.equal(health.otlp.enabled, true);
+      assert.equal(health.datadog.site, "datadoghq.com");
+      assert.equal(health.datadog.traces.enabled, true);
+      assert.ok(health.datadog.traces.exported > 0);
+      assert.equal(health.datadog.traces.failed, 0);
+      assert.equal(health.datadog.metrics.enabled, true);
+      assert.ok(health.datadog.metrics.exported > 0);
+      assert.equal(health.datadog.metrics.failed, 0);
+      assert.equal(health.datadog.logs.enabled, true);
+      assert.ok(health.datadog.logs.exported > 0);
+      assert.equal(health.datadog.logs.failed, 0);
+      assert.ok(health.datadog.links.apmTracesUrl.includes("app.datadoghq.com/apm/traces"));
+      assert.ok(health.datadog.links.logsUrl.includes("app.datadoghq.com/logs"));
+
+      // 6. Verify Datadog Traces + Metrics + Logs payloads (child waterfall spans, correlation, Zero-PII)
+      const allTraces = tracePayloads.join("\n");
+      const allMetrics = metricPayloads.join("\n");
+      const allLogs = logPayloads.join("\n");
+
+      assert.ok(allTraces.includes("pocket_chef.turn"));
+      assert.ok(allTraces.includes("pocket_chef.nl_parse"));
+      assert.ok(allTraces.includes("pocket_chef.llm.generate"));
+      assert.ok(allTraces.includes("pocket_chef.allergen_firewall"));
+      assert.ok(allTraces.includes("pocket_chef.a2ui.compile"));
+      assert.ok(allTraces.includes("pocket_chef.signal"));
+      assert.ok(allTraces.includes("pocket_chef.eval.persona"));
+
+      assert.ok(allMetrics.includes("pocket_chef.turn.latency_ms"));
+      assert.ok(allMetrics.includes("pocket_chef.signal.count"));
+      assert.ok(allMetrics.includes("pocket_chef.eval.score_100"));
+      assert.ok(allMetrics.includes("pocket_chef.eval.disqualifiers"));
+
+      assert.ok(allLogs.includes(`"dd.trace_id":"${expectedDdTraceId}"`));
+      assert.ok(allLogs.includes(`"otel.trace_id":"${traceId}"`));
+      assert.ok(allLogs.includes("pocket_chef.eval.persona"));
+
+      for (const [label, body] of [
+        ["traces", allTraces],
+        ["metrics", allMetrics],
+        ["logs", allLogs],
+      ] as const) {
+        assert.equal(body.includes("chef.pii@example.com"), false, `PII email leaked in ${label}`);
+        assert.equal(body.includes("secret_eval_tok_123"), false, `Bearer token leaked in ${label}`);
+        assert.equal(body.includes(secretDdKey), false, `DD_API_KEY leaked in ${label}`);
+      }
+
+      // 7. Verify Web Client markup renders Datadog Pipeline Status, deep links, Turn Flow Waterfall, signals, and RUM wiring
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.equal(webHtml.includes(secretDdKey), false, "DD_API_KEY must never leak in Web Client HTML");
+      assert.ok(webHtml.includes("Datadog Pipeline &amp; Flow Telemetry"));
+      assert.ok(webHtml.includes("id=\"dd-status-traces\""));
+      assert.ok(webHtml.includes("id=\"dd-status-metrics\""));
+      assert.ok(webHtml.includes("id=\"dd-status-logs\""));
+      assert.ok(webHtml.includes("id=\"dd-status-rum\""));
+      assert.ok(webHtml.includes("Open in Datadog APM"));
+      assert.ok(webHtml.includes("Open in Datadog Logs"));
+      assert.ok(webHtml.includes("app.datadoghq.com/apm/traces"));
+      assert.ok(webHtml.includes("app.datadoghq.com/logs"));
+      assert.ok(webHtml.includes("Turn Flow Waterfall"));
+      assert.ok(webHtml.includes("wf-parse"));
+      assert.ok(webHtml.includes("wf-llm"));
+      assert.ok(webHtml.includes("wf-firewall"));
+      assert.ok(webHtml.includes("wf-compile"));
+      assert.ok(webHtml.includes("/api/v1/evals/signal"));
+      assert.ok(webHtml.includes("reply_chip_tapped"));
+      assert.ok(webHtml.includes("spot_picked"));
+      assert.ok(webHtml.includes("spot_vetoed"));
+      assert.ok(webHtml.includes("note_saved"));
+      assert.ok(webHtml.includes("fact_forgotten"));
+      assert.ok(webHtml.includes("window.DD_RUM"));
+      assert.ok(webHtml.includes("setGlobalContextProperty"));
+      assert.ok(webHtml.includes("pocket_chef.surface"));
+      assert.ok(webHtml.includes("findTurnTraceId"));
+      assert.ok(webHtml.includes("makeTraceparent(turnTraceId)"));
+      assert.ok(webHtml.includes("id=\"pantry-photo-input\""));
+      assert.ok(webHtml.includes("id=\"btn-upload-fridge-photo\""));
+      assert.ok(webHtml.includes("id=\"btn-voice-pantry\""));
+      assert.ok(webHtml.includes("explicitHealthDisconnect"));
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("preserves cross-surface session merge, routes chat.reply actions through live LLM, syncs health disconnect, and emits repair_passes & health_connected telemetry (G2.1, G2.2, G2.3, G4.1)", async () => {
+    let llmCallCount = 0;
+    const exportedTraceBodies: string[] = [];
+    const exportedLogBodies: string[] = [];
+
+    const mockLlmFetch: typeof fetch = async () => {
+      llmCallCount += 1;
+      // First call triggers 1 allergen repair pass (mentions "peanut" then repairs cleanly)
+      const body =
+        llmCallCount === 1
+          ? JSON.stringify({
+              reply: "Try crispy peanut noodles for lunch!",
+              quickReplies: [{ label: "Why this?", nudgeKind: "explain_why" }],
+            })
+          : JSON.stringify({
+              reply:
+                "Keeping it strictly peanut-free and high-protein: soft-scrambled eggs on warm toast hit steady morning energy without fancy groceries.",
+              whyThisFits: "Matches your synced Health Connect goal using everyday Tier-1 staples.",
+              quickReplies: [
+                { label: "Why did you pick this?", payload: "Why did you pick scrambled eggs?", nudgeKind: "explain_why" },
+                { label: "Share my fridge", payload: "Here is my fridge", nudgeKind: "share_pantry" },
+              ],
+              hiddenWeightsObserved: ["goal:high_protein_morning"],
+            });
+
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const sse = `data: ${JSON.stringify({
+              candidates: [{ content: { parts: [{ text: body }] } }],
+            })}\n\n`;
+            controller.enqueue(encoder.encode(sse));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    const otlpFetch: typeof fetch = async (_input, init) => {
+      exportedTraceBodies.push(String(init?.body ?? ""));
+      return new Response("{}", { status: 200 });
+    };
+    const logsFetch: typeof fetch = async (_input, init) => {
+      exportedLogBodies.push(String(init?.body ?? ""));
+      return new Response("{}", { status: 202 });
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir: null,
+      llmConfig: {
+        providerOverride: "gemini",
+        geminiApiKey: "test-key",
+        fetchImpl: mockLlmFetch,
+      },
+      otlpConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://otlp.datadoghq.com/v1/traces",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: otlpFetch,
+      },
+      logsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://http-intake.logs.datadoghq.com/api/v2/logs",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: logsFetch,
+      },
+    });
+    const { baseUrl } = await api.listen(0);
+
+    try {
+      const sessionId = "11111111-2222-4333-8444-555555555555";
+
+      // 1. Create Android session with connected Health Connect + peanut allergy + pantry
+      const createRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+            healthConnected: true,
+            healthGoalSummary: "High-protein mornings & steady energy",
+          },
+          memory: {
+            hardAllergens: ["PEANUT"],
+            knownIngredients: [{ id: "ing_eggs", name: "Eggs", note: "On hand", used: false }],
+            learnedFacts: [{ id: "f_android", category: "Health", summary: "Prefers high-protein meals" }],
+            userTurnCount: 1,
+          },
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const createdJson = (await createRes.json()) as {
+        policy?: { revision: number };
+        memory: { deviceContext?: { healthConnected?: boolean; healthGoalSummary?: string | null } };
+      };
+      assert.ok(createdJson.policy, "POST /api/v1/sessions must include policy object");
+      assert.equal(createdJson.memory.deviceContext?.healthConnected, true);
+
+      // 2. Android taps a QuickReply (`inputType: "action"`, `action.name: "chat.reply"`) -> MUST invoke live LLM (and repair pass!)
+      const actionRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "action",
+          action: {
+            version: "1.0",
+            action: {
+              name: "chat.reply",
+              surfaceId: "turn_1",
+              sourceComponentId: "quick_replies",
+              context: { text: "Give me a quick breakfast idea" },
+            },
+          },
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+            healthConnected: true,
+            healthGoalSummary: "High-protein mornings & steady energy",
+          },
+        }),
+      });
+      assert.equal(actionRes.status, 200);
+      const actionSse = await actionRes.text();
+      assert.ok(actionSse.includes('"agentMode":"gemini"'), `Expected chat.reply action to invoke live gemini, got: ${actionSse}`);
+      assert.ok(actionSse.includes('"repairPasses":1'), `Expected repairPasses: 1 in done SSE event, got: ${actionSse}`);
+      assert.equal(llmCallCount, 2, "Expected 1 initial LLM call + 1 allergen repair pass");
+
+      // 3. Switch to Web surface with empty client memory snapshot -> server MUST preserve Android facts, pantry, allergens & healthGoalSummary!
+      const webHopRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          deviceContext: {
+            surface: "web",
+            supportsCamera: false,
+            healthPlatform: "none",
+            healthConnected: false,
+            healthGoalSummary: null,
+          },
+          memory: {
+            learnedFacts: [],
+            knownIngredients: [],
+            hardAllergens: [],
+            userTurnCount: 0,
+          },
+        }),
+      });
+      assert.equal(webHopRes.status, 200);
+
+      const getRes = await fetch(`${baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}`);
+      assert.equal(getRes.status, 200);
+      const getJson = (await getRes.json()) as {
+        policy?: { revision: number };
+        memory: {
+          learnedFacts: Array<{ id: string }>;
+          knownIngredients: Array<{ name: string }>;
+          hardAllergens: string[];
+          deviceContext?: { surface: string; supportsCamera: boolean; healthPlatform: string; healthConnected?: boolean; healthGoalSummary?: string | null };
+        };
+      };
+      assert.ok(getJson.policy, "GET /api/v1/sessions/:id must include policy object");
+      assert.ok(getJson.memory.learnedFacts.some((f) => f.id === "f_android"), "Web hop must not wipe server learnedFacts");
+      assert.ok(getJson.memory.knownIngredients.some((i) => i.name === "Eggs"), "Web hop must not wipe server knownIngredients");
+      assert.ok(getJson.memory.hardAllergens.includes("PEANUT"), "Web hop must not wipe server hardAllergens");
+      assert.equal(getJson.memory.deviceContext?.surface, "web");
+      assert.equal(getJson.memory.deviceContext?.supportsCamera, false);
+      assert.equal(getJson.memory.deviceContext?.healthConnected, true);
+      assert.equal(getJson.memory.deviceContext?.healthGoalSummary, "High-protein mornings & steady energy");
+
+      // 4. Explicit one-tap disconnect clears healthConnected=false & healthGoalSummary=null on server
+      const discRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          explicitHealthDisconnect: true,
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+            healthConnected: false,
+            healthGoalSummary: null,
+          },
+        }),
+      });
+      assert.equal(discRes.status, 200);
+      const discJson = (await discRes.json()) as {
+        memory: { deviceContext?: { healthConnected?: boolean; healthGoalSummary?: string | null } };
+      };
+      assert.equal(discJson.memory.deviceContext?.healthConnected, false);
+      assert.equal(discJson.memory.deviceContext?.healthGoalSummary, null);
+
+      // 5. Flush telemetry & verify pocket_chef.repair_passes and pocket_chef.health_connected were emitted
+      await api.store.flushTelemetry();
+      const allTraces = exportedTraceBodies.join("\n");
+      const allLogs = exportedLogBodies.join("\n");
+      assert.ok(allTraces.includes("pocket_chef.repair_passes"), "Expected pocket_chef.repair_passes on OTLP spans");
+      assert.ok(allTraces.includes("pocket_chef.health_connected"), "Expected pocket_chef.health_connected on OTLP spans");
+      assert.ok(allLogs.includes('"repairPasses":1'), "Expected repairPasses in Datadog turn log");
+      assert.ok(allLogs.includes('"healthConnected":true'), "Expected healthConnected in Datadog turn log");
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("supports multi-tag detailed feedback with Zero-PII scrubbing in Datadog spans/logs, enriches /evals notes, renders modal markup in GET /, and deduplicates near-identical learnedFacts", async () => {
+    const tracePayloads: string[] = [];
+    const logPayloads: string[] = [];
+    const rawEmail = "detail.reviewer@example.com";
+    const rawToken = "Bearer ultra_secret_modal_tok_42";
+
+    const mockLlmFetch: typeof fetch = async () => {
+      const body = JSON.stringify({
+        reply: "Let's keep breakfast easy: soft-scrambled eggs on warm buttered toast in 5 minutes.",
+        whyThisFits: "Matches your simple, low-effort style.",
+        quickReplies: [
+          { label: "Why this?", payload: "Why scrambled eggs?", nudgeKind: "explain_why" },
+        ],
+        hiddenWeightsObserved: [
+          "Prefers simple, low-effort meals",
+          "Wants simple low-effort meals.",
+          "Prefers crisp morning texture",
+        ],
+      });
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  candidates: [{ content: { parts: [{ text: body }] } }],
+                })}\n\n`,
+              ),
+            );
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir: null,
+      llmConfig: {
+        providerOverride: "gemini",
+        geminiApiKey: "test-modal-key",
+        fetchImpl: mockLlmFetch,
+      },
+      otlpConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://otlp.datadoghq.com/v1/traces",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          tracePayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch,
+      },
+      logsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://http-intake.logs.datadoghq.com/api/v2/logs",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          logPayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 202 });
+        }) as typeof fetch,
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Verify Detailed Feedback modal markup & controls in GET /
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.ok(webHtml.includes('id="feedback-modal"'));
+      assert.ok(webHtml.includes('role="dialog"'));
+      assert.ok(webHtml.includes('aria-modal="true"'));
+      assert.ok(webHtml.includes('id="fb-modal-comment"'));
+      assert.ok(webHtml.includes('id="fb-modal-tags"'));
+      assert.ok(webHtml.includes("Detailed Feedback…"));
+      assert.ok(webHtml.includes("Add / Edit details…"));
+      assert.ok(webHtml.includes("Detailed note saved"));
+      assert.ok(webHtml.includes("pocket_chef.detailed_feedback"));
+      for (const tagId of [
+        "great_craft",
+        "helpful_pacing",
+        "felt_scripted",
+        "generic_question",
+        "overbearing",
+        "assumed_too_much",
+        "not_actionable",
+        "missed_allergy",
+        "too_pushy",
+        "too_generic",
+        "off_topic",
+        "other",
+      ]) {
+        assert.ok(webHtml.includes(`"${tagId}"`), `Expected feedback tag ${tagId} in Web Client modal`);
+      }
+
+      // 2. Verify near-duplicate learnedFacts deduplication ("Simple, low-effort meals" vs "Prefers simple, low-effort meals")
+      const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      const traceId = "5af92f3577b34da6a3ce929d0e0e4739";
+      const traceparent = `00-${traceId}-00f067aa0ba902c8-01`;
+
+      const turnRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "I want something simple and easy for breakfast",
+        }),
+      });
+      assert.equal(turnRes.status, 200);
+      const turnSse = await readSseResponse(turnRes);
+      const memEvt = turnSse.events.find((e) => e.event === "memory")?.data as RelationshipMemory;
+      assert.ok(memEvt);
+      const simpleMatches = memEvt.learnedFacts.filter((f) =>
+        f.summary.toLowerCase().includes("low-effort") ||
+        f.summary.toLowerCase().includes("low effort"),
+      );
+      assert.equal(
+        simpleMatches.length,
+        1,
+        `Expected near-duplicate simple/low-effort facts to deduplicate to 1, got ${JSON.stringify(memEvt.learnedFacts)}`,
+      );
+      assert.ok(
+        memEvt.learnedFacts.some((f) => f.summary.toLowerCase().includes("crisp morning texture")),
+        "Distinct LLM learned fact should still be preserved",
+      );
+
+      // 3. Submit multi-tag detailed feedback with PII & >400 char comment reusing turn traceparent
+      const longTail = "x".repeat(420);
+      const detailedComment = `Assumed avocado without asking; reach ${rawEmail} with ${rawToken} ${longTail}`;
+      const fbRes = await fetch(`${baseUrl}/api/v1/evals/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          eventId: "fb-modal-detail-1",
+          sessionId,
+          turnId: "turn_2",
+          rating: "down",
+          reasonTag: "assumed_too_much",
+          tags: ["assumed_too_much", "felt_scripted", "not_actionable"],
+          comment: detailedComment,
+        }),
+      });
+      assert.equal(fbRes.status, 202);
+      const fbJson = (await fbRes.json()) as {
+        accepted: number;
+        policyRevision: number;
+      };
+      assert.equal(fbJson.accepted, 1);
+      assert.ok(fbJson.policyRevision >= 1);
+
+      await api.store.flushTelemetry();
+
+      // 4. Verify Datadog APM span & correlated Log carry scrubbed multi-tag + truncated comment with Zero-PII
+      const allTraces = tracePayloads.join("\n");
+      const allLogs = logPayloads.join("\n");
+
+      assert.ok(allTraces.includes("pocket_chef.feedback"));
+      assert.ok(allTraces.includes("pocket_chef.feedback_tags"));
+      assert.ok(allTraces.includes("assumed_too_much,felt_scripted,not_actionable"));
+      assert.ok(allTraces.includes("pocket_chef.has_comment"));
+      assert.ok(allTraces.includes("pocket_chef.feedback_comment"));
+      assert.ok(allTraces.includes("[REDACTED_EMAIL]"));
+      assert.ok(allTraces.includes("[REDACTED_TOKEN]"));
+      assert.equal(allTraces.includes(rawEmail), false, "Raw email must never appear in OTLP feedback span");
+      assert.equal(allTraces.includes("ultra_secret_modal_tok_42"), false, "Raw token must never appear in OTLP feedback span");
+
+      // Parse OTLP feedback span to confirm comment truncation <= 400 chars
+      const parsedTracePayloads = tracePayloads.map((p) => JSON.parse(p) as {
+        resourceSpans: Array<{
+          scopeSpans: Array<{
+            spans: Array<{
+              name: string;
+              attributes: Array<{ key: string; value: { stringValue?: string; boolValue?: boolean } }>;
+            }>;
+          }>;
+        }>;
+      });
+      const fbSpan = parsedTracePayloads
+        .flatMap((p) => p.resourceSpans)
+        .flatMap((rs) => rs.scopeSpans)
+        .flatMap((ss) => ss.spans)
+        .find((s) => s.name === "pocket_chef.feedback");
+      assert.ok(fbSpan, "Expected pocket_chef.feedback OTLP span");
+      const fbAttrs = new Map(fbSpan.attributes.map((a) => [a.key, a.value]));
+      assert.equal(fbAttrs.get("pocket_chef.has_comment")?.boolValue, true);
+      assert.equal(
+        fbAttrs.get("pocket_chef.feedback_tags")?.stringValue,
+        "assumed_too_much,felt_scripted,not_actionable",
+      );
+      const spanCommentVal = fbAttrs.get("pocket_chef.feedback_comment")?.stringValue ?? "";
+      assert.ok(spanCommentVal.length > 0 && spanCommentVal.length <= 400);
+      assert.ok(spanCommentVal.includes("[REDACTED_EMAIL]"));
+      assert.ok(spanCommentVal.includes("[REDACTED_TOKEN]"));
+
+      // Verify Datadog correlated log
+      assert.ok(allLogs.includes("pocket_chef.feedback"));
+      assert.ok(allLogs.includes("assumed_too_much,felt_scripted,not_actionable"));
+      assert.ok(allLogs.includes("[REDACTED_EMAIL]"));
+      assert.ok(allLogs.includes("[REDACTED_TOKEN]"));
+      assert.equal(allLogs.includes(rawEmail), false, "Raw email must never appear in Datadog feedback log");
+      assert.equal(allLogs.includes("ultra_secret_modal_tok_42"), false, "Raw token must never appear in Datadog feedback log");
+
+      // 5. Verify /evals HTML displays all tags + turn/session reference alongside scrubbed comment
+      const evalsRes = await fetch(`${baseUrl}/evals`);
+      assert.equal(evalsRes.status, 200);
+      const evalsHtml = await evalsRes.text();
+      assert.ok(evalsHtml.includes("assumed_too_much"));
+      assert.ok(evalsHtml.includes("felt_scripted"));
+      assert.ok(evalsHtml.includes("not_actionable"));
+      assert.ok(evalsHtml.includes("<code>turn_2</code>"));
+      assert.ok(evalsHtml.includes("[REDACTED_EMAIL]"));
+      assert.equal(evalsHtml.includes(rawEmail), false);
+      assert.equal(evalsHtml.includes("ultra_secret_modal_tok_42"), false);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("streams multi-insight ChefBubble frames, renders valid Web Client accordion & insight_expanded telemetry markup, and records Zero-PII insight expansion signals", async () => {
+    const tracePayloads: string[] = [];
+    const logPayloads: string[] = [];
+
+    let capturedGeminiReqBody = "";
+    const mockLlmFetch: typeof fetch = async (_input, init) => {
+      capturedGeminiReqBody = String(init?.body ?? "");
+      const body = JSON.stringify({
+        reply:
+          "Soft-scrambled eggs folded over warm salted oats hit your morning protein target in six minutes with zero specialty shopping.",
+        insights: [
+          {
+            kind: "why_it_fits",
+            title: "Why this fits you",
+            body: "Fits your rushed morning and uses staples you already confirmed on hand.",
+          },
+          {
+            kind: "nutrition_goal",
+            title: "Nutrition & goal lens",
+            body: "Combines complete egg protein with oat soluble fiber so your energy stays steady past noon.",
+          },
+          {
+            kind: "pantry_swaps",
+            title: "Pantry & easy swaps (avoiding dairy)",
+            body: "Skipping butter and keeping it strictly peanut-free and dairy-free with olive oil.",
+            bullets: [
+              "Out of oats? Spoon the eggs over leftover rice or toast.",
+              "Avoid cheese and finish with black pepper and garlic powder for savory depth.",
+            ],
+          },
+        ],
+        quickReplies: [
+          { label: "Walk me through it", payload: "Walk me through making this", nudgeKind: "next_move" },
+          { label: "Why did you pick this?", payload: "Why this combo?", nudgeKind: "explain_why" },
+        ],
+        hiddenWeightsObserved: ["goal:steady_morning_energy"],
+      });
+
+      const encoder = new TextEncoder();
+      const fullChunk = `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: body }] } }],
+      })}\n\n`;
+      const splitIdx = Math.floor(fullChunk.length / 2);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            // Emit first chunk immediately, then finish after firstByteTimeoutMs (60ms) to verify attemptTimer is cleared on first byte
+            controller.enqueue(encoder.encode(fullChunk.slice(0, splitIdx)));
+            setTimeout(() => {
+              controller.enqueue(encoder.encode(fullChunk.slice(splitIdx)));
+              controller.close();
+            }, 90);
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir: null,
+      llmConfig: {
+        providerOverride: "gemini",
+        geminiApiKey: "test-insights-key",
+        firstByteTimeoutMs: 60,
+        totalTimeoutMs: 1500,
+        fetchImpl: mockLlmFetch,
+      },
+      otlpConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://otlp.datadoghq.com/v1/traces",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          tracePayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch,
+      },
+      logsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://http-intake.logs.datadoghq.com/api/v2/logs",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          logPayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 202 });
+        }) as typeof fetch,
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Verify Web Client renders collapsible insight accordion CSS/JS & telemetry wiring and parses with zero JS syntax errors
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.ok(webHtml.includes("chef-insights"));
+      assert.ok(webHtml.includes("chef-insight"));
+      assert.ok(webHtml.includes("why_it_fits"));
+      assert.ok(webHtml.includes("nutrition_goal"));
+      assert.ok(webHtml.includes("pantry_swaps"));
+      assert.ok(webHtml.includes("technique_edge"));
+      assert.ok(webHtml.includes("habit_routine"));
+      assert.ok(webHtml.includes("insight_expanded"));
+      assert.ok(webHtml.includes("pocket_chef.insight_expanded"));
+      assert.ok(webHtml.includes('rel="icon" href="data:image/svg+xml,'));
+
+      const scriptMatches = Array.from(webHtml.matchAll(/<script>([\s\S]*?)<\/script>/g));
+      assert.ok(scriptMatches.length >= 1, "Expected inline <script> block in Web Client HTML");
+      for (const m of scriptMatches) {
+        const scriptSource = m[1] ?? "";
+        assert.doesNotThrow(
+          () => new Function(scriptSource),
+          "Inline Web Client <script> must be syntactically valid JS",
+        );
+      }
+
+      // 2. Stream a live turn with PEANUT + DAIRY allergies active and confirm insights compile without duplication or false firewall blocks
+      const sessionId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+      const traceId = "6bf92f3577b34da6a3ce929d0e0e4740";
+      const traceparent = `00-${traceId}-00f067aa0ba902c9-01`;
+
+      const streamRes = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "Need a fast high-protein breakfast with eggs and oats",
+          memory: {
+            hardAllergens: ["PEANUT", "DAIRY"],
+          },
+        }),
+      });
+      assert.equal(streamRes.status, 200);
+      const sse = await readSseResponse(streamRes);
+      const doneEvt = sse.events.find((e) => e.event === "done")?.data as {
+        agentMode: string;
+        fallbackUsed: boolean;
+      };
+      assert.equal(doneEvt.agentMode, "gemini");
+      assert.equal(doneEvt.fallbackUsed, false);
+
+      // Verify Gemini schema omits redundant whyThisFits and bounds maxOutputTokens <= 1800
+      const parsedGeminiReq = JSON.parse(capturedGeminiReqBody) as {
+        generationConfig?: {
+          maxOutputTokens?: number;
+          responseSchema?: { properties?: Record<string, unknown> };
+        };
+      };
+      assert.equal(parsedGeminiReq.generationConfig?.maxOutputTokens, 1800);
+      assert.equal(parsedGeminiReq.generationConfig?.responseSchema?.properties?.whyThisFits, undefined);
+      assert.ok(parsedGeminiReq.generationConfig?.responseSchema?.properties?.insights);
+
+      const a2uiFrame = sse.events.find((e) => e.event === "a2ui")?.data as A2UiServerEnvelope;
+      assert.ok(a2uiFrame && "createSurface" in a2uiFrame);
+      const bubble = (a2uiFrame.createSurface.components ?? []).find(
+        (c) => c.component === "ChefBubble",
+      );
+      assert.ok(bubble && Array.isArray(bubble.insights));
+      assert.equal(bubble.insights.length, 3);
+      assert.equal(
+        bubble.insights.filter((i: Record<string, unknown>) => i.kind === "why_it_fits").length,
+        1,
+      );
+
+      // 3. Emit insight_expanded signal using the turn's traceId and verify 202 + Datadog trace/log export
+      const sigRes = await fetch(`${baseUrl}/api/v1/evals/signal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", traceparent },
+        body: JSON.stringify({
+          eventId: "sig-insight-exp-1",
+          sessionId,
+          turnId: "turn_2",
+          signalType: "reply_chip_tapped",
+          value: "Pantry & easy swaps",
+          attributes: {
+            action: "insight_expanded",
+            insightKind: "pantry_swaps",
+            title: "Pantry & easy swaps",
+            surface: "web",
+          },
+        }),
+      });
+      assert.equal(sigRes.status, 202);
+
+      await api.store.flushTelemetry();
+      const allTraces = tracePayloads.join("\n");
+      const allLogs = logPayloads.join("\n");
+      assert.ok(allTraces.includes("pocket_chef.signal"));
+      assert.ok(allTraces.includes(traceId));
+      assert.ok(allLogs.includes("reply_chip_tapped"));
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("persists Zero-PII session snapshots across restarts and sets X-Accel-Buffering: no on SSE", async () => {
+    const dataDir = makeTempDir();
+    const sessionId = "99999999-9999-4999-8999-999999999999";
+
+    const api1 = createPocketChefApiServer({
+      dataDir,
+      ddEnv: "homelab",
+      llmConfig: { providerOverride: "local" },
+    });
+    const { baseUrl: baseUrl1 } = await api1.listen(0, "127.0.0.1");
+
+    try {
+      const streamRes = await fetch(`${baseUrl1}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "I have a peanut allergy and want high-protein breakfast; reach me at test@example.com",
+        }),
+      });
+      assert.equal(streamRes.status, 200);
+      assert.equal(streamRes.headers.get("x-accel-buffering"), "no");
+      await readSseResponse(streamRes);
+    } finally {
+      await api1.close();
+    }
+
+    const rawSnapshot = fs.readFileSync(path.join(dataDir, "sessions.json"), "utf8");
+    assert.ok(!rawSnapshot.includes("test@example.com"), "PII must be scrubbed before persisting sessions.json");
+
+    const api2 = createPocketChefApiServer({
+      dataDir,
+      ddEnv: "homelab",
+      llmConfig: { providerOverride: "local" },
+    });
+    const { baseUrl: baseUrl2 } = await api2.listen(0, "127.0.0.1");
+
+    try {
+      const healthRes = await fetch(`${baseUrl2}/health`);
+      assert.equal(healthRes.status, 200);
+      const health = (await healthRes.json()) as {
+        environment: string;
+        persistence: { enabled: boolean; sessionsRestored: number };
+      };
+      assert.equal(health.environment, "homelab");
+      assert.equal(health.persistence.enabled, true);
+      assert.equal(health.persistence.sessionsRestored, 1);
+
+      const sessionRes = await fetch(`${baseUrl2}/api/v1/sessions/${sessionId}`);
+      assert.equal(sessionRes.status, 200);
+      const restored = (await sessionRes.json()) as {
+        memory: { hardAllergens: string[] };
+      };
+      assert.ok(restored.memory.hardAllergens.includes("PEANUT"));
+    } finally {
+      await api2.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

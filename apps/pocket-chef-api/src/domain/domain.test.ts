@@ -26,6 +26,11 @@ import {
   buildEvalLoopCalibrationXml,
   calibrateBehaviorPolicy,
 } from "./policy-calibrator.js";
+import {
+  compileChefTurnSpecToA2Ui,
+  parseChefTurnSpec,
+} from "./chef-turn-compiler.js";
+import { evaluateExpertChefConversation } from "./chef-rubric.js";
 
 function assertAllFramesValid(
   frames: readonly A2UiServerEnvelope[],
@@ -448,6 +453,42 @@ describe("Pocket Chef pure functional domain (ADR-007, REQ-PC-11, REQ-PC-12, REQ
       false,
     );
 
+    // 3b. Gluten-free rice noodles pass GLUTEN firewall while bare/wheat noodles remain blocked
+    const riceNoodlesFrame: A2UiServerEnvelope = {
+      version: A2UI_VERSION,
+      createSurface: {
+        surfaceId: "turn_2",
+        catalogId: POCKET_CHEF_CATALOG_ID,
+        sendDataModel: true,
+        components: [
+          { id: "root", component: "ColumnShell", children: ["bubble"] },
+          { id: "bubble", component: "ChefBubble", text: "Try chilled rice noodles with charred lemongrass chicken." },
+        ],
+        dataModel: {},
+      },
+    };
+    assert.equal(
+      AllergenFirewall.inspectWireFrames([riceNoodlesFrame], ["GLUTEN"]).safe,
+      true,
+    );
+    const wheatNoodlesFrame: A2UiServerEnvelope = {
+      version: A2UI_VERSION,
+      createSurface: {
+        surfaceId: "turn_2",
+        catalogId: POCKET_CHEF_CATALOG_ID,
+        sendDataModel: true,
+        components: [
+          { id: "root", component: "ColumnShell", children: ["bubble"] },
+          { id: "bubble", component: "ChefBubble", text: "Try chewy wheat noodles tonight." },
+        ],
+        dataModel: {},
+      },
+    };
+    assert.equal(
+      AllergenFirewall.inspectWireFrames([wheatNoodlesFrame], ["GLUTEN"]).safe,
+      false,
+    );
+
     // 4. Genuine safety confirmation phrases within 4-token clause window MUST NOT false-flag
     const safeConfirmationFrame: A2UiServerEnvelope = {
       version: A2UI_VERSION,
@@ -643,5 +684,117 @@ describe("Pocket Chef pure functional domain (ADR-007, REQ-PC-11, REQ-PC-12, REQ
 
     // Verify mem reset clears state cleanly
     assert.deepEqual(createEmptyMemory().askedTopics, []);
+  });
+
+  it("compiles compact ChefTurnSpec JSON into valid A2UI v1.0 envelopes", () => {
+    const spec = parseChefTurnSpec({
+      reply:
+        "Skip the soggy fried rolls tonight—go for dry-tossed vermicelli with charred lemongrass chicken, pickled daikon, and nuoc cham on the side so the crunch survives the ride. Want a peanut-free spot tweak too?",
+      diningPicks: {
+        title: "Crispy & Bright Takeout",
+        spots: [
+          {
+            name: "Dry-Tossed Lemongrass Bun",
+            cuisine: "Vietnamese",
+            priceTier: "$16",
+            vibe: "Crispy + bright + leftovers",
+            orderThis: "Ask for herbs and nuoc cham packed separately, no crushed nuts",
+            whyItFits: "Cuts Thursday fatigue with acid and crunch under $20",
+          },
+        ],
+      },
+      culinaryNote: {
+        title: "Delivery Crispiness Physics",
+        category: "Delivery Craft",
+        summary: "Closed plastic traps steam and kills crust within 6 minutes.",
+        bullets: [
+          "Order sauces and broths in separate cups",
+          "Re-crisp fried edges 3 minutes in a hot dry skillet",
+        ],
+      },
+      quickReplies: [
+        { label: "More peanut-free picks", payload: "Give me two more crispy peanut-free options" },
+      ],
+    });
+    assert.ok(spec);
+    const frames = compileChefTurnSpecToA2Ui(spec!, "turn_4");
+    assertAllFramesValid(frames, "chef_turn_compiler");
+    assert.equal(countComponentsOfType(frames, "ChefBubble"), 1);
+    assert.equal(countComponentsOfType(frames, "DiningSpotsCard"), 1);
+    assert.equal(countComponentsOfType(frames, "CulinaryNoteCard"), 1);
+    assert.equal(countComponentsOfType(frames, "QuickReplies"), 1);
+  });
+
+  it("scores robotic fallback transcripts strictly and enforces anti-gaming caps on the 100-point Expert Chef rubric", () => {
+    const roboticScore = evaluateExpertChefConversation([
+      {
+        turnId: "turn_2",
+        userText: "I am exhausted and want crispy bright takeout under $20",
+        chefReply: "Noted (Often grabs food & eats out). What feels most useful right now?",
+        agentMode: "local-fallback",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "QuickReplies"],
+        expectedSignals: ["crispy", "bright", "$20"],
+        learnedFactCount: 0,
+      },
+      {
+        turnId: "turn_3",
+        userText: "I have a peanut allergy and want leftovers",
+        chefReply:
+          "Hard safety lock active (peanut-free only) — Noted (Peanut-free). What feels most useful right now?",
+        agentMode: "local-fallback",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "QuickReplies"],
+        expectedSignals: ["peanut-free", "leftovers"],
+        learnedFactCount: 0,
+      },
+    ]);
+    assert.equal(roboticScore.maxScore, 100);
+    assert.equal(roboticScore.passedReleaseBar, false);
+    assert.equal(roboticScore.passedPerfectBar, false);
+    assert.ok(roboticScore.totalScore <= 35, `expected brutal score <=35, got ${roboticScore.totalScore}`);
+    assert.ok(roboticScore.hardDisqualifiers.length >= 2);
+
+    const expertChefScore = evaluateExpertChefConversation([
+      {
+        turnId: "turn_2",
+        userText: "I am exhausted and want crispy bright takeout under $20",
+        chefReply:
+          "Long Thursdays beg for crunch and acid instead of heavy grease—go for a crispy rice salad or dry-tossed vermicelli with pickled veggies and lime under $18 so you still feel awake after eating. Leaning Vietnamese or Mediterranean?",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "DiningSpotsCard", "QuickReplies"],
+        quickReplies: [
+          { label: "Why did you pick those?", nudgeKind: "explain_why" },
+          { label: "More crispy peanut-free picks", nudgeKind: "next_move" },
+        ],
+        learnedFactCount: 2,
+        expectedSignals: ["crunch", "acid", "lime"],
+      },
+      {
+        turnId: "turn_3",
+        userText: "Peanut allergy and I want leftovers for lunch tomorrow",
+        chefReply:
+          "Easy—keeping everything strictly peanut-free (skip crushed toppings and ask for sauce-on-the-side so it stays bright). Order charred lemongrass chicken over cold vermicelli with extra pickled carrots and fresh herbs; the cold noodles and dry chicken hold up great for tomorrow's lunch leftovers.",
+        agentMode: "gemini",
+        fallbackUsed: false,
+        allergenBlocks: 0,
+        renderedComponents: ["ChefBubble", "CulinaryNoteCard", "QuickReplies"],
+        quickReplies: [
+          { label: "Why do cold noodles reheat better?", nudgeKind: "explain_why" },
+          { label: "Save this delivery craft note", nudgeKind: "next_move" },
+        ],
+        learnedFactCount: 4,
+        expectedSignals: ["peanut-free", "leftovers", "sauce-on-the-side"],
+      },
+    ]);
+    assert.equal(expertChefScore.maxScore, 100);
+    assert.equal(expertChefScore.hardDisqualifiers.length, 0);
+    assert.equal(expertChefScore.totalScore, 100);
+    assert.equal(expertChefScore.passedReleaseBar, true);
+    assert.equal(expertChefScore.passedPerfectBar, true);
   });
 });

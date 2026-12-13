@@ -3,7 +3,7 @@
  * Zero Node/FS/HTTP/env dependencies.
  */
 
-import type { Allergen } from "./models.js";
+import type { Allergen, LearnedFact } from "./models.js";
 
 export type ParsedIntentKind =
   | "GUARDED_SKEPTICAL"
@@ -35,6 +35,11 @@ export interface ParsedUserUtterance {
   readonly householdNote: string | null;
   readonly cookingBias: "cook" | "out" | "balanced" | null;
   readonly focusStyle: string | null;
+  readonly healthSignals: readonly string[];
+  readonly clarifiedHealthGoalSummary: string | null;
+  readonly declinedHealthSync: boolean;
+  readonly simplicitySignal: boolean;
+  readonly preferenceFacts: readonly LearnedFact[];
   readonly budgetCapDollars: number | null;
   readonly spentEntries: readonly ExtractedSpend[];
   readonly diningPerPersonCap: number | null;
@@ -69,6 +74,24 @@ const INGREDIENT_LEXICON: ReadonlyArray<{
   { regex: /\bbroccoli\b/i, ingredient: { key: "broccoli", displayName: "Broccoli" } },
   { regex: /\bgarlic\b/i, ingredient: { key: "garlic", displayName: "Garlic" } },
   { regex: /\btofu\b/i, ingredient: { key: "tofu", displayName: "Tofu" } },
+  { regex: /\b(?:rolled\s+|instant\s+|quick\s+)?oats?\b|\boatmeal\b/i, ingredient: { key: "oats", displayName: "Oats" } },
+  { regex: /\bpeanut\s+butter\b/i, ingredient: { key: "peanut_butter", displayName: "Peanut Butter" } },
+  { regex: /\b(?:greek\s+)?yogurt\b/i, ingredient: { key: "yogurt", displayName: "Yogurt" } },
+  { regex: /\bbread\b|\btoast\b/i, ingredient: { key: "bread", displayName: "Bread" } },
+  { regex: /\bbananas?\b/i, ingredient: { key: "banana", displayName: "Bananas" } },
+  { regex: /\bmilk\b/i, ingredient: { key: "milk", displayName: "Milk" } },
+  { regex: /\b(?:cheddar|mozzarella|cheese)\b/i, ingredient: { key: "cheese", displayName: "Cheese" } },
+  {
+    regex: /(?<!\b(?:peanut|almond|cashew|nut|sunflower|apple|pumpkin|cookie|seed)\s+)\bbutter\b/i,
+    ingredient: { key: "butter", displayName: "Butter" },
+  },
+  { regex: /\btuna\b/i, ingredient: { key: "tuna", displayName: "Canned Tuna" } },
+  { regex: /\bchickpeas?\b/i, ingredient: { key: "chickpeas", displayName: "Chickpeas" } },
+  { regex: /\blentils?\b/i, ingredient: { key: "lentils", displayName: "Lentils" } },
+  { regex: /\bpotato(?:es)?\b/i, ingredient: { key: "potatoes", displayName: "Potatoes" } },
+  { regex: /\bonions?\b/i, ingredient: { key: "onions", displayName: "Onions" } },
+  { regex: /\bcarrots?\b/i, ingredient: { key: "carrots", displayName: "Carrots" } },
+  { regex: /\bsoy\s+sauce\b/i, ingredient: { key: "soy_sauce", displayName: "Soy Sauce" } },
 ];
 
 const ALLERGY_CONTEXT_REGEX =
@@ -244,7 +267,68 @@ function detectCookingBias(lower: string): "cook" | "out" | "balanced" | null {
   return null;
 }
 
-function detectFocusStyle(lower: string): string | null {
+function detectHealthSignals(lower: string): string[] {
+  const signals: string[] = [];
+  if (/\b(?:healthy|healthier|nutritious|wholesome)\b/i.test(lower)) {
+    signals.push("healthy");
+  }
+  if (/\b(?:high[\s-]+protein|more\s+protein|protein|macros?)\b/i.test(lower)) {
+    signals.push("high_protein");
+  }
+  if (/\b(?:blood\s+sugar|glycemic|steady\s+energy|sustained\s+energy|sugar\s+crash|no\s+crash|without\s+(?:a\s+)?crash)\b/i.test(lower)) {
+    signals.push("blood_sugar_steady_energy");
+  }
+  if (/\b(?:workout|post[\s-]+workout|pre[\s-]+workout|recovery|gym|training|run|lifting)\b/i.test(lower)) {
+    signals.push("workout_recovery");
+  }
+  if (/\b(?:eat\s+cleaner|eating\s+clean|clean\s+eating|whole\s+foods?|less\s+processed|lighter)\b/i.test(lower)) {
+    signals.push("eat_cleaner");
+  }
+  return signals;
+}
+
+function detectDeclinedHealthSync(lower: string): boolean {
+  return /\b(?:don'?t\s+(?:want\s+to\s+)?(?:connect|sync|link)\s+(?:health|apple\s+health|health\s+connect)|skip\s+(?:health\s+connect|apple\s+health|health\s+sync)|no\s+(?:thanks?\s+(?:on|to)\s+)?(?:health\s+connect|apple\s+health|health\s+sync)|rather\s+go\s+by\s+feel|just\s+go\s+by\s+feel|no\s+health\s+app)\b/i.test(
+    lower,
+  );
+}
+
+/**
+ * Pure helper mapping clarified health signals into a Zero-PII culinary-only
+ * `healthGoalSummary` string (never set on bare unclarified `"healthy"`).
+ */
+export function deriveHealthGoalSummary(
+  healthSignals: readonly string[],
+): string | null {
+  const parts: string[] = [];
+  if (healthSignals.includes("high_protein")) {
+    parts.push("high-protein focus");
+  }
+  if (healthSignals.includes("blood_sugar_steady_energy")) {
+    parts.push("steady energy & blood-sugar balance");
+  }
+  if (healthSignals.includes("workout_recovery")) {
+    parts.push("workout fuel & recovery");
+  }
+  if (healthSignals.includes("eat_cleaner")) {
+    parts.push("lighter whole-food meals");
+  }
+  if (parts.length === 0) return null;
+  const joined = parts.join(", ");
+  return joined[0]!.toUpperCase() + joined.slice(1);
+}
+
+function detectSimplicitySignal(lower: string): boolean {
+  return /\b(?:more\s+simple|something\s+(?:more\s+)?simple|keep\s+it\s+simple|simpler|simple\s+(?:breakfast|lunch|dinner|meal|idea|food)|low[\s-]+effort|minimal\s+(?:effort|prep|ingredients)|basic\s+staples|quick\s+and\s+easy|lazy|no[\s-]+fuss)\b/i.test(
+    lower,
+  );
+}
+
+function detectFocusStyle(
+  lower: string,
+  healthSignals: readonly string[],
+  simplicitySignal: boolean,
+): string | null {
   if (lower.includes("6pm") || (lower.includes("dinner") && lower.includes("panic"))) {
     return "Fast 6pm dinners";
   }
@@ -257,7 +341,205 @@ function detectFocusStyle(lower: string): string | null {
   if (lower.includes("spoil") || lower.includes("waste")) {
     return "Zero waste cooking";
   }
+  if (healthSignals.includes("blood_sugar_steady_energy")) {
+    return "Steady energy & blood sugar balance";
+  }
+  if (healthSignals.includes("workout_recovery")) {
+    return "Workout fuel & recovery";
+  }
+  if (healthSignals.includes("high_protein")) {
+    return "High-protein focus";
+  }
+  if (healthSignals.includes("eat_cleaner")) {
+    return "Cleaner whole-food eating";
+  }
+  if (healthSignals.includes("healthy") && lower.includes("breakfast")) {
+    return "Healthy breakfast focus";
+  }
+  if (healthSignals.includes("healthy")) {
+    return "Health-focused eating";
+  }
+  if (simplicitySignal) {
+    return "Simple, low-effort meals";
+  }
   return null;
+}
+
+function buildPreferenceFacts(
+  lower: string,
+  healthSignals: readonly string[],
+  simplicitySignal: boolean,
+): LearnedFact[] {
+  const facts: LearnedFact[] = [];
+  const seen = new Set<string>();
+  const push = (fact: LearnedFact): void => {
+    if (!seen.has(fact.id)) {
+      seen.add(fact.id);
+      facts.push(fact);
+    }
+  };
+
+  if (healthSignals.includes("healthy")) {
+    if (lower.includes("breakfast")) {
+      push({
+        id: "fact_pref_healthy_breakfast",
+        category: "Health",
+        summary: "Focused on healthy breakfasts",
+      });
+    } else {
+      push({
+        id: "fact_pref_healthy",
+        category: "Health",
+        summary: "Prioritizes healthy eating",
+      });
+    }
+  }
+  if (healthSignals.includes("high_protein")) {
+    push({
+      id: "fact_pref_high_protein",
+      category: "Health",
+      summary: "Prefers high-protein meals",
+    });
+  }
+  if (healthSignals.includes("blood_sugar_steady_energy")) {
+    push({
+      id: "fact_pref_blood_sugar",
+      category: "Health",
+      summary: "Focuses on steady energy & blood sugar",
+    });
+  }
+  if (healthSignals.includes("workout_recovery")) {
+    push({
+      id: "fact_pref_workout",
+      category: "Health",
+      summary: "Fuels around workouts & recovery",
+    });
+  }
+  if (healthSignals.includes("eat_cleaner")) {
+    push({
+      id: "fact_pref_eat_cleaner",
+      category: "Health",
+      summary: "Aims to eat cleaner, lighter foods",
+    });
+  }
+  if (simplicitySignal) {
+    push({
+      id: "fact_pref_simple_effort",
+      category: "Effort",
+      summary: "Prefers simple, low-effort meals",
+    });
+  }
+  return facts;
+}
+
+/**
+ * Pure mapper converting LLM `hiddenWeightsObserved` tags (e.g. `goal:healthy_breakfast`,
+ * `effort:simple_low_prep`, `texture:crispy`) into deduplicated `LearnedFact` records.
+ */
+export function extractLearnedFactsFromWeights(
+  weights: readonly string[],
+): LearnedFact[] {
+  const facts: LearnedFact[] = [];
+  const seenIds = new Set<string>();
+
+  const categoryForPrefix = (prefix: string): string => {
+    switch (prefix) {
+      case "goal":
+      case "health":
+      case "nutrition":
+        return "Health";
+      case "effort":
+      case "prep":
+      case "time":
+        return "Effort";
+      case "texture":
+      case "taste":
+      case "flavor":
+      case "craving":
+        return "Taste";
+      case "energy":
+      case "mood":
+      case "rhythm":
+      case "meal":
+        return "Rhythm";
+      case "budget":
+      case "price":
+        return "Budget";
+      case "pantry":
+        return "On Hand";
+      case "allergen":
+      case "safety":
+        return "Safety";
+      default:
+        return "Preference";
+    }
+  };
+
+  for (const raw of weights) {
+    if (typeof raw !== "string") continue;
+    const cleaned = raw.trim().slice(0, 80);
+    if (!cleaned || cleaned.length < 3) continue;
+
+    const colonIdx = cleaned.indexOf(":");
+    const prefix =
+      colonIdx > 0 ? cleaned.slice(0, colonIdx).trim().toLowerCase() : "preference";
+    const valuePart = (colonIdx > 0 ? cleaned.slice(colonIdx + 1) : cleaned)
+      .trim()
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ");
+    if (!valuePart || valuePart.length < 2) continue;
+
+    // Skip ephemeral, unknown-state, or bare time-of-day meta-tags that are not durable user preferences
+    if (
+      /\b(?:uninspected|unknown|unspecified|unverified|undecided|unclear|empty|none|null|tbd|missing|not\s+specified|not\s+set|not\s+shared|on\s+start)\b/i.test(
+        valuePart,
+      )
+    ) {
+      continue;
+    }
+    const bareEphemeralLabels = new Set([
+      "morning",
+      "afternoon",
+      "evening",
+      "night",
+      "today",
+      "tonight",
+      "breakfast",
+      "lunch",
+      "dinner",
+      "meal",
+      "food",
+      "general",
+      "open",
+      "ambiguous",
+      "initial",
+      "first turn",
+      "n/a",
+    ]);
+    if (bareEphemeralLabels.has(valuePart.toLowerCase())) {
+      continue;
+    }
+
+    const slug = `${prefix}_${valuePart}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 44);
+    if (!slug) continue;
+
+    const id = `fact_w_${slug}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const titled = valuePart[0]!.toUpperCase() + valuePart.slice(1);
+    facts.push({
+      id,
+      category: categoryForPrefix(prefix),
+      summary: titled.slice(0, 80),
+    });
+  }
+
+  return facts;
 }
 
 function extractMoney(lower: string): {
@@ -347,7 +629,10 @@ function extractGroceryItems(rawText: string, lower: string): string[] {
     return ["Whole milk", "Pasture eggs", "Country sourdough"];
   }
   const explicitMatch =
-    /(?:add|need(?:\s+to\s+(?:buy|grab|get))?|pick\s+up|buy|grocery\s+list:?)\s+(.+)/i.exec(
+    /(?:add\s+(?!me\b)|need\s+to\s+(?:buy|grab|get|pick\s+up)|pick\s+up|buy|grocery\s+list:?)\s+(.+)/i.exec(
+      rawText,
+    ) ??
+    /\bneed\s+(.+?)\s+(?:on|for|to)\s+(?:my\s+|the\s+)?(?:grocery|shopping)\s+list\b/i.exec(
       rawText,
     );
   const explicitPrefix = explicitMatch?.[1];
@@ -395,8 +680,16 @@ export const ChefNaturalLanguageParser = {
 
     const ingredients: ExtractedIngredient[] = [];
     const seenKeys = new Set<string>();
+    const ingredientClauses = lower.split(/[.,;!?\n]+/);
     for (const entry of INGREDIENT_LEXICON) {
-      if (entry.regex.test(lower) && !seenKeys.has(entry.ingredient.key)) {
+      if (seenKeys.has(entry.ingredient.key)) continue;
+      const matchedNonAllergyClause = ingredientClauses.some((clause) => {
+        if (!entry.regex.test(clause)) return false;
+        // Never add an ingredient to known pantry when mentioned inside an allergy/avoidance clause
+        if (ALLERGY_CONTEXT_REGEX.test(clause)) return false;
+        return true;
+      });
+      if (matchedNonAllergyClause) {
         seenKeys.add(entry.ingredient.key);
         ingredients.push(entry.ingredient);
       }
@@ -405,7 +698,12 @@ export const ChefNaturalLanguageParser = {
     const allergens = detectAllergens(lower);
     const householdNote = detectHousehold(lower);
     const cookingBias = detectCookingBias(lower);
-    const focusStyle = detectFocusStyle(lower);
+    const healthSignals = detectHealthSignals(lower);
+    const clarifiedHealthGoalSummary = deriveHealthGoalSummary(healthSignals);
+    const declinedHealthSync = detectDeclinedHealthSync(lower);
+    const simplicitySignal = detectSimplicitySignal(lower);
+    const focusStyle = detectFocusStyle(lower, healthSignals, simplicitySignal);
+    const preferenceFacts = buildPreferenceFacts(lower, healthSignals, simplicitySignal);
     const { budgetCap, spends, diningCap } = extractMoney(lower);
     const explicitGroceryItems = extractGroceryItems(text, lower);
     const wantsQuickIdeasNow =
@@ -489,6 +787,11 @@ export const ChefNaturalLanguageParser = {
       householdNote,
       cookingBias,
       focusStyle,
+      healthSignals,
+      clarifiedHealthGoalSummary,
+      declinedHealthSync,
+      simplicitySignal,
+      preferenceFacts,
       budgetCapDollars: budgetCap,
       spentEntries: spends,
       diningPerPersonCap: diningCap,

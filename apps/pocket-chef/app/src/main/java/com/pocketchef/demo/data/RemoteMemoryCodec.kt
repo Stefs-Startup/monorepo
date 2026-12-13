@@ -6,6 +6,7 @@ import com.pocketchef.demo.domain.model.AgentBehaviorPolicy
 import com.pocketchef.demo.domain.model.Allergen
 import com.pocketchef.demo.domain.model.ChefNote
 import com.pocketchef.demo.domain.model.CookStep
+import com.pocketchef.demo.domain.model.DeviceContext
 import com.pocketchef.demo.domain.model.ImplicitSignalEvent
 import com.pocketchef.demo.domain.model.KitchenGroceryItem
 import com.pocketchef.demo.domain.model.KitchenModuleType
@@ -31,6 +32,16 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+
+typealias DeviceContextWire = DeviceContext
+
+data class RemoteSessionSnapshot(
+    val sessionId: String,
+    val memory: RelationshipMemory,
+    val policy: AgentBehaviorPolicy,
+    val policyRevision: Int,
+    val turnCount: Int,
+)
 
 object RemoteMemoryCodec {
 
@@ -156,6 +167,59 @@ object RemoteMemoryCodec {
             memory.askedTopics.forEach { add(JsonPrimitive(it)) }
         })
         put("userTurnCount", memory.userTurnCount)
+        memory.deviceContext?.let { dc ->
+            put("deviceContext", deviceContextToJson(dc))
+        }
+    }
+
+    fun deviceContextToJson(dc: DeviceContext): JsonObject = buildJsonObject {
+        put("surface", dc.surface)
+        put("supportsCamera", dc.supportsCamera)
+        put("healthPlatform", dc.healthPlatform)
+        put("healthConnected", dc.healthConnected)
+        if (dc.healthGoalSummary != null) {
+            put("healthGoalSummary", dc.healthGoalSummary)
+        } else {
+            put("healthGoalSummary", JsonNull)
+        }
+        if (dc.healthSyncDeclined) {
+            put("healthSyncDeclined", true)
+        }
+    }
+
+    fun jsonToDeviceContext(obj: JsonObject): DeviceContext {
+        val rawSurface = (obj["surface"] as? JsonPrimitive)?.contentOrNull?.lowercase() ?: "android"
+        val surface = when (rawSurface) {
+            "web", "android", "ios" -> rawSurface
+            else -> "android"
+        }
+        val defaultSupportsCamera = surface != "web"
+        val supportsCamera = (obj["supportsCamera"] as? JsonPrimitive)?.booleanOrNull ?: defaultSupportsCamera
+        val defaultPlatform = when (surface) {
+            "android" -> "health_connect"
+            "ios" -> "apple_health"
+            else -> "none"
+        }
+        val rawPlatform = (obj["healthPlatform"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+        val healthPlatform = when (rawPlatform) {
+            "health_connect", "apple_health", "none" -> rawPlatform
+            else -> defaultPlatform
+        }
+        val healthConnected = (obj["healthConnected"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val healthGoalSummary = (obj["healthGoalSummary"] as? JsonPrimitive)
+            ?.takeIf { it !is JsonNull }
+            ?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val healthSyncDeclined = (obj["healthSyncDeclined"] as? JsonPrimitive)?.booleanOrNull ?: false
+        return DeviceContext(
+            surface = surface,
+            supportsCamera = supportsCamera,
+            healthPlatform = healthPlatform,
+            healthConnected = healthConnected,
+            healthGoalSummary = healthGoalSummary,
+            healthSyncDeclined = healthSyncDeclined,
+        )
     }
 
     fun jsonToMemory(obj: JsonObject): RelationshipMemory {
@@ -273,6 +337,8 @@ object RemoteMemoryCodec {
             (it as? JsonPrimitive)?.contentOrNull
         }.toSet()
 
+        val deviceContext = (obj["deviceContext"] as? JsonObject)?.let { jsonToDeviceContext(it) }
+
         return RelationshipMemory(
             learnedFacts = learnedFacts,
             householdNote = (obj["householdNote"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull,
@@ -292,6 +358,37 @@ object RemoteMemoryCodec {
             diningPriceCapDollars = (obj["diningPriceCapDollars"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull,
             askedTopics = askedTopics,
             userTurnCount = (obj["userTurnCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+            deviceContext = deviceContext,
+        )
+    }
+
+    fun decodeSessionSnapshot(rawJson: String): Result<RemoteSessionSnapshot> = runCatching {
+        val obj = json.parseToJsonElement(rawJson).jsonObject
+        val sessionId = (obj["sessionId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val memoryObj = obj["memory"] as? JsonObject
+        val memory = if (memoryObj != null) jsonToMemory(memoryObj) else RelationshipMemory.empty()
+        val topLevelDc = (obj["deviceContext"] as? JsonObject)?.let { jsonToDeviceContext(it) }
+        val resolvedMemory = if (memory.deviceContext == null && topLevelDc != null) {
+            memory.copy(deviceContext = topLevelDc)
+        } else {
+            memory
+        }
+        val policyObj = obj["policy"] as? JsonObject
+        val policyRevision = (obj["policyRevision"] as? JsonPrimitive)?.intOrNull
+            ?: (policyObj?.get("revision") as? JsonPrimitive)?.intOrNull
+            ?: 0
+        val policy = if (policyObj != null) {
+            jsonToPolicy(policyObj)
+        } else {
+            AgentBehaviorPolicy(revision = policyRevision)
+        }
+        val turnCount = (obj["turnCount"] as? JsonPrimitive)?.intOrNull ?: resolvedMemory.userTurnCount
+        RemoteSessionSnapshot(
+            sessionId = sessionId,
+            memory = resolvedMemory,
+            policy = policy,
+            policyRevision = policyRevision,
+            turnCount = turnCount,
         )
     }
 
@@ -341,6 +438,7 @@ object RemoteMemoryCodec {
         action: A2UiClientActionEnvelope? = null,
         factId: String? = null,
         memory: RelationshipMemory? = null,
+        deviceContext: DeviceContextWire? = null,
     ): String {
         val obj = buildJsonObject {
             put("sessionId", sessionId)
@@ -359,6 +457,9 @@ object RemoteMemoryCodec {
             }
             if (factId != null) put("factId", factId)
             if (memory != null) put("memory", memoryToJson(memory))
+            if (deviceContext != null) {
+                put("deviceContext", deviceContextToJson(deviceContext))
+            }
         }
         return json.encodeToString(JsonObject.serializer(), obj)
     }

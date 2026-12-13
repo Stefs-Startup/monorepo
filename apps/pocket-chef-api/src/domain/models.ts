@@ -59,6 +59,29 @@ export type CanonicalTopic =
 
 export type VetoReason = "TOO_PRICEY" | "TOO_NOISY" | "NOT_IN_MOOD";
 
+export const DEVICE_SURFACES = ["web", "android", "ios"] as const;
+export type DeviceSurface = (typeof DEVICE_SURFACES)[number];
+
+export const HEALTH_PLATFORMS = ["health_connect", "apple_health", "none"] as const;
+export type HealthPlatform = (typeof HEALTH_PLATFORMS)[number];
+
+export interface DeviceContext {
+  readonly surface: DeviceSurface;
+  readonly supportsCamera: boolean;
+  readonly healthPlatform: HealthPlatform;
+  readonly healthConnected?: boolean;
+  readonly healthGoalSummary?: string | null;
+  readonly healthSyncDeclined?: boolean;
+}
+
+export const DEFAULT_WEB_DEVICE_CONTEXT: DeviceContext = {
+  surface: "web",
+  supportsCamera: false,
+  healthPlatform: "none",
+  healthConnected: false,
+  healthGoalSummary: null,
+};
+
 export const VETO_REASON_LABELS: Readonly<Record<VetoReason, string>> = {
   TOO_PRICEY: "Too pricey",
   TOO_NOISY: "Too noisy",
@@ -146,6 +169,7 @@ export interface RelationshipMemory {
   readonly askedTopics: readonly string[];
   readonly userTurnCount: number;
   readonly lastGraduationTurn?: number | null;
+  readonly deviceContext?: DeviceContext;
 }
 
 export interface CookStepTemplate {
@@ -361,6 +385,219 @@ function asIntOrNull(value: unknown): number | null {
     : null;
 }
 
+export function normalizeDeviceContext(raw: unknown): DeviceContext | undefined {
+  const rec = asRecord(raw);
+  if (!rec) {
+    return undefined;
+  }
+
+  const rawSurface = asString(rec.surface)?.toLowerCase();
+  const surface: DeviceSurface =
+    rawSurface === "android" || rawSurface === "ios" || rawSurface === "web"
+      ? rawSurface
+      : "web";
+
+  const defaultSupportsCamera = surface !== "web";
+  const supportsCamera = asBoolean(rec.supportsCamera, defaultSupportsCamera);
+
+  const rawPlatform = asString(rec.healthPlatform)?.toLowerCase();
+  const defaultHealthPlatform: HealthPlatform =
+    surface === "android"
+      ? "health_connect"
+      : surface === "ios"
+        ? "apple_health"
+        : "none";
+  const healthPlatform: HealthPlatform =
+    rawPlatform === "health_connect" ||
+    rawPlatform === "apple_health" ||
+    rawPlatform === "none"
+      ? rawPlatform
+      : defaultHealthPlatform;
+
+  const healthConnected =
+    typeof rec.healthConnected === "boolean" ? rec.healthConnected : false;
+  const healthGoalSummary =
+    rec.healthGoalSummary === null
+      ? null
+      : asString(rec.healthGoalSummary)?.slice(0, 200) ?? null;
+  const healthSyncDeclined = rec.healthSyncDeclined === true;
+
+  return {
+    surface,
+    supportsCamera,
+    healthPlatform,
+    healthConnected,
+    healthGoalSummary,
+    ...(healthSyncDeclined ? { healthSyncDeclined: true } : {}),
+  };
+}
+
+/**
+ * Pure cross-surface DeviceContext merge (`ADR-007`).
+ *
+ * Active capability fields (`surface`, `supportsCamera`, `healthPlatform`) always reflect
+ * the incoming device currently in the user's hand. Durable relationship health state
+ * (`healthConnected`, `healthGoalSummary`, `healthSyncDeclined`) persists across Web <-> Mobile
+ * hops and is cleared ONLY on explicit disconnect.
+ */
+export function mergeDeviceContexts(
+  existingDc: DeviceContext | undefined,
+  incomingDc: DeviceContext | undefined,
+  options?: { readonly explicitDisconnect?: boolean },
+): DeviceContext | undefined {
+  if (!existingDc && !incomingDc) return undefined;
+  if (!incomingDc) return existingDc;
+  if (!existingDc) {
+    if (options?.explicitDisconnect) {
+      return {
+        surface: incomingDc.surface,
+        supportsCamera: incomingDc.supportsCamera,
+        healthPlatform: incomingDc.healthPlatform,
+        healthConnected: false,
+        healthGoalSummary: null,
+        ...(incomingDc.healthSyncDeclined ? { healthSyncDeclined: true } : {}),
+      };
+    }
+    return incomingDc;
+  }
+
+  const inferredMobileDisconnect =
+    incomingDc.healthPlatform !== "none" &&
+    existingDc.healthConnected === true &&
+    incomingDc.healthConnected === false &&
+    incomingDc.healthGoalSummary === null;
+  const isDisconnect = options?.explicitDisconnect === true || inferredMobileDisconnect;
+
+  const healthConnected = isDisconnect
+    ? false
+    : Boolean(incomingDc.healthConnected || existingDc.healthConnected);
+  const healthGoalSummary = isDisconnect
+    ? null
+    : incomingDc.healthGoalSummary && incomingDc.healthGoalSummary.trim().length > 0
+      ? incomingDc.healthGoalSummary.trim().slice(0, 200)
+      : existingDc.healthGoalSummary ?? null;
+  const healthSyncDeclined = healthConnected
+    ? false
+    : Boolean(incomingDc.healthSyncDeclined || existingDc.healthSyncDeclined);
+
+  return {
+    surface: incomingDc.surface,
+    supportsCamera: incomingDc.supportsCamera,
+    healthPlatform: incomingDc.healthPlatform,
+    healthConnected,
+    healthGoalSummary,
+    ...(healthSyncDeclined ? { healthSyncDeclined: true } : {}),
+  };
+}
+
+/**
+ * Pure 1:1 Web <-> Mobile RelationshipMemory union-merge (`ADR-007`).
+ *
+ * Preserves server-side facts, pantry items, hard allergens, culinary notes, saved spots,
+ * graduated modules, and synced health state when another surface joins or sends a stale
+ * client snapshot.
+ */
+export function mergeRelationshipMemories(
+  serverMem: RelationshipMemory,
+  clientMem: RelationshipMemory,
+  options?: { readonly explicitHealthDisconnect?: boolean },
+): RelationshipMemory {
+  // Union-merge learnedFacts (dedup by id and normalized summary)
+  const learnedFacts: LearnedFact[] = [...serverMem.learnedFacts];
+  const seenFactIds = new Set(learnedFacts.map((f) => f.id.toLowerCase()));
+  const seenFactSummaries = new Set(learnedFacts.map((f) => f.summary.trim().toLowerCase()));
+  for (const f of clientMem.learnedFacts) {
+    const idKey = f.id.toLowerCase();
+    const sumKey = f.summary.trim().toLowerCase();
+    if (!seenFactIds.has(idKey) && !seenFactSummaries.has(sumKey)) {
+      seenFactIds.add(idKey);
+      seenFactSummaries.add(sumKey);
+      learnedFacts.push(f);
+    }
+  }
+
+  // Union-merge knownIngredients (prefer incoming used flag if already present)
+  const pantryByKey = new Map<string, KitchenPantryItem>();
+  for (const item of serverMem.knownIngredients) {
+    pantryByKey.set(item.name.trim().toLowerCase(), item);
+  }
+  for (const item of clientMem.knownIngredients) {
+    const key = item.name.trim().toLowerCase();
+    pantryByKey.set(key, item);
+  }
+  const knownIngredients = Array.from(pantryByKey.values());
+
+  // Union-merge hardAllergens
+  const hardAllergens = Array.from(
+    new Set<Allergen>([...serverMem.hardAllergens, ...clientMem.hardAllergens]),
+  );
+
+  // Union-merge groceryList by id/name
+  const groceryById = new Map<string, KitchenGroceryItem>();
+  for (const g of serverMem.groceryList) groceryById.set(g.id, g);
+  for (const g of clientMem.groceryList) groceryById.set(g.id, g);
+
+  // Union-merge spendEntries by id
+  const spendById = new Map<string, SpendEntry>();
+  for (const s of serverMem.spendEntries) spendById.set(s.id, s);
+  for (const s of clientMem.spendEntries) spendById.set(s.id, s);
+
+  // Union-merge savedSpots by venueId
+  const spotsById = new Map<string, SavedSpot>();
+  for (const s of serverMem.savedSpots) spotsById.set(s.venueId, s);
+  for (const s of clientMem.savedSpots) spotsById.set(s.venueId, s);
+
+  // Union-merge culinaryNotes by id
+  const notesById = new Map<string, ChefNote>();
+  for (const n of serverMem.culinaryNotes) notesById.set(n.id, n);
+  for (const n of clientMem.culinaryNotes) notesById.set(n.id, n);
+
+  const graduatedModules = Array.from(
+    new Set<KitchenModuleId>([...serverMem.graduatedModules, ...clientMem.graduatedModules]),
+  );
+  const declinedOffers = Array.from(
+    new Set<KitchenModuleId>([...serverMem.declinedOffers, ...clientMem.declinedOffers]),
+  );
+  const vetoedVenueIds = Array.from(
+    new Set<string>([...serverMem.vetoedVenueIds, ...clientMem.vetoedVenueIds]),
+  );
+  const askedTopics = Array.from(
+    new Set<string>([...serverMem.askedTopics, ...clientMem.askedTopics]),
+  );
+
+  const mergedDeviceContext = mergeDeviceContexts(
+    serverMem.deviceContext,
+    clientMem.deviceContext,
+    { explicitDisconnect: options?.explicitHealthDisconnect },
+  );
+
+  return {
+    learnedFacts: learnedFacts.slice(0, 40),
+    householdNote: clientMem.householdNote ?? serverMem.householdNote,
+    hardAllergens,
+    focusStyle: clientMem.focusStyle ?? serverMem.focusStyle,
+    weeklyBudgetDollars: clientMem.weeklyBudgetDollars ?? serverMem.weeklyBudgetDollars,
+    knownIngredients,
+    activeCookPlan: clientMem.activeCookPlan ?? serverMem.activeCookPlan,
+    groceryList: Array.from(groceryById.values()),
+    spendEntries: Array.from(spendById.values()),
+    savedSpots: Array.from(spotsById.values()),
+    culinaryNotes: Array.from(notesById.values()).slice(0, 25),
+    graduatedModules,
+    declinedOffers,
+    vetoedVenueIds,
+    preferQuietSpots: serverMem.preferQuietSpots || clientMem.preferQuietSpots,
+    diningPriceCapDollars: clientMem.diningPriceCapDollars ?? serverMem.diningPriceCapDollars,
+    askedTopics,
+    userTurnCount: Math.max(serverMem.userTurnCount, clientMem.userTurnCount),
+    lastGraduationTurn:
+      clientMem.lastGraduationTurn !== undefined && clientMem.lastGraduationTurn !== null
+        ? clientMem.lastGraduationTurn
+        : serverMem.lastGraduationTurn ?? null,
+    ...(mergedDeviceContext ? { deviceContext: mergedDeviceContext } : {}),
+  };
+}
+
 export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
   const obj = asRecord(raw);
   if (!obj) {
@@ -558,6 +795,8 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
       )
     : [];
 
+  const deviceContext = normalizeDeviceContext(obj.deviceContext);
+
   return {
     learnedFacts,
     householdNote: asString(obj.householdNote),
@@ -578,5 +817,6 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
     askedTopics,
     userTurnCount: Math.max(0, asIntOrNull(obj.userTurnCount) ?? 0),
     lastGraduationTurn: asIntOrNull(obj.lastGraduationTurn),
+    ...(deviceContext ? { deviceContext } : {}),
   };
 }

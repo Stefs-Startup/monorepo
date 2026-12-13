@@ -52,7 +52,6 @@ export const ALLERGEN_KEYWORDS: Readonly<Record<Allergen, readonly string[]>> = 
   ],
   GLUTEN: [
     "gluten",
-    "celiac",
     "soy sauce",
     "breadcrumbs",
     "sourdough",
@@ -142,6 +141,26 @@ const PLANT_BUTTER_PREFIXES = new Set([
 
 const PLANT_CREAM_PREFIXES = new Set(["coconut", "oat", "cashew", "soy"]);
 const PLANT_MILK_PREFIXES = new Set(["oat", "coconut", "almond", "soy", "rice", "hemp", "pea"]);
+const GLUTEN_FREE_NOODLE_PREFIXES = new Set([
+  "rice",
+  "glass",
+  "cellophane",
+  "kelp",
+  "konjac",
+  "buckwheat",
+  "vermicelli",
+]);
+const GLUTEN_FREE_FLOUR_PREFIXES = new Set([
+  "corn",
+  "rice",
+  "almond",
+  "cassava",
+  "chickpea",
+  "tapioca",
+  "coconut",
+  "buckwheat",
+  "masa",
+]);
 
 const PROSE_NEGATION_TOKENS = new Set([
   "no",
@@ -180,6 +199,16 @@ const PROSE_NEGATION_TOKENS = new Set([
   "keep",
   "leave",
   "leaving",
+  "hold",
+  "minus",
+  "watch",
+  "hidden",
+  "confirm",
+  "don't",
+  "never",
+  "verify",
+  "check",
+  "flag",
 ]);
 
 const POST_NEGATION_TOKENS = new Set([
@@ -192,6 +221,14 @@ const POST_NEGATION_TOKENS = new Set([
   "allergy",
   "allergies",
   "intolerance",
+  "safe",
+  "safety",
+  "cross",
+  "contamination",
+  "trap",
+  "traps",
+  "risk",
+  "risks",
 ]);
 
 const NO_EXCLUSION_FOLLOWERS = new Set(["problem", "worries", "worry", "need", "rush", "fuss"]);
@@ -201,7 +238,19 @@ const ITEM_NEGATION_TOKENS = new Set(["without", "no", "free"]);
 const PROSE_FIELD_PATHS = new Set([
   "ChefBubble.text",
   "ChefBubble.learnedCaption",
+  "ChefBubble.whyThisFits",
+  "ChefBubble.insights.title",
+  "ChefBubble.insights.body",
+  "ChefBubble.insights.bullets",
   "ChoiceDeckCard.subtitle",
+  "DiningSpotsCard.subtitle",
+  "DiningSpotsCard.spots.whyItFits",
+  "DiningSpotsCard.spots.orderThis",
+  "CulinaryNoteCard.summary",
+  "CulinaryNoteCard.body",
+  "CulinaryNoteCard.bullets",
+  "QuickReplies.options.label",
+  "QuickReplies.options.payload",
   "GraduationOfferCard.title",
   "GraduationOfferCard.reason",
   "EmptyKitchenCard.title",
@@ -267,6 +316,23 @@ function isKeywordSafelyNegated(
       return true;
     }
     if (keyword === "cream" && immediatePrev && PLANT_CREAM_PREFIXES.has(immediatePrev)) {
+      return true;
+    }
+  }
+
+  if (allergen === "GLUTEN") {
+    if (
+      (keyword === "noodles" || keyword === "noodle") &&
+      immediatePrev &&
+      GLUTEN_FREE_NOODLE_PREFIXES.has(immediatePrev)
+    ) {
+      return true;
+    }
+    if (
+      keyword === "flour" &&
+      immediatePrev &&
+      GLUTEN_FREE_FLOUR_PREFIXES.has(immediatePrev)
+    ) {
       return true;
     }
   }
@@ -448,7 +514,8 @@ export const AllergenFirewall = {
         const strings: Array<{ field: string; text: string }> = [];
         collectStrings(comp, comp.component, strings);
         for (const entry of strings) {
-          const mode: "prose" | "item" = PROSE_FIELD_PATHS.has(entry.field)
+          const normalizedField = entry.field.replace(/\[\d+\]/g, "");
+          const mode: "prose" | "item" = PROSE_FIELD_PATHS.has(normalizedField)
             ? "prose"
             : "item";
           const hit = findAllergenViolationInText(entry.text, hardAllergens, mode);

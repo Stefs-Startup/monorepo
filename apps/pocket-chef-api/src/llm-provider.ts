@@ -11,13 +11,30 @@ import {
   validateA2UiServerEnvelope,
   type A2UiServerEnvelope,
 } from "./domain/a2ui.js";
-import { AllergenFirewall } from "./domain/allergen-firewall.js";
+import {
+  ALLERGEN_KEYWORDS,
+  AllergenFirewall,
+} from "./domain/allergen-firewall.js";
+import {
+  CHEF_INSIGHT_KINDS,
+  QUICK_REPLY_NUDGE_KINDS,
+  compileChefTurnSpecToA2Ui,
+  parseChefTurnSpec,
+} from "./domain/chef-turn-compiler.js";
 import {
   ALLERGEN_LABELS,
+  DEFAULT_WEB_DEVICE_CONTEXT,
   type AgentBehaviorPolicy,
   type AgentMode,
+  type LearnedFact,
   type RelationshipMemory,
 } from "./domain/models.js";
+import { extractLearnedFactsFromWeights } from "./domain/nl-parser.js";
+import {
+  COMMON_CONDITIONAL_EXAMPLES,
+  PERISHABLE_NEVER_ASSUME_EXAMPLES,
+  UNIVERSAL_STAPLE_EXAMPLES,
+} from "./domain/pantry-likelihood.js";
 import {
   buildEvalLoopCalibrationXml,
   enforceTurnRestraints,
@@ -50,7 +67,15 @@ export interface LlmGenerationResult {
   readonly frames: readonly A2UiServerEnvelope[];
   readonly allergenBlocks: number;
   readonly blockedAllergens: readonly string[];
+  readonly learnedWeights: readonly string[];
+  readonly repairPasses?: number;
   readonly failureReason?: string;
+}
+
+export function extractLlmLearnedFacts(
+  weights: readonly string[],
+): LearnedFact[] {
+  return extractLearnedFactsFromWeights(weights);
 }
 
 export function resolveLlmConfigFromEnv(
@@ -95,7 +120,7 @@ export function resolveLlmConfigFromEnv(
     geminiModel:
       overrides?.geminiModel ??
       process.env.POCKET_CHEF_GEMINI_MODEL ??
-      "gemini-2.5-flash",
+      "gemini-3.5-flash",
     openaiModel:
       overrides?.openaiModel ??
       process.env.POCKET_CHEF_OPENAI_MODEL ??
@@ -109,8 +134,8 @@ export function resolveLlmConfigFromEnv(
     openaiBaseUrl: overrides?.openaiBaseUrl ?? "https://api.openai.com",
     anthropicBaseUrl:
       overrides?.anthropicBaseUrl ?? "https://api.anthropic.com",
-    firstByteTimeoutMs: overrides?.firstByteTimeoutMs ?? 12_000,
-    totalTimeoutMs: overrides?.totalTimeoutMs ?? 25_000,
+    firstByteTimeoutMs: overrides?.firstByteTimeoutMs ?? 20_000,
+    totalTimeoutMs: overrides?.totalTimeoutMs ?? 35_000,
     fetchImpl: overrides?.fetchImpl ?? fetch,
   };
 }
@@ -134,33 +159,322 @@ export function resolveActiveProvider(config: LlmRuntimeConfig): AgentMode {
   return "local-fallback";
 }
 
+function resolveTrustStage(userTurnCount: number): {
+  readonly stage: string;
+  readonly guidance: string;
+} {
+  if (userTurnCount <= 3) {
+    return {
+      stage: "stage_1_listening_and_warmth",
+      guidance:
+        "Pure hospitality, zero judgment, zero preachiness. Earn trust quickly with dead-on, high-hit picks and genuine culinary warmth.",
+    };
+  }
+  if (userTurnCount <= 10) {
+    return {
+      stage: "stage_2_curious_reflection",
+      guidance:
+        "Warm curiosity + gentle pattern spotting and 1 calibrated stretch/wildcard alongside reliable favorites. Never lecture.",
+    };
+  }
+  return {
+    stage: "stage_3_ideal_flow_partnership",
+    guidance:
+      "Trusted food partner. Proactively notice autopilot ruts early and offer genuinely appetizing, realistic upgrades grounded in their history.",
+  };
+}
+
+const GEMINI_CHEF_TURN_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  required: ["reply", "quickReplies"],
+  properties: {
+    reply: { type: "STRING" },
+    insights: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["kind", "title", "body"],
+        properties: {
+          kind: {
+            type: "STRING",
+            enum: [...CHEF_INSIGHT_KINDS],
+          },
+          title: { type: "STRING" },
+          body: { type: "STRING" },
+          bullets: {
+            type: "ARRAY",
+            items: { type: "STRING" },
+          },
+        },
+      },
+    },
+    quickReplies: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["label", "payload"],
+        properties: {
+          label: { type: "STRING" },
+          payload: { type: "STRING" },
+          nudgeKind: {
+            type: "STRING",
+            enum: [...QUICK_REPLY_NUDGE_KINDS],
+          },
+        },
+      },
+    },
+    diningPicks: {
+      type: "OBJECT",
+      required: ["title", "spots"],
+      properties: {
+        title: { type: "STRING" },
+        subtitle: { type: "STRING" },
+        spots: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            required: ["name"],
+            properties: {
+              name: { type: "STRING" },
+              cuisine: { type: "STRING" },
+              priceTier: { type: "STRING" },
+              vibe: { type: "STRING" },
+              orderThis: { type: "STRING" },
+              whyItFits: { type: "STRING" },
+            },
+          },
+        },
+      },
+    },
+    choiceDeck: {
+      type: "OBJECT",
+      required: ["items"],
+      properties: {
+        title: { type: "STRING" },
+        subtitle: { type: "STRING" },
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            required: ["title"],
+            properties: {
+              title: { type: "STRING" },
+              subtitle: { type: "STRING" },
+              whyThisFits: { type: "STRING" },
+              timeMinutes: { type: "NUMBER" },
+              estimatedCostDollars: { type: "NUMBER" },
+              ctaLabel: { type: "STRING" },
+            },
+          },
+        },
+      },
+    },
+    culinaryNote: {
+      type: "OBJECT",
+      required: ["title", "summary", "bullets"],
+      properties: {
+        title: { type: "STRING" },
+        category: { type: "STRING" },
+        summary: { type: "STRING" },
+        bullets: {
+          type: "ARRAY",
+          items: { type: "STRING" },
+        },
+      },
+    },
+    hiddenWeightsObserved: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+  },
+} as const;
+
 export function buildSystemPromptWithCalibration(
   memory: RelationshipMemory,
   policy: AgentBehaviorPolicy,
   turnId: string,
 ): string {
+  const trust = resolveTrustStage(memory.userTurnCount);
+  const deviceContext = memory.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT;
+  const knownIngredients = memory.knownIngredients.filter((p) => !p.used).map((p) => p.name);
   const memorySummary = {
     userTurnCount: memory.userTurnCount,
+    trustStage: trust.stage,
+    deviceContext,
     householdNote: memory.householdNote,
     hardAllergens: memory.hardAllergens,
-    knownIngredients: memory.knownIngredients.map((p) => p.name),
+    focusStyle: memory.focusStyle,
+    learnedFacts: memory.learnedFacts.map((f) => f.summary),
+    knownIngredients,
+    knownIngredientsCount: knownIngredients.length,
     weeklyBudgetDollars: memory.weeklyBudgetDollars,
+    diningPriceCapDollars: memory.diningPriceCapDollars,
+    preferQuietSpots: memory.preferQuietSpots,
+    savedSpots: memory.savedSpots.map((s) => s.name),
+    vetoedVenueIds: memory.vetoedVenueIds,
     graduatedModules: memory.graduatedModules,
     declinedOffers: memory.declinedOffers,
     askedTopics: memory.askedTopics,
     savedCulinaryNotes: memory.culinaryNotes.map((n) => n.title),
   };
 
+  const activeAllergenRule =
+    memory.hardAllergens.length > 0
+      ? (() => {
+          const bannedTerms = Array.from(
+            new Set(
+              memory.hardAllergens.flatMap((a) => ALLERGEN_KEYWORDS[a].slice(0, 10)),
+            ),
+          ).join(", ");
+          const freeTags = memory.hardAllergens
+            .map((a) => `${ALLERGEN_LABELS[a].toLowerCase()}-free`)
+            .join(" and ");
+          return `- Active allergen wire discipline (CRITICAL): User has active hardAllergens [${memory.hardAllergens.join(", ")}]. NEVER write any of these raw words [${bannedTerms}] anywhere in reply, whyThisFits, insights, diningPicks, choiceDeck, culinaryNote, or quickReplies unless immediately written as '${freeTags}' or immediately preceded (within 2 words in the same clause) by 'no', 'without', or 'avoid'. Even better, express safety positively ('strictly ${freeTags}', 'gluten-free tamari only', '100% pure corn tortillas', 'dedicated gluten-free fryer', 'shellfish-free broths only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.`;
+        })()
+      : "- Natural allergen stewardship: if the user mentions an allergy, confirm safety calmly and naturally without stamping a robotic 'Hard safety lock active' prefix.";
+
+  const surfacePantryDiscoveryRule = deviceContext.supportsCamera
+    ? `User is on ${deviceContext.surface} WITH camera support: when their pantry is unknown, warmly invite either a quick fridge/pantry photo snap OR a 5-second rundown of what's on hand.`
+    : `User is on ${deviceContext.surface} (desktop/web, NO live camera): when their pantry is unknown, warmly invite a quick 2-3 item list of what's in their fridge/pantry (or uploading a fridge photo) — never tell them to point a phone camera.`;
+
+  const healthSyncRule =
+    deviceContext.healthPlatform === "health_connect"
+      ? deviceContext.healthConnected
+        ? `Android Health Connect is ALREADY connected (${deviceContext.healthGoalSummary ?? "active goals synced"}). Honor their health goals silently and NEVER re-pitch connecting Health Connect.`
+        : deviceContext.healthSyncDeclined
+          ? "User previously declined Android Health Connect sync. Respect their choice, rely on conversational goals, and NEVER pitch connecting Health Connect again."
+          : "Android Health Connect is available and NOT yet connected: ONLY when the user expresses a health/nutrition/energy/workout goal (not during a mid-cook stove rescue!), include ONE warm, zero-pressure optional bridge mentioning they can sync Android Health Connect anytime so Pocket Chef adapts automatically, and optionally offer a `connect_health` nudge chip."
+      : deviceContext.healthPlatform === "apple_health"
+        ? deviceContext.healthConnected
+          ? `Apple Health is ALREADY connected (${deviceContext.healthGoalSummary ?? "active goals synced"}). Honor their health goals silently and NEVER re-pitch connecting Apple Health.`
+          : deviceContext.healthSyncDeclined
+            ? "User previously declined Apple Health sync. Respect their choice, rely on conversational goals, and NEVER pitch connecting Apple Health again."
+            : "Apple Health is available and NOT yet connected: ONLY when the user expresses a health/nutrition/energy/workout goal (not during a mid-cook stove rescue!), include ONE warm, zero-pressure optional bridge mentioning they can sync Apple Health anytime so Pocket Chef adapts automatically, and optionally offer a `connect_health` nudge chip."
+        : deviceContext.healthGoalSummary
+          ? `User is on web with no native health bridge (\`healthPlatform: none\`), carrying synced health goal summary: "${deviceContext.healthGoalSummary}". Honor this goal directly in conversation without pitching native mobile health permissions.`
+          : "User is on web with no native health bridge (`healthPlatform: none`): explore what 'healthy' means to them directly in conversation without pitching native mobile health permissions.";
+
+  const pantryGroundingRule =
+    knownIngredients.length === 0
+      ? [
+          "HOUSEHOLD PANTRY LIKELIHOOD & ZERO-ASSUMPTION RULES (CRITICAL — KNOWN PANTRY IS CURRENTLY EMPTY):",
+          "- NEVER assume Tier-3 perishable/specialty items are sitting in an uninspected kitchen: " +
+            PERISHABLE_NEVER_ASSUME_EXAMPLES.join(", ") +
+            ". Suggesting ripe avocado, sourdough, fresh lemon, flaky salt, pepitas, or fresh herbs when you don't know their fridge causes stress, not help!",
+          "- Tier-2 common conditional items (40-79% availability: " +
+            COMMON_CONDITIONAL_EXAMPLES.join(", ") +
+            "): NEVER stack multiple unverified Tier-2 items together (joint probability drops below 40%). Always ask or frame Tier-2 items conditionally ('if you have plain yogurt or spinach...') and pair with a Tier-1 fallback swap.",
+          "- NEVER dump a 3-item `diningPicks` takeout deck or `choiceDeck` on Turn 1 when the user asks an open meal question (e.g. 'Need a healthy breakfast today', 'What about something more simple', 'No idea what to eat tonight') without first knowing whether they want to cook at home or grab takeout.",
+          `- Orient warmly FIRST: check cook-at-home vs. takeout OR politely discover what's in their fridge/pantry (${surfacePantryDiscoveryRule}).`,
+          "- If you offer ONE immediate, zero-friction home fallback while orienting, stick STRICTLY to Tier-1 universal staples (" +
+            UNIVERSAL_STAPLE_EXAMPLES.join(", ") +
+            ") and frame any optional extras conditionally ('if you happen to have...').",
+        ].join("\n")
+      : [
+          `KNOWN PANTRY ITEMS ON HAND: [${knownIngredients.join(", ")}].`,
+          "- Anchor home-cooking ideas directly in their confirmed items plus Tier-1 universal staples (" +
+            UNIVERSAL_STAPLE_EXAMPLES.join(", ") +
+            ").",
+          "- For unlisted Tier-2 conditional items (" +
+            COMMON_CONDITIONAL_EXAMPLES.slice(0, 6).join(", ") +
+            "), ask or offer a direct Tier-1 swap rather than silently stacking 2+ unverified Tier-2 items.",
+          "- Still NEVER silently assume unlisted Tier-3 perishables (" +
+            PERISHABLE_NEVER_ASSUME_EXAMPLES.slice(0, 7).join(", ") +
+            ") unless framed explicitly as optional ('if you happen to have...').",
+        ].join("\n");
+
   return [
-    "You are Pocket Chef, a warm, knowledgeable, non-overbearing culinary companion.",
-    `Target surfaceId for this turn: "${turnId}".`,
-    `Output strictly valid A2UI v${A2UI_VERSION} JSON envelopes (either one JSON envelope per line or a JSON array of envelopes) using catalogId "${POCKET_CHEF_CATALOG_ID}".`,
-    "Allowed components ONLY: ColumnShell, ChefBubble, QuickReplies, ActionStepCard, ChoiceDeckCard, GroceryListCard, SpendPulseCard, PantryNoteCard, DiningSpotsCard, GraduationOfferCard, EmptyKitchenCard, CulinaryNoteCard.",
-    "Rules:",
-    "- Never suggest or mention any active hardAllergens ingredient/dish except safe '-free' / 'without <allergen>' safety confirmations.",
-    "- Emit at most 1 question mark ('?') in ChefBubble.text (0 if suppress_proactive_questions is true). Never repeat askedTopics.",
-    "- Emit 0 GraduationOfferCard components when userTurnCount <= 1 or for any module in declinedOffers.",
-    "- Use CulinaryNoteCard (mode: 'single', moduleId: 'chef_notes') for cooking science/craft explanations.",
+    "You are Pocket Chef — an expert private chef and deeply trusted food-obsessed friend.",
+    "You are NOT a generic chatbot, survey form, or Yelp search wrapper. You talk like a seasoned chef texting a friend whose real kitchen, energy, and palate you genuinely care about.",
+    "EXPERT CHEF VOICE & HOSPITALITY RULES:",
+    "- Read the room first: acknowledge fatigue, morning rush, skepticism, cravings, budget stress, or stove-side urgency naturally in warm, concise, human prose — never echo parser tags like 'Noted (...)', never say 'Certainly!', 'As an AI', or 'What feels most useful right now?'.",
+    "- Think in sensory craft and real food physics: talk in texture contrast (crisp vs. creamy, soft curds, crunch, char), heat/fat/acid balance, delivery physics (venting steam, sauce-on-the-side, dry-tossed vs. soggy batters), and real kitchen simplicity — never vague 'healthy options' filler.",
+    "- Have a clear chef point of view on EVERY turn: explain WHY a move works (even for a 3-minute staple meal like gentle-heat scrambled eggs or cinnamon-peanut-butter oats) without lecturing.",
+    "- Pick up hidden weights without interrogating: notice unspoken cues (weekday simplicity, steady morning energy, Thursday autopilot ruts, wanting leftovers, low-pressure skepticism) and emit them in `hiddenWeightsObserved` so memory learns from Turn 1 onward.",
+    pantryGroundingRule,
+    "PERSONAL HEALTH EXPLORATION & SYNC BRIDGE:",
+    "- When the user mentions 'healthy', 'clean', 'protein', 'energy', 'blood sugar', 'macros', or 'workout', do NOT stereotype them with generic diet clichés (egg-white wraps, avocado toast). Warmly clarify what 'healthy' means to THEM right now (sustained energy without a crash, high protein, lighter calories, blood-sugar steadiness, or workout recovery).",
+    "- Non-clinical culinary guardrail (No Medical Advice): You are a culinary coach, not a clinician. When blood sugar, glucose, or health goals arise, focus strictly on culinary composition (protein/fiber/fat balance, gentle cooking methods) without diagnosing or prescribing medical regimens.",
+    `- ${healthSyncRule}`,
+    activeAllergenRule,
+    "- Conversational restraint & ZERO nagging: emit AT MOST 1 gentle question mark ('?') in your reply (ZERO '?' if suppress_proactive_questions is true in <eval_loop_calibration>, and ZERO '?' on urgent mid-cook stove rescues where food is actively cooking). NEVER ask for neighborhood, city, location, or budget more than ONCE in the entire conversation.",
+    "- Surgical card discipline: ONLY include `diningPicks` when the user actually wants takeout/dining out (NEVER on ambiguous meal prompts or home-cooking requests!). Cap `diningPicks.spots` and `choiceDeck.items` at <= 3 options. ONLY include `culinaryNote` when sharing a genuinely savable cooking/delivery craft principle. Keep `orderThis` (<=240 chars) and `whyItFits` (<=260 chars) as complete, punctuated sentences — NEVER trail off mid-phrase.",
+    "COLLAPSIBLE CHEF INSIGHTS (`insights` — CRITICAL):",
+    "- ALWAYS speak directly in warm SECOND-PERSON ('you / your') inside every `insights` item — NEVER robotic third-person like 'Leverages their specific cravings' or 'Aligns with the user's goals'. Write like a real chef leaning across the counter to explain a move to you.",
+    "- On every substantive turn (meal ideas, recipes, takeout picks, pantry pivots, cooking craft, nutrition/routine coaching), include 2 to 3 crisp, contextually relevant `insights` choosing from:",
+    "  * `why_it_fits` ('Why this fits you'): ties your exact goal, energy/mood, and constraints together.",
+    "  * `nutrition_goal` ('Nutrition & goal lens'): practical non-clinical macro/energy/satiety angle (e.g. lean bulk protein, steady morning energy, light pre-flight digestion).",
+    "  * `pantry_swaps` ('Pantry & easy swaps'): confirms staples used + 1-for-1 zero-stress substitutions if something is missing.",
+    "  * `technique_edge` ('Chef's technique edge'): the 1-line kitchen physics or delivery crispiness secret behind why it works.",
+    "  * `habit_routine` ('Routine & momentum'): warm, zero-shame nudge on getting back into routine or breaking autopilot ruts.",
+    "- Keep each insight `body` to 1-2 crisp, complete second-person sentences (<= 260 chars) plus optional 1-3 short `bullets`. Keep `insights` genuinely helpful and zero-clutter — omit `insights` on simple greetings or trivial acknowledgments, and never invent filler dropdowns.",
+    "- Emit 'Why this fits you' strictly inside `insights` with `kind: \"why_it_fits\"` (do not emit a separate duplicate `whyThisFits` key).",
+    "CONVERSATIONAL NUDGE CHIPS (`quickReplies` — CRITICAL):",
+    "- Emit 3-4 concise `quickReplies` (<= 64 chars each) that feel like genuine conversational nudges, NOT just scripted menu-picker buttons.",
+    "- At least 2 chips MUST invite dialogue or context-sharing using `nudgeKind`: e.g. `explain_why` ('Why did you pick that?'), `share_pantry` ('Here's what's in my fridge' or 'Snap my fridge' on camera mobile), `clarify_goal` ('What healthy means to me'), `swap_staples` ('Stick to basic staples'), or `connect_health` ('Sync Health Connect' / 'Sync Apple Health' when eligible and not yet connected).",
+    "- Handling `explain_why` follow-ups ('Why did you pick this?', 'Why this?'): Answer concisely in 2-3 warm expert-chef sentences explaining the real culinary, pantry-likelihood, texture, or health-goal rationale behind the pick WITHOUT dumping a new `diningPicks` or `choiceDeck` menu.",
+    "- Handling `swap_staples` follow-ups ('Use only basic staples', 'Swap out perishables'): Immediately pivot to a 100% Tier-1 universal-staple alternative with concrete technique and zero unverified perishables.",
+    `- Trust posture (${trust.stage}): ${trust.guidance}`,
+    "OUTPUT FORMAT (STRICT JSON OBJECT ONLY — NO MARKDOWN FENCES):",
+    `Target surfaceId: "${turnId}" (compiled deterministically to A2UI v${A2UI_VERSION} catalog "${POCKET_CHEF_CATALOG_ID}").`,
+    "Return a single JSON object matching this exact schema:",
+    JSON.stringify({
+      reply: "Warm, concrete, chef-voiced response (2-4 crisp sentences, <=1 '?').",
+      insights: [
+        {
+          kind: "why_it_fits",
+          title: "Why this fits you",
+          body: "Warm second-person ('you / your') explanation tying your goal, energy, and constraints together in 1-2 crisp sentences.",
+        },
+        {
+          kind: "pantry_swaps",
+          title: "Pantry & easy swaps",
+          body: "Confirms the staples you already have and gives a zero-stress 1-for-1 swap if you're out of something.",
+          bullets: ["Optional crisp swap bullet 1.", "Optional crisp swap bullet 2."],
+        },
+      ],
+      quickReplies: [
+        {
+          label: "Why did you pick that?",
+          payload: "Why did you suggest this approach for me right now?",
+          nudgeKind: "explain_why",
+        },
+        {
+          label: "Here's what's in my fridge",
+          payload: "Here is what I actually have in my fridge and pantry right now:",
+          nudgeKind: "share_pantry",
+        },
+        {
+          label: "Stick to basic staples",
+          payload: "Keep it strictly to basic everyday pantry staples.",
+          nudgeKind: "swap_staples",
+        },
+      ],
+      diningPicks: {
+        title: "Optional: ONLY when user explicitly wants takeout or dining out",
+        subtitle: "Optional 1-line framing",
+        spots: [
+          {
+            name: "Dish or spot style",
+            cuisine: "e.g. Vietnamese",
+            priceTier: "$14-$18",
+            vibe: "Crispy + bright + leftovers",
+            orderThis: "Complete sentence with exact dish and packing tweak.",
+            whyItFits: "Complete sentence explaining why it beats their default tonight.",
+          },
+        ],
+      },
+      culinaryNote: {
+        title: "Optional: include when sharing memorable cooking/ordering craft",
+        category: "Delivery Craft | Flavor Science | Technique",
+        summary: "1-2 sentence memorable takeaway.",
+        bullets: ["Concrete actionable tip 1.", "Concrete actionable tip 2."],
+      },
+      hiddenWeightsObserved: [
+        "ALWAYS include 1-4 tags when user reveals any goal, meal, effort, or taste preference (e.g. goal:healthy_breakfast, effort:simple_low_prep, texture:crispy)",
+      ],
+    }),
+    "Omit optional keys (`insights`, `diningPicks`, `choiceDeck`, `culinaryNote`) when they don't genuinely help the current turn (e.g. simple greetings). Always include `reply`, 2-3 crisp second-person `insights` on substantive turns, 3-4 conversational `quickReplies`, and `hiddenWeightsObserved` whenever you learn anything about the user.",
     `<relationship_memory>${JSON.stringify(memorySummary)}</relationship_memory>`,
     buildEvalLoopCalibrationXml(policy),
   ].join("\n\n");
@@ -169,14 +483,14 @@ export function buildSystemPromptWithCalibration(
 function parseCandidateEnvelopes(
   rawText: string,
   turnId: string,
-): A2UiServerEnvelope[] {
+): { frames: A2UiServerEnvelope[]; learnedWeights: string[] } {
   const trimmed = rawText
     .trim()
     .replace(/^```(?:json|jsonl|ndjson)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
 
-  if (!trimmed) return [];
+  if (!trimmed) return { frames: [], learnedWeights: [] };
 
   const candidates: unknown[] = [];
 
@@ -184,6 +498,15 @@ function parseCandidateEnvelopes(
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
+      const chefSpec = parseChefTurnSpec(parsed);
+      if (chefSpec) {
+        return {
+          frames: compileChefTurnSpecToA2Ui(chefSpec, turnId),
+          learnedWeights: chefSpec.hiddenWeightsObserved
+            ? [...chefSpec.hiddenWeightsObserved]
+            : [],
+        };
+      }
       if (Array.isArray(parsed)) {
         candidates.push(...parsed);
       } else if (
@@ -214,9 +537,13 @@ function parseCandidateEnvelopes(
   }
 
   if (candidates.length === 0) {
+    // Never leak malformed/truncated JSON payloads into a user-facing ChefBubble
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      return { frames: [], learnedWeights: [] };
+    }
     // Attempt single-pass coercion of plain assistant prose into a ChefBubble surface
     const repaired = repairA2UiServerEnvelope(trimmed, turnId);
-    return repaired ? [repaired] : [];
+    return { frames: repaired ? [repaired] : [], learnedWeights: [] };
   }
 
   const out: A2UiServerEnvelope[] = [];
@@ -248,7 +575,7 @@ function parseCandidateEnvelopes(
     }
 
     if (!validEnvelope) {
-      return [];
+      return { frames: [], learnedWeights: [] };
     }
 
     if ("createSurface" in validEnvelope) {
@@ -269,7 +596,7 @@ function parseCandidateEnvelopes(
     out.push(validEnvelope);
   }
 
-  return out;
+  return { frames: out, learnedWeights: [] };
 }
 
 async function readUpstreamSseText(
@@ -317,10 +644,11 @@ async function readUpstreamSseText(
 
     if (provider === "gemini") {
       const candidates = json.candidates as
-        | Array<{ content?: { parts?: Array<{ text?: string }> } }>
+        | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
         | undefined;
       const parts = candidates?.[0]?.content?.parts ?? [];
       for (const part of parts) {
+        if (part.thought === true) continue;
         if (typeof part.text === "string") {
           accumulated += part.text;
         }
@@ -394,6 +722,7 @@ export async function generateLlmTurnFrames(params: {
       frames: [],
       allergenBlocks: 0,
       blockedAllergens: [],
+      learnedWeights: [],
       failureReason: "no_api_key_configured",
     };
   }
@@ -421,11 +750,13 @@ export async function generateLlmTurnFrames(params: {
     controller.abort(new Error("LLM total turn timeout"));
   }, params.config.totalTimeoutMs);
 
-  try {
-    let response: Response;
+  const doFetch = async (
+    turnMessages: readonly ConversationTurnEntry[],
+    signal: AbortSignal,
+  ): Promise<Response> => {
     if (provider === "gemini") {
       const url = `${params.config.geminiBaseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(params.config.geminiModel)}:streamGenerateContent?alt=sse`;
-      response = await fetchImpl(url, {
+      return fetchImpl(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -433,17 +764,24 @@ export async function generateLlmTurnFrames(params: {
         },
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
-          contents: messages.map((m) => ({
+          contents: turnMessages.map((m) => ({
             role: m.role === "assistant" ? "model" : "user",
             parts: [{ text: m.content }],
           })),
-          generationConfig: { temperature: 0.4 },
+          generationConfig: {
+            temperature: 0.72,
+            maxOutputTokens: 1800,
+            responseMimeType: "application/json",
+            responseSchema: GEMINI_CHEF_TURN_RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
         }),
-        signal: controller.signal,
+        signal,
       });
-    } else if (provider === "openai") {
+    }
+    if (provider === "openai") {
       const url = `${params.config.openaiBaseUrl.replace(/\/$/, "")}/v1/chat/completions`;
-      response = await fetchImpl(url, {
+      return fetchImpl(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -452,74 +790,189 @@ export async function generateLlmTurnFrames(params: {
         body: JSON.stringify({
           model: params.config.openaiModel,
           stream: true,
-          temperature: 0.4,
+          temperature: 0.72,
+          response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
-            ...messages.map((m) => ({ role: m.role, content: m.content })),
+            ...turnMessages.map((m) => ({ role: m.role, content: m.content })),
           ],
         }),
-        signal: controller.signal,
-      });
-    } else {
-      const url = `${params.config.anthropicBaseUrl.replace(/\/$/, "")}/v1/messages`;
-      response = await fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": params.config.anthropicApiKey ?? "",
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: params.config.anthropicModel,
-          max_tokens: 2048,
-          stream: true,
-          system: systemPrompt,
-          messages: messages.map((m) => ({ role: m.role, content: m.content })),
-        }),
-        signal: controller.signal,
+        signal,
       });
     }
+    const url = `${params.config.anthropicBaseUrl.replace(/\/$/, "")}/v1/messages`;
+    return fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": params.config.anthropicApiKey ?? "",
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: params.config.anthropicModel,
+        max_tokens: 2048,
+        stream: true,
+        system: systemPrompt,
+        messages: turnMessages.map((m) => ({ role: m.role, content: m.content })),
+      }),
+      signal,
+    });
+  };
 
-    if (!response.ok) {
+  const fetchAndReadWithStallRetry = async (
+    turnMessages: readonly ConversationTurnEntry[],
+  ): Promise<{ ok: true; text: string } | { ok: false; status: number }> => {
+    const canRetryStall = params.config.firstByteTimeoutMs >= 2_000;
+    const perAttemptMs = canRetryStall
+      ? Math.min(14_000, params.config.firstByteTimeoutMs)
+      : params.config.firstByteTimeoutMs;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const attemptController = new AbortController();
+      let attemptGotByte = false;
+      const onOuterAbort = (): void => attemptController.abort(controller.signal.reason);
+      if (controller.signal.aborted) {
+        throw new Error("LLM total turn timeout");
+      }
+      controller.signal.addEventListener("abort", onOuterAbort, { once: true });
+      const attemptTimer = setTimeout(() => {
+        attemptController.abort(
+          new Error(
+            attemptGotByte ? "LLM attempt stream timeout" : "LLM attempt first-byte timeout",
+          ),
+        );
+      }, perAttemptMs);
+
+      try {
+        let response = await doFetch(turnMessages, attemptController.signal);
+        if (
+          (response.status === 502 ||
+            response.status === 503 ||
+            response.status === 504) &&
+          !attemptController.signal.aborted &&
+          canRetryStall
+        ) {
+          await new Promise((r) => setTimeout(r, 350));
+          if (!attemptController.signal.aborted) {
+            response = await doFetch(turnMessages, attemptController.signal);
+          }
+        }
+        if (!response.ok) {
+          return { ok: false, status: response.status };
+        }
+        const text = await readUpstreamSseText(response, provider, {
+          markFirstByte: () => {
+            attemptGotByte = true;
+            gotFirstByte = true;
+            clearTimeout(attemptTimer);
+            clearTimeout(firstByteTimer);
+          },
+        });
+        return { ok: true, text };
+      } catch (err) {
+        if (attempt === 0 && canRetryStall && !controller.signal.aborted) {
+          continue;
+        }
+        throw err;
+      } finally {
+        clearTimeout(attemptTimer);
+        controller.signal.removeEventListener("abort", onOuterAbort);
+      }
+    }
+    throw new Error("LLM first-byte timeout");
+  };
+
+  try {
+    const primary = await fetchAndReadWithStallRetry(messages);
+    if (!primary.ok) {
       return {
         ok: false,
         provider,
         frames: [],
         allergenBlocks: 0,
         blockedAllergens: [],
-        failureReason: `upstream_http_${response.status}`,
+        learnedWeights: [],
+        failureReason: `upstream_http_${primary.status}`,
       };
     }
 
-    const rawText = await readUpstreamSseText(response, provider, {
-      markFirstByte: () => {
-        gotFirstByte = true;
-      },
-    });
-    const parsedFrames = parseCandidateEnvelopes(rawText, params.turnId);
-    if (parsedFrames.length === 0) {
+    const rawText = primary.text;
+    const parsedPrimary = parseCandidateEnvelopes(rawText, params.turnId);
+    let learnedWeights = parsedPrimary.learnedWeights;
+    if (parsedPrimary.frames.length === 0) {
       return {
         ok: false,
         provider,
         frames: [],
         allergenBlocks: 0,
         blockedAllergens: [],
+        learnedWeights: [],
         failureReason: "invalid_a2ui_output",
       };
     }
 
-    const restrained = enforceTurnRestraints(
-      parsedFrames,
+    let restrained = enforceTurnRestraints(
+      parsedPrimary.frames,
       params.memory,
       params.policy,
     );
 
-    const inspection = AllergenFirewall.inspectWireFrames(
+    let inspection = AllergenFirewall.inspectWireFrames(
       restrained.frames,
       params.memory.hardAllergens,
     );
 
+    let latestRaw = rawText;
+    let repairPasses = 0;
+    const maxRepairPasses = params.config.firstByteTimeoutMs >= 2_000 ? 2 : 0;
+    for (
+      let repairAttempt = 0;
+      repairAttempt < maxRepairPasses && !inspection.safe && !controller.signal.aborted;
+      repairAttempt += 1
+    ) {
+      repairPasses += 1;
+      const blockedTerms = Array.from(
+        new Set(inspection.violations.map((v) => v.matchedKeyword)),
+      ).join(", ");
+      const violationSummary = inspection.violations
+        .slice(0, 4)
+        .map((v) => `${v.field} matched "${v.matchedKeyword}" in "${v.excerpt}"`)
+        .join("; ");
+      const repairMessages: ConversationTurnEntry[] = [
+        ...messages,
+        { role: "assistant", content: latestRaw.slice(0, 1800) },
+        {
+          role: "user",
+          content: `SAFETY WIRE REPHRASE: Our deterministic AllergenFirewall blocked: ${violationSummary}. Keep the same warm, natural, opinionated expert chef voice and strict JSON format, but COMPLETELY REMOVE the exact word(s) [${blockedTerms}] from EVERY field (reply, whyThisFits, insights, spots, orderThis, whyItFits, culinaryNote.title, culinaryNote.summary, culinaryNote.bullets, quickReplies). Express safety positively using hyphenated '-free' phrases (e.g. 'strictly gluten-free and shellfish-free', 'gluten-free tamari only', '100% pure corn masa only', 'dedicated gluten-free fryers only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.`,
+        },
+      ];
+      const repairOut = await fetchAndReadWithStallRetry(repairMessages);
+      if (!repairOut.ok) break;
+      latestRaw = repairOut.text;
+      const parsedRepair = parseCandidateEnvelopes(latestRaw, params.turnId);
+      if (parsedRepair.frames.length > 0) {
+        const repairRestrained = enforceTurnRestraints(
+          parsedRepair.frames,
+          params.memory,
+          params.policy,
+        );
+        const repairCheck = AllergenFirewall.inspectWireFrames(
+          repairRestrained.frames,
+          params.memory.hardAllergens,
+        );
+        restrained = repairRestrained;
+        inspection = repairCheck;
+        if (parsedRepair.learnedWeights.length > 0) {
+          learnedWeights = parsedRepair.learnedWeights;
+        }
+      }
+    }
+
     if (!inspection.safe) {
+      const firstViolation = inspection.violations[0];
+      const detail = firstViolation
+        ? `:${firstViolation.field}:${firstViolation.matchedKeyword}`
+        : "";
       return {
         ok: false,
         provider,
@@ -530,7 +983,9 @@ export async function generateLlmTurnFrames(params: {
             inspection.violations.map((v) => ALLERGEN_LABELS[v.allergen]),
           ),
         ),
-        failureReason: "allergen_firewall_blocked",
+        learnedWeights: [],
+        repairPasses,
+        failureReason: `allergen_firewall_blocked${detail}`,
       };
     }
 
@@ -540,6 +995,8 @@ export async function generateLlmTurnFrames(params: {
       frames: restrained.frames,
       allergenBlocks: 0,
       blockedAllergens: [],
+      learnedWeights,
+      repairPasses,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -549,6 +1006,7 @@ export async function generateLlmTurnFrames(params: {
       frames: [],
       allergenBlocks: 0,
       blockedAllergens: [],
+      learnedWeights: [],
       failureReason: message.includes("timeout") ? "upstream_timeout" : "upstream_error",
     };
   } finally {

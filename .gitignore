@@ -96,8 +96,9 @@ uat-report.md
 playwright-report/
 test-results/
 
-# App-specific local SQLite data
+# App-specific local SQLite / runtime data
 apps/gov-org-chart/.data/
+.pocket-chef-data/
 
 
 # -----------------------------------------------------------------------------

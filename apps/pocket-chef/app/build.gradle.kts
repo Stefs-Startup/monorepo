@@ -3,13 +3,28 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val defaultPocketChefServerUrl = (
+    providers.gradleProperty("pocketChefDefaultServerUrl").orNull
+        ?: System.getenv("POCKET_CHEF_DEFAULT_SERVER_URL")
+        ?: "https://raspberrypi.tail9b71e5.ts.net:8787"
+).trim().replace("\"", "\\\"")
+
 android {
     namespace = "com.pocketchef.demo"
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.pocketchef.demo"
         versionCode = 3
         versionName = "0.3.0-demo"
+        buildConfigField(
+            "String",
+            "DEFAULT_POCKET_CHEF_SERVER_URL",
+            "\"$defaultPocketChefServerUrl\"",
+        )
     }
 
     buildTypes {

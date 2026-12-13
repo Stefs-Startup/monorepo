@@ -16,11 +16,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -32,6 +34,7 @@ class RemoteSseA2UiTransport(
     private val sessionIdProvider: () -> String,
     private val client: OkHttpClient = defaultSseClient(),
     private val firstFrameTimeoutMs: Long = 15_000L,
+    private val deviceContextProvider: () -> DeviceContextWire = { DeviceContextWire() },
 ) : A2UiAgentTransport {
 
     private val stateLock = Any()
@@ -98,6 +101,48 @@ class RemoteSseA2UiTransport(
         policySnapshot
     }
 
+    /**
+     * Fetches canonical cross-surface session state (`GET /api/v1/sessions/:sessionId`)
+     * for 1:1 Web <-> Android continuity and hydrates local memory + policy snapshots.
+     */
+    suspend fun fetchSession(
+        sessionId: String = sessionIdProvider(),
+    ): Result<RemoteSessionSnapshot> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = baseUrlProvider().trim().trimEnd('/')
+            if (baseUrl.isBlank()) {
+                throw RemoteStreamException("Server URL is blank")
+            }
+            val cleanId = sessionId.trim()
+            if (cleanId.isBlank()) {
+                throw RemoteStreamException("Session ID is blank")
+            }
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8").replace("+", "%20")
+            val trace = TraceContextHelper.createTraceContext()
+            val request = Request.Builder()
+                .url("$baseUrl/api/v1/sessions/$encodedId")
+                .header("Accept", "application/json")
+                .header("traceparent", trace.traceparent)
+                .header("X-Pocket-Chef-Surface", deviceContextProvider().surface)
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw RemoteStreamException("HTTP ${response.code} from /api/v1/sessions/$cleanId")
+                }
+                val rawBody = response.body?.string()
+                    ?: throw RemoteStreamException("Empty response body from /api/v1/sessions/$cleanId")
+                val snapshot = RemoteMemoryCodec.decodeSessionSnapshot(rawBody).getOrThrow()
+                synchronized(stateLock) {
+                    memorySnapshot = snapshot.memory
+                    policySnapshot = snapshot.policy
+                }
+                snapshot
+            }
+        }
+    }
+
     private fun streamTurn(
         inputType: String,
         text: String?,
@@ -109,6 +154,7 @@ class RemoteSseA2UiTransport(
             throw RemoteStreamException("Server URL is blank")
         }
         val currentMem = synchronized(stateLock) { memorySnapshot }
+        val deviceCtx = deviceContextProvider()
         val payload = RemoteMemoryCodec.encodeChefStreamRequest(
             sessionId = sessionIdProvider(),
             inputType = inputType,
@@ -116,6 +162,7 @@ class RemoteSseA2UiTransport(
             action = action,
             factId = factId,
             memory = currentMem,
+            deviceContext = deviceCtx,
         )
         val trace = TraceContextHelper.createTraceContext()
         val request = Request.Builder()
@@ -123,6 +170,7 @@ class RemoteSseA2UiTransport(
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
             .header("traceparent", trace.traceparent)
+            .header("X-Pocket-Chef-Surface", deviceCtx.surface)
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
