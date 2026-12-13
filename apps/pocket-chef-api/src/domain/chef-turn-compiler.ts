@@ -13,6 +13,7 @@ import {
   type A2UiComponentWireDef,
   type A2UiServerEnvelope,
 } from "./a2ui.js";
+import { normalizeSupplyChainStatus, type SupplyChainStatus } from "./models.js";
 
 export const QUICK_REPLY_NUDGE_KINDS = [
   "explain_why",
@@ -21,6 +22,10 @@ export const QUICK_REPLY_NUDGE_KINDS = [
   "connect_health",
   "swap_staples",
   "next_move",
+  "save_cookbook",
+  "save_black_book",
+  "update_supply",
+  "remind_fridge_photo",
 ] as const;
 
 export type QuickReplyNudgeKind = (typeof QUICK_REPLY_NUDGE_KINDS)[number];
@@ -102,6 +107,42 @@ export interface ChefChoiceDeckSpec {
   readonly items: readonly ChefChoiceItemSpec[];
 }
 
+export interface ChefCookbookCandidateSpec {
+  readonly title: string;
+  readonly mealSlot?: string;
+  readonly craftTip?: string;
+  readonly macroNote?: string;
+  readonly baseIngredients?: readonly string[];
+  readonly userTweaks?: readonly string[];
+}
+
+export interface ChefBlackBookCandidateSpec {
+  readonly restaurantName: string;
+  readonly cuisine?: string;
+  readonly bestDishes?: readonly string[];
+  readonly vetoedDishes?: readonly string[];
+  readonly craftNote?: string;
+  readonly priceTier?: string;
+}
+
+export interface ChefSupplyChainUpdateSpec {
+  readonly itemName: string;
+  readonly status: SupplyChainStatus;
+  readonly store?: string;
+}
+
+export interface ChefDeferFridgePhotoNudgeSpec {
+  readonly title: string;
+  readonly reason: string;
+}
+
+export interface ChefCollectionHooksSpec {
+  readonly cookbookCandidate?: ChefCookbookCandidateSpec;
+  readonly blackBookCandidate?: ChefBlackBookCandidateSpec;
+  readonly supplyChainUpdates?: readonly ChefSupplyChainUpdateSpec[];
+  readonly deferFridgePhotoNudge?: ChefDeferFridgePhotoNudgeSpec;
+}
+
 export interface ChefTurnSpec {
   readonly reply: string;
   readonly whyThisFits?: string;
@@ -110,6 +151,7 @@ export interface ChefTurnSpec {
   readonly culinaryNote?: ChefCulinaryNoteSpec;
   readonly diningPicks?: ChefDiningPicksSpec;
   readonly choiceDeck?: ChefChoiceDeckSpec;
+  readonly collectionHooks?: ChefCollectionHooksSpec;
   readonly hiddenWeightsObserved?: readonly string[];
 }
 
@@ -510,6 +552,121 @@ export function parseChefTurnSpec(raw: unknown): ChefTurnSpec | null {
         .slice(0, 8)
     : undefined;
 
+  let collectionHooks: ChefCollectionHooksSpec | undefined;
+  if (isPlainObject(raw.collectionHooks)) {
+    const rawHooks = raw.collectionHooks;
+    let cookbookCandidate: ChefCookbookCandidateSpec | undefined;
+    if (isPlainObject(rawHooks.cookbookCandidate) && typeof rawHooks.cookbookCandidate.title === "string") {
+      const cb = rawHooks.cookbookCandidate;
+      const title = truncateAtWordBoundary(cb.title as string, 120);
+      if (title) {
+        const baseIngredients = Array.isArray(cb.baseIngredients)
+          ? cb.baseIngredients
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => truncateAtWordBoundary(x, 60))
+              .slice(0, 8)
+          : undefined;
+        const userTweaks = Array.isArray(cb.userTweaks)
+          ? cb.userTweaks
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => truncateAtWordBoundary(x, 120))
+              .slice(0, 4)
+          : undefined;
+        cookbookCandidate = {
+          title,
+          ...(typeof cb.mealSlot === "string" && cb.mealSlot.trim()
+            ? { mealSlot: truncateAtWordBoundary(cb.mealSlot, 32) }
+            : {}),
+          ...(typeof cb.craftTip === "string" && cb.craftTip.trim()
+            ? { craftTip: truncateAtWordBoundary(cb.craftTip, 240) }
+            : {}),
+          ...(typeof cb.macroNote === "string" && cb.macroNote.trim()
+            ? { macroNote: truncateAtWordBoundary(cb.macroNote, 180) }
+            : {}),
+          ...(baseIngredients && baseIngredients.length > 0 ? { baseIngredients } : {}),
+          ...(userTweaks && userTweaks.length > 0 ? { userTweaks } : {}),
+        };
+      }
+    }
+
+    let blackBookCandidate: ChefBlackBookCandidateSpec | undefined;
+    if (isPlainObject(rawHooks.blackBookCandidate) && typeof rawHooks.blackBookCandidate.restaurantName === "string") {
+      const bb = rawHooks.blackBookCandidate;
+      const restaurantName = truncateAtWordBoundary(bb.restaurantName as string, 120);
+      if (restaurantName) {
+        const bestDishes = Array.isArray(bb.bestDishes)
+          ? bb.bestDishes
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => truncateAtWordBoundary(x, 80))
+              .slice(0, 4)
+          : undefined;
+        const vetoedDishes = Array.isArray(bb.vetoedDishes)
+          ? bb.vetoedDishes
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => truncateAtWordBoundary(x, 80))
+              .slice(0, 4)
+          : undefined;
+        blackBookCandidate = {
+          restaurantName,
+          ...(typeof bb.cuisine === "string" && bb.cuisine.trim()
+            ? { cuisine: truncateAtWordBoundary(bb.cuisine, 48) }
+            : {}),
+          ...(bestDishes && bestDishes.length > 0 ? { bestDishes } : {}),
+          ...(vetoedDishes && vetoedDishes.length > 0 ? { vetoedDishes } : {}),
+          ...(typeof bb.craftNote === "string" && bb.craftNote.trim()
+            ? { craftNote: truncateAtWordBoundary(bb.craftNote, 200) }
+            : {}),
+          ...(typeof bb.priceTier === "string" && bb.priceTier.trim()
+            ? { priceTier: truncateAtWordBoundary(bb.priceTier, 24) }
+            : {}),
+        };
+      }
+    }
+
+    const supplyChainUpdates: ChefSupplyChainUpdateSpec[] = [];
+    if (Array.isArray(rawHooks.supplyChainUpdates)) {
+      for (const item of rawHooks.supplyChainUpdates.slice(0, 6)) {
+        if (!isPlainObject(item) || typeof item.itemName !== "string") continue;
+        const itemName = truncateAtWordBoundary(item.itemName, 64);
+        if (!itemName) continue;
+        supplyChainUpdates.push({
+          itemName,
+          status: normalizeSupplyChainStatus(item.status),
+          ...(typeof item.store === "string" && item.store.trim()
+            ? { store: truncateAtWordBoundary(item.store, 48) }
+            : {}),
+        });
+      }
+    }
+
+    let deferFridgePhotoNudge: ChefDeferFridgePhotoNudgeSpec | undefined;
+    if (
+      isPlainObject(rawHooks.deferFridgePhotoNudge) &&
+      typeof rawHooks.deferFridgePhotoNudge.title === "string" &&
+      typeof rawHooks.deferFridgePhotoNudge.reason === "string"
+    ) {
+      const title = truncateAtWordBoundary(rawHooks.deferFridgePhotoNudge.title, 100);
+      const reason = truncateAtWordBoundary(rawHooks.deferFridgePhotoNudge.reason, 200);
+      if (title && reason) {
+        deferFridgePhotoNudge = { title, reason };
+      }
+    }
+
+    if (
+      cookbookCandidate ||
+      blackBookCandidate ||
+      supplyChainUpdates.length > 0 ||
+      deferFridgePhotoNudge
+    ) {
+      collectionHooks = {
+        ...(cookbookCandidate ? { cookbookCandidate } : {}),
+        ...(blackBookCandidate ? { blackBookCandidate } : {}),
+        ...(supplyChainUpdates.length > 0 ? { supplyChainUpdates } : {}),
+        ...(deferFridgePhotoNudge ? { deferFridgePhotoNudge } : {}),
+      };
+    }
+  }
+
   return {
     reply: truncateAtWordBoundary(reply, 2800),
     ...(whyThisFits ? { whyThisFits } : {}),
@@ -518,6 +675,7 @@ export function parseChefTurnSpec(raw: unknown): ChefTurnSpec | null {
     ...(culinaryNote ? { culinaryNote } : {}),
     ...(diningPicks ? { diningPicks } : {}),
     ...(choiceDeck ? { choiceDeck } : {}),
+    ...(collectionHooks ? { collectionHooks } : {}),
     ...(hiddenWeightsObserved && hiddenWeightsObserved.length > 0
       ? { hiddenWeightsObserved }
       : {}),

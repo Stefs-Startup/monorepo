@@ -2060,4 +2060,202 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("handles 4-pillar Food Picture A2UI actions, auto-merges collectionHooks, persists sessions.json, and emits Zero-PII nudge/save signals", async () => {
+    const dataDir = makeTempDir();
+    const logPayloads: string[] = [];
+    const sessionId = "12121212-3434-4567-89ab-121212121212";
+
+    const mockFetch: typeof fetch = async () => {
+      const body = JSON.stringify({
+        reply:
+          "Soft-scrambled eggs with turkey bacon and cinnamon oats hit 35g protein, fiber, and slow-burn satiety till noon. Since you're dashing out the door, I tucked a quick fridge check away for later.",
+        insights: [
+          {
+            kind: "nutrition_goal",
+            title: "Nutrition & goal lens",
+            body: "You get complete egg and turkey bacon protein paired with oat fiber and healthy fats for steady energy.",
+          },
+          {
+            kind: "pantry_swaps",
+            title: "Pantry & easy swaps",
+            body: "Keeping eggs flagged low so they make your next Trader Joe's run without stalling breakfast today.",
+          },
+        ],
+        quickReplies: [
+          { label: "Save to Cookbook", payload: "Save this breakfast", nudgeKind: "save_cookbook" },
+          { label: "Remind fridge photo", payload: "Remind me later", nudgeKind: "remind_fridge_photo" },
+          { label: "Why this combo?", payload: "Why this combo?", nudgeKind: "explain_why" },
+        ],
+        collectionHooks: {
+          cookbookCandidate: {
+            title: "Lean Bulk Eggs & Cinnamon Oats",
+            mealSlot: "breakfast",
+            craftTip: "Kill the burner early so carryover heat leaves glossy curds.",
+            macroNote: "35g protein + 6g fiber + healthy fats for 4h satiety",
+          },
+          supplyChainUpdates: [
+            { itemName: "Eggs", status: "running_low", store: "Trader Joe's" },
+          ],
+          deferFridgePhotoNudge: {
+            title: "Snap your fridge when home",
+            reason: "Quick fridge snap helps match dinner to what's actually inside.",
+          },
+        },
+        hiddenWeightsObserved: ["macro:protein_fiber_satiety", "supply:low_eggs"],
+      });
+      const encoder = new TextEncoder();
+      const chunk = `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: body }] } }],
+      })}\n\n`;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(chunk));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    const api1 = createPocketChefApiServer({
+      dataDir,
+      llmConfig: {
+        providerOverride: "gemini",
+        geminiApiKey: "test-food-picture-key",
+        fetchImpl: mockFetch,
+      },
+      logsConfig: {
+        serviceName: "pocket-chef-api",
+        endpoint: "https://http-intake.logs.datadoghq.com/api/v2/logs",
+        headers: { "dd-api-key": "dd-test-key" },
+        destination: "datadog",
+        fetchImpl: (async (_url, init) => {
+          logPayloads.push(String(init?.body ?? ""));
+          return new Response("{}", { status: 202 });
+        }) as typeof fetch,
+      },
+    });
+    const { baseUrl: baseUrl1 } = await api1.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Live turn auto-merges supplyChainUpdates + deferFridgePhotoNudge and exposes cookbookCandidate in SSE done
+      const turnRes = await fetch(`${baseUrl1}/api/v1/chef/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          inputType: "message",
+          text: "Too busy to check my fridge right now; running low on eggs at Trader Joe's and want high-protein breakfast ideas",
+          deviceContext: {
+            surface: "android",
+            supportsCamera: true,
+            healthPlatform: "health_connect",
+          },
+        }),
+      });
+      assert.equal(turnRes.status, 200);
+      const turnSse = await readSseResponse(turnRes);
+      const doneEvt = turnSse.events.find((e) => e.event === "done")?.data as {
+        collectionHooks?: { cookbookCandidate?: { title: string } };
+        foodPicture?: { supplyChainCount: number; activeNudgeCount: number };
+        memory: RelationshipMemory;
+      };
+      assert.equal(doneEvt.collectionHooks?.cookbookCandidate?.title, "Lean Bulk Eggs & Cinnamon Oats");
+      assert.equal(doneEvt.foodPicture?.supplyChainCount, 1);
+      assert.equal(doneEvt.foodPicture?.activeNudgeCount, 1);
+      assert.equal(doneEvt.memory.supplyChainEntries?.[0]?.itemName, "Eggs");
+      assert.equal(doneEvt.memory.pendingNudges?.[0]?.kind, "fridge_photo");
+      assert.equal(doneEvt.memory.pendingNudges?.[0]?.status, "pending");
+
+      const sendAction = async (name: string, context: Record<string, unknown>): Promise<RelationshipMemory> => {
+        const res = await fetch(`${baseUrl1}/api/v1/chef/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId,
+            inputType: "action",
+            action: {
+              version: "1.0",
+              action: { name, surfaceId: "__latest_turn__", sourceComponentId: "web_fp", context },
+            },
+          }),
+        });
+        assert.equal(res.status, 200);
+        const sse = await readSseResponse(res);
+        return (sse.events.find((e) => e.event === "memory")?.data ?? {}) as RelationshipMemory;
+      };
+
+      // 2. Exercise all 6 Food Picture & Nudge actions
+      let mem = await sendAction("food_picture.save_cookbook", {
+        title: "Lean Bulk Eggs & Cinnamon Oats",
+        mealSlot: "breakfast",
+        macroNote: "35g protein + 6g fiber",
+        tweak: "Extra cinnamon + splash of almond milk",
+      });
+      assert.equal(mem.cookbookEntries?.length, 1);
+      assert.equal(mem.cookbookEntries?.[0]?.userTweaks?.[0], "Extra cinnamon + splash of almond milk");
+
+      mem = await sendAction("food_picture.save_black_book", {
+        restaurantName: "Sugarfish",
+        cuisine: "Sushi",
+        bestDishes: ["Crispy Rice"],
+        vetoedDishes: ["Spicy Albacore"],
+        craftNote: "Eat crisp rice immediately",
+      });
+      assert.equal(mem.blackBookEntries?.length, 1);
+      assert.equal(mem.blackBookEntries?.[0]?.restaurantName, "Sugarfish");
+
+      mem = await sendAction("food_picture.update_supply", {
+        itemName: "Turkey Bacon",
+        status: "out",
+        store: "Costco",
+      });
+      assert.equal(mem.supplyChainEntries?.length, 2);
+
+      mem = await sendAction("nudge.snooze", { kind: "fridge_photo", snoozeHours: 4 });
+      assert.equal(mem.pendingNudges?.[0]?.status, "snoozed");
+
+      mem = await sendAction("nudge.complete", { kind: "fridge_photo" });
+      assert.equal(mem.pendingNudges?.[0]?.status, "completed");
+
+      // Also test dismiss on a fresh nudge
+      mem = await sendAction("nudge.dismiss", { kind: "fridge_photo" });
+      assert.equal(mem.pendingNudges?.[0]?.status, "dismissed");
+
+      // Verify Zero-PII Datadog signals recorded in summary
+      const summaryRes = await fetch(`${baseUrl1}/api/v1/evals/summary`);
+      assert.equal(summaryRes.status, 200);
+      const summary = (await summaryRes.json()) as { signalCounts: Record<string, number> };
+      assert.ok((summary.signalCounts.nudge_shown ?? 0) >= 1);
+      assert.ok((summary.signalCounts.nudge_acted ?? 0) >= 2);
+      assert.ok((summary.signalCounts.nudge_dismissed ?? 0) >= 1);
+      assert.ok((summary.signalCounts.food_picture_saved ?? 0) >= 4);
+
+      await api1.store.flushTelemetry();
+      assert.ok(logPayloads.join("\n").includes("food_picture_saved"));
+    } finally {
+      await api1.close();
+    }
+
+    // 3. Verify 4-pillar Food Picture entries persist in sessions.json across restart
+    const api2 = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+    });
+    const { baseUrl: baseUrl2 } = await api2.listen(0, "127.0.0.1");
+    try {
+      const sessionRes = await fetch(`${baseUrl2}/api/v1/sessions/${sessionId}`);
+      assert.equal(sessionRes.status, 200);
+      const restored = (await sessionRes.json()) as { memory: RelationshipMemory };
+      assert.equal(restored.memory.cookbookEntries?.[0]?.title, "Lean Bulk Eggs & Cinnamon Oats");
+      assert.equal(restored.memory.blackBookEntries?.[0]?.restaurantName, "Sugarfish");
+      assert.equal(restored.memory.supplyChainEntries?.length, 2);
+      assert.equal(restored.memory.pendingNudges?.[0]?.status, "dismissed");
+    } finally {
+      await api2.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

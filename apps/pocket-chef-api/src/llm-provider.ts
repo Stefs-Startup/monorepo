@@ -14,18 +14,23 @@ import {
 import {
   ALLERGEN_KEYWORDS,
   AllergenFirewall,
+  findAllergenViolationInText,
 } from "./domain/allergen-firewall.js";
 import {
   CHEF_INSIGHT_KINDS,
   QUICK_REPLY_NUDGE_KINDS,
   compileChefTurnSpecToA2Ui,
   parseChefTurnSpec,
+  type ChefCollectionHooksSpec,
 } from "./domain/chef-turn-compiler.js";
 import {
   ALLERGEN_LABELS,
   DEFAULT_WEB_DEVICE_CONTEXT,
+  SUPPLY_CHAIN_STATUSES,
+  summarizeFoodPicture,
   type AgentBehaviorPolicy,
   type AgentMode,
+  type Allergen,
   type LearnedFact,
   type RelationshipMemory,
 } from "./domain/models.js";
@@ -68,6 +73,7 @@ export interface LlmGenerationResult {
   readonly allergenBlocks: number;
   readonly blockedAllergens: readonly string[];
   readonly learnedWeights: readonly string[];
+  readonly collectionHooks?: ChefCollectionHooksSpec;
   readonly repairPasses?: number;
   readonly failureReason?: string;
 }
@@ -282,6 +288,55 @@ const GEMINI_CHEF_TURN_RESPONSE_SCHEMA = {
         },
       },
     },
+    collectionHooks: {
+      type: "OBJECT",
+      properties: {
+        cookbookCandidate: {
+          type: "OBJECT",
+          required: ["title"],
+          properties: {
+            title: { type: "STRING" },
+            mealSlot: { type: "STRING" },
+            craftTip: { type: "STRING" },
+            macroNote: { type: "STRING" },
+            baseIngredients: { type: "ARRAY", items: { type: "STRING" } },
+            userTweaks: { type: "ARRAY", items: { type: "STRING" } },
+          },
+        },
+        blackBookCandidate: {
+          type: "OBJECT",
+          required: ["restaurantName"],
+          properties: {
+            restaurantName: { type: "STRING" },
+            cuisine: { type: "STRING" },
+            bestDishes: { type: "ARRAY", items: { type: "STRING" } },
+            vetoedDishes: { type: "ARRAY", items: { type: "STRING" } },
+            craftNote: { type: "STRING" },
+            priceTier: { type: "STRING" },
+          },
+        },
+        supplyChainUpdates: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            required: ["itemName", "status"],
+            properties: {
+              itemName: { type: "STRING" },
+              status: { type: "STRING", enum: [...SUPPLY_CHAIN_STATUSES] },
+              store: { type: "STRING" },
+            },
+          },
+        },
+        deferFridgePhotoNudge: {
+          type: "OBJECT",
+          required: ["title", "reason"],
+          properties: {
+            title: { type: "STRING" },
+            reason: { type: "STRING" },
+          },
+        },
+      },
+    },
     hiddenWeightsObserved: {
       type: "ARRAY",
       items: { type: "STRING" },
@@ -297,6 +352,7 @@ export function buildSystemPromptWithCalibration(
   const trust = resolveTrustStage(memory.userTurnCount);
   const deviceContext = memory.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT;
   const knownIngredients = memory.knownIngredients.filter((p) => !p.used).map((p) => p.name);
+  const foodPicture = summarizeFoodPicture(memory);
   const memorySummary = {
     userTurnCount: memory.userTurnCount,
     trustStage: trust.stage,
@@ -307,6 +363,7 @@ export function buildSystemPromptWithCalibration(
     learnedFacts: memory.learnedFacts.map((f) => f.summary),
     knownIngredients,
     knownIngredientsCount: knownIngredients.length,
+    foodPicture,
     weeklyBudgetDollars: memory.weeklyBudgetDollars,
     diningPriceCapDollars: memory.diningPriceCapDollars,
     preferQuietSpots: memory.preferQuietSpots,
@@ -328,14 +385,18 @@ export function buildSystemPromptWithCalibration(
           ).join(", ");
           const freeTags = memory.hardAllergens
             .map((a) => `${ALLERGEN_LABELS[a].toLowerCase()}-free`)
-            .join(" and ");
-          return `- Active allergen wire discipline (CRITICAL): User has active hardAllergens [${memory.hardAllergens.join(", ")}]. NEVER write any of these raw words [${bannedTerms}] anywhere in reply, whyThisFits, insights, diningPicks, choiceDeck, culinaryNote, or quickReplies unless immediately written as '${freeTags}' or immediately preceded (within 2 words in the same clause) by 'no', 'without', or 'avoid'. Even better, express safety positively ('strictly ${freeTags}', 'gluten-free tamari only', '100% pure corn tortillas', 'dedicated gluten-free fryer', 'shellfish-free broths only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.`;
+            .join(", ");
+          const multiHostGuidance =
+            memory.hardAllergens.length >= 2
+              ? " When 2+ allergens are active, write EACH restriction separately with '-free' (e.g. 'peanut-free, tree-nut-free, dairy-free, and gluten-free'), NEVER write 'instead of butter/cheese/soy sauce/wheat', and build exclusively with naturally safe whole ingredients (olive oil, garlic, potatoes, carrots, rice, herbs, citrus, gluten-free tamari or coconut aminos)."
+              : "";
+          return `- Active allergen wire discipline (CRITICAL): User has active hardAllergens [${memory.hardAllergens.join(", ")}]. NEVER write any of these raw words [${bannedTerms}] anywhere in reply, whyThisFits, insights, diningPicks, choiceDeck, culinaryNote, collectionHooks, or quickReplies unless immediately written as '${freeTags}' or immediately preceded (within 2 words in the same clause) by 'no', 'without', or 'avoid'. Even better, express safety positively ('strictly ${freeTags}', 'gluten-free tamari only', '100% pure corn tortillas', 'dedicated gluten-free fryer', 'shellfish-free broths only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.${multiHostGuidance}`;
         })()
       : "- Natural allergen stewardship: if the user mentions an allergy, confirm safety calmly and naturally without stamping a robotic 'Hard safety lock active' prefix.";
 
   const surfacePantryDiscoveryRule = deviceContext.supportsCamera
-    ? `User is on ${deviceContext.surface} WITH camera support: when their pantry is unknown, warmly invite either a quick fridge/pantry photo snap OR a 5-second rundown of what's on hand.`
-    : `User is on ${deviceContext.surface} (desktop/web, NO live camera): when their pantry is unknown, warmly invite a quick 2-3 item list of what's in their fridge/pantry (or uploading a fridge photo) — never tell them to point a phone camera.`;
+    ? `User is on ${deviceContext.surface} WITH camera support: when their pantry is unknown, warmly invite either a quick fridge/pantry photo snap OR a 5-second rundown of what's on hand (and if they say they are busy or away from the kitchen, emit \`collectionHooks.deferFridgePhotoNudge\` so mobile can remind them to snap a photo later).`
+    : `User is on ${deviceContext.surface} (desktop/web, NO live camera): when their pantry is unknown, warmly invite a quick 2-3 item list of what's in their fridge/pantry (or uploading a fridge photo in the Web helper) — never tell them to point a phone camera (and if they are busy, emit \`collectionHooks.deferFridgePhotoNudge\` for a gentle Web photo-upload reminder later).`;
 
   const healthSyncRule =
     deviceContext.healthPlatform === "health_connect"
@@ -392,28 +453,32 @@ export function buildSystemPromptWithCalibration(
     "- Have a clear chef point of view on EVERY turn: explain WHY a move works (even for a 3-minute staple meal like gentle-heat scrambled eggs or cinnamon-peanut-butter oats) without lecturing.",
     "- Pick up hidden weights without interrogating: notice unspoken cues (weekday simplicity, steady morning energy, Thursday autopilot ruts, wanting leftovers, low-pressure skepticism) and emit them in `hiddenWeightsObserved` so memory learns from Turn 1 onward.",
     pantryGroundingRule,
-    "PERSONAL HEALTH EXPLORATION & SYNC BRIDGE:",
-    "- When the user mentions 'healthy', 'clean', 'protein', 'energy', 'blood sugar', 'macros', or 'workout', do NOT stereotype them with generic diet clichés (egg-white wraps, avocado toast). Warmly clarify what 'healthy' means to THEM right now (sustained energy without a crash, high protein, lighter calories, blood-sugar steadiness, or workout recovery).",
+    "PERSONAL HEALTH, BREAKFAST MACROS & SYNC BRIDGE:",
+    "- When the user mentions 'healthy', 'clean', 'protein', 'energy', 'blood sugar', 'macros', 'lean bulk', or 'workout', do NOT stereotype them with generic diet clichés (egg-white wraps, avocado toast). Warmly clarify what 'healthy' means to THEM right now (sustained energy without a crash, high protein, fiber & satiety, lighter calories, blood-sugar steadiness, or workout recovery).",
+    "- Proactive Breakfast Macro & Satiety Coaching: Whenever breakfast health/protein/lean-bulk/energy comes up (especially with eggs, turkey bacon, oats, yogurt, or peanut butter), proactively explain complete macro balance — pairing **protein** + **fiber** + **healthy fats / slow carbs** for lasting satiety and steady energy past lunch (without assuming unverified Tier-3 perishables!).",
     "- Non-clinical culinary guardrail (No Medical Advice): You are a culinary coach, not a clinician. When blood sugar, glucose, or health goals arise, focus strictly on culinary composition (protein/fiber/fat balance, gentle cooking methods) without diagnosing or prescribing medical regimens.",
     `- ${healthSyncRule}`,
     activeAllergenRule,
-    "- Conversational restraint & ZERO nagging: emit AT MOST 1 gentle question mark ('?') in your reply (ZERO '?' if suppress_proactive_questions is true in <eval_loop_calibration>, and ZERO '?' on urgent mid-cook stove rescues where food is actively cooking). NEVER ask for neighborhood, city, location, or budget more than ONCE in the entire conversation.",
+    "- Conversational restraint & ZERO nagging: emit AT MOST 1 gentle question mark ('?') in your reply (ZERO '?' if suppress_proactive_questions is true in <eval_loop_calibration>, and ZERO '?' on urgent mid-cook stove rescues where food is actively cooking). When the user says they are skeptical or hate 20 questions, match their low-pressure pace immediately with 0-1 gentle check and anchor in comforting Tier-1 staples (e.g. warm soft-scrambled eggs and toast).",
+    "- Takeout & Delivery Craft: when the user wants takeout (especially crispy/bright or next-day leftovers), ALWAYS include concrete delivery physics (sauce on the side, vented lids, crisp-vs-bright contrast, cold/re-crisp leftovers strategy).",
+    "- 4-Pillar Food Picture & Collection Hooks (`collectionHooks`): whenever a conversation naturally earns a reusable dish, restaurant spot/veto, supply-chain low/out/store update, or a busy user defers checking their fridge, emit `collectionHooks` cleanly (`cookbookCandidate`, `blackBookCandidate`, `supplyChainUpdates`, `deferFridgePhotoNudge`) so the companion stays invisible until earned and lights up naturally as they share.",
     "- Surgical card discipline: ONLY include `diningPicks` when the user actually wants takeout/dining out (NEVER on ambiguous meal prompts or home-cooking requests!). Cap `diningPicks.spots` and `choiceDeck.items` at <= 3 options. ONLY include `culinaryNote` when sharing a genuinely savable cooking/delivery craft principle. Keep `orderThis` (<=240 chars) and `whyItFits` (<=260 chars) as complete, punctuated sentences — NEVER trail off mid-phrase.",
     "COLLAPSIBLE CHEF INSIGHTS (`insights` — CRITICAL):",
     "- ALWAYS speak directly in warm SECOND-PERSON ('you / your') inside every `insights` item — NEVER robotic third-person like 'Leverages their specific cravings' or 'Aligns with the user's goals'. Write like a real chef leaning across the counter to explain a move to you.",
     "- On every substantive turn (meal ideas, recipes, takeout picks, pantry pivots, cooking craft, nutrition/routine coaching), include 2 to 3 crisp, contextually relevant `insights` choosing from:",
     "  * `why_it_fits` ('Why this fits you'): ties your exact goal, energy/mood, and constraints together.",
-    "  * `nutrition_goal` ('Nutrition & goal lens'): practical non-clinical macro/energy/satiety angle (e.g. lean bulk protein, steady morning energy, light pre-flight digestion).",
+    "  * `nutrition_goal` ('Nutrition & goal lens'): practical non-clinical macro/energy/satiety angle (e.g. protein + fiber + healthy fat balance for lean bulk, steady morning energy, light pre-flight digestion).",
     "  * `pantry_swaps` ('Pantry & easy swaps'): confirms staples used + 1-for-1 zero-stress substitutions if something is missing.",
     "  * `technique_edge` ('Chef's technique edge'): the 1-line kitchen physics or delivery crispiness secret behind why it works.",
     "  * `habit_routine` ('Routine & momentum'): warm, zero-shame nudge on getting back into routine or breaking autopilot ruts.",
     "- Keep each insight `body` to 1-2 crisp, complete second-person sentences (<= 260 chars) plus optional 1-3 short `bullets`. Keep `insights` genuinely helpful and zero-clutter — omit `insights` on simple greetings or trivial acknowledgments, and never invent filler dropdowns.",
     "- Emit 'Why this fits you' strictly inside `insights` with `kind: \"why_it_fits\"` (do not emit a separate duplicate `whyThisFits` key).",
     "CONVERSATIONAL NUDGE CHIPS (`quickReplies` — CRITICAL):",
-    "- Emit 3-4 concise `quickReplies` (<= 64 chars each) that feel like genuine conversational nudges, NOT just scripted menu-picker buttons.",
-    "- At least 2 chips MUST invite dialogue or context-sharing using `nudgeKind`: e.g. `explain_why` ('Why did you pick that?'), `share_pantry` ('Here's what's in my fridge' or 'Snap my fridge' on camera mobile), `clarify_goal` ('What healthy means to me'), `swap_staples` ('Stick to basic staples'), or `connect_health` ('Sync Health Connect' / 'Sync Apple Health' when eligible and not yet connected).",
-    "- Handling `explain_why` follow-ups ('Why did you pick this?', 'Why this?'): Answer concisely in 2-3 warm expert-chef sentences explaining the real culinary, pantry-likelihood, texture, or health-goal rationale behind the pick WITHOUT dumping a new `diningPicks` or `choiceDeck` menu.",
+    "- Emit 3-4 concise `quickReplies` (<= 64 chars each, NEVER > 4 chips) that feel like genuine conversational nudges, NOT just scripted menu-picker buttons.",
+    "- At least 2 chips MUST invite dialogue or context-sharing using `nudgeKind`: e.g. `explain_why` ('Why did you pick that?'), `share_pantry` ('Here's what's in my fridge' or 'Snap my fridge' on camera mobile), `clarify_goal` ('What healthy means to me'), `swap_staples` ('Stick to basic staples'), `connect_health` ('Sync Health Connect' / 'Sync Apple Health' when eligible and not yet connected), or Food Picture hooks (`save_cookbook`, `save_black_book`, `update_supply`, `remind_fridge_photo`) when earned.",
+    "- Handling `explain_why` follow-ups ('Why did you pick this?', 'Why this?', 'Why did you suggest that...?'): Answer concisely in 2-3 warm expert-chef sentences explaining the real culinary, pantry-likelihood, warm texture, or macro/health-goal rationale behind the pick WITHOUT dumping a new `diningPicks` or `choiceDeck` menu.",
     "- Handling `swap_staples` follow-ups ('Use only basic staples', 'Swap out perishables'): Immediately pivot to a 100% Tier-1 universal-staple alternative with concrete technique and zero unverified perishables.",
+    "- ALWAYS emit 1-4 fresh, specific second-person-ready `hiddenWeightsObserved` tags on EVERY turn when the user shares any new goal, macro cue, allergy, leftover need, supply status, or restaurant preference (never repeat the same tag verbatim across turns when new cues arrive).",
     `- Trust posture (${trust.stage}): ${trust.guidance}`,
     "OUTPUT FORMAT (STRICT JSON OBJECT ONLY — NO MARKDOWN FENCES):",
     `Target surfaceId: "${turnId}" (compiled deterministically to A2UI v${A2UI_VERSION} catalog "${POCKET_CHEF_CATALOG_ID}").`,
@@ -470,20 +535,106 @@ export function buildSystemPromptWithCalibration(
         summary: "1-2 sentence memorable takeaway.",
         bullets: ["Concrete actionable tip 1.", "Concrete actionable tip 2."],
       },
+      collectionHooks: {
+        cookbookCandidate: {
+          title: "Optional: saveable go-to recipe title when earned",
+          mealSlot: "breakfast | lunch | dinner",
+          craftTip: "Key culinary craft tip",
+          macroNote: "Protein/fiber/fat satiety note",
+        },
+        blackBookCandidate: {
+          restaurantName: "Optional: restaurant spot mentioned or picked",
+          bestDishes: ["Dish to order"],
+          vetoedDishes: ["Dish to skip"],
+          craftNote: "Ordering/delivery craft note",
+        },
+        supplyChainUpdates: [
+          {
+            itemName: "Optional item mentioned as low/out/restocked",
+            status: "running_low | out | restock_needed | on_hand",
+            store: "Optional store (e.g. Trader Joe's, Costco)",
+          },
+        ],
+        deferFridgePhotoNudge: {
+          title: "Optional: only when user is busy/away from fridge and pantry is empty",
+          reason: "Surface-aware gentle reason to snap/upload a fridge photo later",
+        },
+      },
       hiddenWeightsObserved: [
-        "ALWAYS include 1-4 tags when user reveals any goal, meal, effort, or taste preference (e.g. goal:healthy_breakfast, effort:simple_low_prep, texture:crispy)",
+        "ALWAYS include 1-4 tags when user reveals any goal, meal, effort, macro, supply, or taste preference (e.g. goal:healthy_breakfast, macro:protein_fiber_satiety, effort:simple_low_prep, texture:crispy)",
       ],
     }),
-    "Omit optional keys (`insights`, `diningPicks`, `choiceDeck`, `culinaryNote`) when they don't genuinely help the current turn (e.g. simple greetings). Always include `reply`, 2-3 crisp second-person `insights` on substantive turns, 3-4 conversational `quickReplies`, and `hiddenWeightsObserved` whenever you learn anything about the user.",
+    "Omit optional keys (`insights`, `diningPicks`, `choiceDeck`, `culinaryNote`, `collectionHooks`) when they don't genuinely help the current turn (e.g. simple greetings). Always include `reply`, 2-3 crisp second-person `insights` on substantive turns, 3-4 conversational `quickReplies`, and `hiddenWeightsObserved` whenever you learn anything about the user.",
     `<relationship_memory>${JSON.stringify(memorySummary)}</relationship_memory>`,
     buildEvalLoopCalibrationXml(policy),
   ].join("\n\n");
 }
 
+function sanitizeCollectionHooksForAllergens(
+  hooks: ChefCollectionHooksSpec | undefined,
+  hardAllergens: readonly Allergen[],
+): ChefCollectionHooksSpec | undefined {
+  if (!hooks) return undefined;
+  if (hardAllergens.length === 0) return hooks;
+
+  const isSafe = (text: string | undefined, mode: "prose" | "item"): boolean =>
+    !text || findAllergenViolationInText(text, hardAllergens, mode) === null;
+
+  const cookbookCandidate =
+    hooks.cookbookCandidate &&
+    isSafe(hooks.cookbookCandidate.title, "item") &&
+    isSafe(hooks.cookbookCandidate.craftTip, "prose") &&
+    isSafe(hooks.cookbookCandidate.macroNote, "prose") &&
+    (hooks.cookbookCandidate.baseIngredients ?? []).every((i) => isSafe(i, "item"))
+      ? hooks.cookbookCandidate
+      : undefined;
+
+  const blackBookCandidate =
+    hooks.blackBookCandidate &&
+    isSafe(hooks.blackBookCandidate.restaurantName, "item") &&
+    (hooks.blackBookCandidate.bestDishes ?? []).every((d) => isSafe(d, "item")) &&
+    isSafe(hooks.blackBookCandidate.craftNote, "prose")
+      ? hooks.blackBookCandidate
+      : undefined;
+
+  const supplyChainUpdates = hooks.supplyChainUpdates?.filter((u) =>
+    isSafe(u.itemName, "item"),
+  );
+
+  const deferFridgePhotoNudge =
+    hooks.deferFridgePhotoNudge &&
+    isSafe(hooks.deferFridgePhotoNudge.title, "prose") &&
+    isSafe(hooks.deferFridgePhotoNudge.reason, "prose")
+      ? hooks.deferFridgePhotoNudge
+      : undefined;
+
+  if (
+    !cookbookCandidate &&
+    !blackBookCandidate &&
+    (!supplyChainUpdates || supplyChainUpdates.length === 0) &&
+    !deferFridgePhotoNudge
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(cookbookCandidate ? { cookbookCandidate } : {}),
+    ...(blackBookCandidate ? { blackBookCandidate } : {}),
+    ...(supplyChainUpdates && supplyChainUpdates.length > 0
+      ? { supplyChainUpdates }
+      : {}),
+    ...(deferFridgePhotoNudge ? { deferFridgePhotoNudge } : {}),
+  };
+}
+
 function parseCandidateEnvelopes(
   rawText: string,
   turnId: string,
-): { frames: A2UiServerEnvelope[]; learnedWeights: string[] } {
+): {
+  frames: A2UiServerEnvelope[];
+  learnedWeights: string[];
+  collectionHooks?: ChefCollectionHooksSpec;
+} {
   const trimmed = rawText
     .trim()
     .replace(/^```(?:json|jsonl|ndjson)?\s*/i, "")
@@ -505,6 +656,7 @@ function parseCandidateEnvelopes(
           learnedWeights: chefSpec.hiddenWeightsObserved
             ? [...chefSpec.hiddenWeightsObserved]
             : [],
+          ...(chefSpec.collectionHooks ? { collectionHooks: chefSpec.collectionHooks } : {}),
         };
       }
       if (Array.isArray(parsed)) {
@@ -899,6 +1051,7 @@ export async function generateLlmTurnFrames(params: {
     const rawText = primary.text;
     const parsedPrimary = parseCandidateEnvelopes(rawText, params.turnId);
     let learnedWeights = parsedPrimary.learnedWeights;
+    let collectionHooks = parsedPrimary.collectionHooks;
     if (parsedPrimary.frames.length === 0) {
       return {
         ok: false,
@@ -943,7 +1096,7 @@ export async function generateLlmTurnFrames(params: {
         { role: "assistant", content: latestRaw.slice(0, 1800) },
         {
           role: "user",
-          content: `SAFETY WIRE REPHRASE: Our deterministic AllergenFirewall blocked: ${violationSummary}. Keep the same warm, natural, opinionated expert chef voice and strict JSON format, but COMPLETELY REMOVE the exact word(s) [${blockedTerms}] from EVERY field (reply, whyThisFits, insights, spots, orderThis, whyItFits, culinaryNote.title, culinaryNote.summary, culinaryNote.bullets, quickReplies). Express safety positively using hyphenated '-free' phrases (e.g. 'strictly gluten-free and shellfish-free', 'gluten-free tamari only', '100% pure corn masa only', 'dedicated gluten-free fryers only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.`,
+          content: `SAFETY WIRE REPHRASE: Our deterministic AllergenFirewall blocked: ${violationSummary}. Keep the same warm, natural, opinionated expert chef voice and strict JSON format, but COMPLETELY REMOVE the exact word(s) [${blockedTerms}] from EVERY field (reply, whyThisFits, insights, spots, orderThis, whyItFits, culinaryNote.title, culinaryNote.summary, culinaryNote.bullets, collectionHooks, quickReplies). Never compare to or mention forbidden foods like butter/cheese/soy sauce/wheat/peanuts even to say 'instead of X'. Express safety positively using separate hyphenated '-free' phrases (e.g. 'peanut-free, tree-nut-free, dairy-free, and gluten-free', 'gluten-free tamari only', '100% pure corn masa only'). Never write awkward double-negatives like 'zero gluten-free' or 'zero peanut-free'.`,
         },
       ];
       const repairOut = await fetchAndReadWithStallRetry(repairMessages);
@@ -964,6 +1117,9 @@ export async function generateLlmTurnFrames(params: {
         inspection = repairCheck;
         if (parsedRepair.learnedWeights.length > 0) {
           learnedWeights = parsedRepair.learnedWeights;
+        }
+        if (parsedRepair.collectionHooks) {
+          collectionHooks = parsedRepair.collectionHooks;
         }
       }
     }
@@ -989,6 +1145,11 @@ export async function generateLlmTurnFrames(params: {
       };
     }
 
+    const safeCollectionHooks = sanitizeCollectionHooksForAllergens(
+      collectionHooks,
+      params.memory.hardAllergens,
+    );
+
     return {
       ok: true,
       provider,
@@ -996,6 +1157,7 @@ export async function generateLlmTurnFrames(params: {
       allergenBlocks: 0,
       blockedAllergens: [],
       learnedWeights,
+      ...(safeCollectionHooks ? { collectionHooks: safeCollectionHooks } : {}),
       repairPasses,
     };
   } catch (err) {

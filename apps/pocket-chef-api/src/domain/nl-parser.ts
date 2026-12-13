@@ -3,7 +3,7 @@
  * Zero Node/FS/HTTP/env dependencies.
  */
 
-import type { Allergen, LearnedFact } from "./models.js";
+import type { Allergen, LearnedFact, SupplyChainStatus } from "./models.js";
 
 export type ParsedIntentKind =
   | "GUARDED_SKEPTICAL"
@@ -26,6 +26,32 @@ export interface ExtractedSpend {
   readonly dollars: number;
 }
 
+export interface ExtractedSupplySignal {
+  readonly itemName: string;
+  readonly status: SupplyChainStatus;
+  readonly store?: string | null;
+}
+
+export interface ExtractedBlackBookMention {
+  readonly restaurantName: string;
+  readonly bestDishes: readonly string[];
+  readonly vetoedDishes: readonly string[];
+  readonly craftNote?: string | null;
+}
+
+export interface ExtractedCookbookCue {
+  readonly action: "save" | "tweak" | "cooked";
+  readonly titleHint?: string | null;
+  readonly tweakNote?: string | null;
+}
+
+export type BreakfastMacroCue =
+  | "protein"
+  | "fiber"
+  | "healthy_fats"
+  | "complex_carbs"
+  | "satiety";
+
 export interface ParsedUserUtterance {
   readonly rawText: string;
   readonly intent: ParsedIntentKind;
@@ -44,6 +70,12 @@ export interface ParsedUserUtterance {
   readonly spentEntries: readonly ExtractedSpend[];
   readonly diningPerPersonCap: number | null;
   readonly wantsQuickIdeasNow: boolean;
+  readonly supplySignals: readonly ExtractedSupplySignal[];
+  readonly preferredStores: readonly string[];
+  readonly blackBookMentions: readonly ExtractedBlackBookMention[];
+  readonly cookbookCue: ExtractedCookbookCue | null;
+  readonly breakfastMacroCues: readonly BreakfastMacroCue[];
+  readonly busyDeferSignal: boolean;
 }
 
 const INGREDIENT_LEXICON: ReadonlyArray<{
@@ -92,6 +124,7 @@ const INGREDIENT_LEXICON: ReadonlyArray<{
   { regex: /\bonions?\b/i, ingredient: { key: "onions", displayName: "Onions" } },
   { regex: /\bcarrots?\b/i, ingredient: { key: "carrots", displayName: "Carrots" } },
   { regex: /\bsoy\s+sauce\b/i, ingredient: { key: "soy_sauce", displayName: "Soy Sauce" } },
+  { regex: /\bturkey\s+bacon\b/i, ingredient: { key: "turkey_bacon", displayName: "Turkey Bacon" } },
 ];
 
 const ALLERGY_CONTEXT_REGEX =
@@ -272,13 +305,16 @@ function detectHealthSignals(lower: string): string[] {
   if (/\b(?:healthy|healthier|nutritious|wholesome)\b/i.test(lower)) {
     signals.push("healthy");
   }
-  if (/\b(?:high[\s-]+protein|more\s+protein|protein|macros?)\b/i.test(lower)) {
+  if (/\b(?:high[\s-]+protein|more\s+protein|protein|macros?|lean\s+bulk)\b/i.test(lower)) {
     signals.push("high_protein");
   }
-  if (/\b(?:blood\s+sugar|glycemic|steady\s+energy|sustained\s+energy|sugar\s+crash|no\s+crash|without\s+(?:a\s+)?crash)\b/i.test(lower)) {
+  if (/\b(?:fiber|high[\s-]+fiber|soluble\s+fiber|chia|flax)\b/i.test(lower)) {
+    signals.push("high_fiber");
+  }
+  if (/\b(?:blood\s+sugar|glycemic|steady\s+energy|sustained\s+energy|sugar\s+crash|no\s+crash|without\s+(?:a\s+)?crash|stay\s+full|satiety|keep\s+me\s+full)\b/i.test(lower)) {
     signals.push("blood_sugar_steady_energy");
   }
-  if (/\b(?:workout|post[\s-]+workout|pre[\s-]+workout|recovery|gym|training|run|lifting)\b/i.test(lower)) {
+  if (/\b(?:workout|post[\s-]+workout|pre[\s-]+workout|recovery|gym|training|run|lifting|lean\s+bulk)\b/i.test(lower)) {
     signals.push("workout_recovery");
   }
   if (/\b(?:eat\s+cleaner|eating\s+clean|clean\s+eating|whole\s+foods?|less\s+processed|lighter)\b/i.test(lower)) {
@@ -303,6 +339,9 @@ export function deriveHealthGoalSummary(
   const parts: string[] = [];
   if (healthSignals.includes("high_protein")) {
     parts.push("high-protein focus");
+  }
+  if (healthSignals.includes("high_fiber")) {
+    parts.push("high-fiber fullness");
   }
   if (healthSignals.includes("blood_sugar_steady_energy")) {
     parts.push("steady energy & blood-sugar balance");
@@ -365,10 +404,303 @@ function detectFocusStyle(
   return null;
 }
 
+const STORE_PATTERNS: ReadonlyArray<{ readonly regex: RegExp; readonly canonical: string }> = [
+  { regex: /\btrader\s+joe'?s?\b|\btj'?s\b/i, canonical: "Trader Joe's" },
+  { regex: /\bcostco\b/i, canonical: "Costco" },
+  { regex: /\bwhole\s+foods\b/i, canonical: "Whole Foods" },
+  { regex: /\baldi\b/i, canonical: "Aldi" },
+  { regex: /\bsprouts\b/i, canonical: "Sprouts" },
+  { regex: /\btarget\b/i, canonical: "Target" },
+  { regex: /\bsafeway\b/i, canonical: "Safeway" },
+  { regex: /\bkroger\b/i, canonical: "Kroger" },
+  { regex: /\bwegmans\b/i, canonical: "Wegmans" },
+  { regex: /\bh-?e-?b\b/i, canonical: "H-E-B" },
+];
+
+const OUT_OF_STOCK_CLAUSE_REGEX =
+  /\b(?:out\s+of|ran\s+out\s+of|running\s+low\s+on|almost\s+out\s+of|low\s+on|need\s+to\s+restock|restock)\b/i;
+
+const NON_FOOD_SUPPLY_WORDS = new Set([
+  "time",
+  "luck",
+  "ideas",
+  "idea",
+  "breath",
+  "control",
+  "patience",
+  "energy",
+  "options",
+  "now",
+  "here",
+  "there",
+  "town",
+  "order",
+  "sync",
+  "balance",
+  "the",
+  "a",
+  "an",
+]);
+
+function extractPreferredStores(text: string): string[] {
+  const out: string[] = [];
+  for (const store of STORE_PATTERNS) {
+    if (store.regex.test(text) && !out.includes(store.canonical)) {
+      out.push(store.canonical);
+    }
+  }
+  return out;
+}
+
+function splitSupplyItemList(rawTail: string): string[] {
+  const cleanedTail = rawTail
+    .replace(/\b(?:at|from)\s+(?:trader\s+joe'?s?|costco|whole\s+foods|aldi|sprouts|target|safeway|kroger|wegmans|h-?e-?b)\b.*$/i, "")
+    .replace(/\b(?:right\s+now|this\s+week|for\s+breakfast|for\s+dinner|today|please|too|anymore)\b.*$/i, "")
+    .trim();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawPart of cleanedTail.split(/\s*,\s*|\s*&\s*|\s+\band\b\s+/i)) {
+    const item = rawPart
+      .trim()
+      .replace(/^(?:the|my|some|any|more)\s+/i, "")
+      .replace(/[.!?;:]+$/, "")
+      .trim();
+    if (item.length < 2 || item.length > 42) continue;
+    const lower = item.toLowerCase();
+    if (NON_FOOD_SUPPLY_WORDS.has(lower)) continue;
+    const titled = item[0]!.toUpperCase() + item.slice(1);
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(titled);
+    }
+  }
+  return out;
+}
+
+function extractSupplySignals(
+  text: string,
+  preferredStores: readonly string[],
+): ExtractedSupplySignal[] {
+  const defaultStore = preferredStores[0] ?? null;
+  const results: ExtractedSupplySignal[] = [];
+  const seen = new Map<string, number>();
+
+  const pushSignal = (itemName: string, status: SupplyChainStatus, store: string | null): void => {
+    const key = itemName.toLowerCase();
+    const existingIdx = seen.get(key);
+    const entry: ExtractedSupplySignal = {
+      itemName,
+      status,
+      ...(store ? { store } : {}),
+    };
+    if (existingIdx !== undefined) {
+      results[existingIdx] = entry;
+    } else {
+      seen.set(key, results.length);
+      results.push(entry);
+    }
+  };
+
+  const clauses = text.split(/[.;!?\n]+/);
+  for (const clause of clauses) {
+    const storeInClause = extractPreferredStores(clause)[0] ?? defaultStore;
+    const patterns: ReadonlyArray<{ readonly regex: RegExp; readonly status: SupplyChainStatus }> = [
+      { regex: /\b(?:just\s+)?(?:ran\s+out\s+of|we(?:'re|\s+are)?\s+out\s+of|i(?:'m|\s+am)?\s+out\s+of|completely\s+out\s+of|out\s+of)\s+([^.;!?\n]+)/i, status: "out" },
+      { regex: /\b(?:running\s+low\s+on|almost\s+out\s+of|getting\s+low\s+on|low\s+on)\s+([^.;!?\n]+)/i, status: "running_low" },
+      { regex: /\b(?:need\s+to\s+restock|gotta\s+restock|restock)\s+([^.;!?\n]+)/i, status: "restock_needed" },
+      { regex: /\b(?:just\s+restocked|restocked|picked\s+up|stock(?:ed)?\s+up\s+on)\s+([^.;!?\n]+)/i, status: "on_hand" },
+    ];
+    for (const p of patterns) {
+      const m = p.regex.exec(clause);
+      if (!m?.[1]) continue;
+      for (const itemName of splitSupplyItemList(m[1])) {
+        pushSignal(itemName, p.status, storeInClause);
+      }
+    }
+  }
+
+  return results.slice(0, 8);
+}
+
+const GENERIC_NON_RESTAURANT_NOUNS = new Set([
+  "home",
+  "work",
+  "night",
+  "noon",
+  "breakfast",
+  "lunch",
+  "dinner",
+  "brunch",
+  "the store",
+  "store",
+  "grocery",
+  "the grocery",
+  "scratch",
+  "my fridge",
+  "the fridge",
+  "fridge",
+  "pantry",
+  "the pantry",
+  "all",
+  "least",
+  "first",
+  "last",
+  "hand",
+  "the stove",
+  "stove",
+  "trader joe's",
+  "trader joes",
+  "costco",
+  "whole foods",
+  "aldi",
+  "sprouts",
+  "target",
+  "safeway",
+  "kroger",
+  "wegmans",
+  "h-e-b",
+  "heb",
+]);
+
+function extractBlackBookMentions(text: string): ExtractedBlackBookMention[] {
+  const hasBlackBookCue =
+    /\b(?:black\s+book|restaurant|ordered|always\s+get|loved\s+the|never\s+order|skip\s+the|veto|avoid\s+the|go-to\s+spot|save\s+.+?\s+spot)\b/i.test(
+      text,
+    );
+  if (!hasBlackBookCue) return [];
+
+  const mentions: ExtractedBlackBookMention[] = [];
+  const seenNames = new Set<string>();
+
+  const bestDishes: string[] = [];
+  const vetoedDishes: string[] = [];
+
+  const bestPatterns = [
+    /\b(?:loved\s+(?:the\s+)?|love\s+(?:the\s+)?|always\s+(?:order|get)\s+(?:the\s+)?|favorite\s+is\s+(?:the\s+)?|get\s+the\s+|must-order\s+(?:is\s+)?(?:the\s+)?)([A-Za-z0-9'&\-\s]{3,42}?)(?=\s+(?:at|from|there|again|and|but|,|\.|!|\?|$))/gi,
+  ];
+  for (const pat of bestPatterns) {
+    pat.lastIndex = 0;
+    let m = pat.exec(text);
+    while (m) {
+      const dish = (m[1] ?? "").trim();
+      if (dish.length >= 3 && !/\b(?:it|that|this|them|something|anything)\b/i.test(dish)) {
+        bestDishes.push(dish[0]!.toUpperCase() + dish.slice(1));
+      }
+      m = pat.exec(text);
+    }
+  }
+
+  const vetoPatterns = [
+    /\b(?:never\s+order\s+(?:the\s+)?|skip\s+(?:the\s+)?|veto\s+(?:the\s+)?|hated\s+(?:the\s+)?|avoid\s+(?:the\s+)?)([A-Za-z0-9'&\-\s]{3,42}?)(?=\s+(?:at|from|there|again|and|but|,|\.|!|\?|$))/gi,
+  ];
+  for (const pat of vetoPatterns) {
+    pat.lastIndex = 0;
+    let m = pat.exec(text);
+    while (m) {
+      const dish = (m[1] ?? "").trim();
+      if (dish.length >= 3 && !/\b(?:it|that|this|them)\b/i.test(dish)) {
+        vetoedDishes.push(dish[0]!.toUpperCase() + dish.slice(1));
+      }
+      m = pat.exec(text);
+    }
+  }
+
+  let craftNote: string | null = null;
+  const craftMatch =
+    /\b(sauce\s+on\s+the\s+side|extra\s+crisp(?:y)?|no\s+ice|dry[- ]tossed|vented)\b/i.exec(
+      text,
+    );
+  if (craftMatch?.[1]) {
+    craftNote = craftMatch[1].trim();
+  }
+
+  const placeRegex =
+    /(?:\b(?:at|from)\s+|(?:black\s+book\s*:?\s*|save\s+))([A-Z][A-Za-z0-9'&\-]*(?:\s+(?:[A-Z][A-Za-z0-9'&\-]*|of|the|&)){0,3})/g;
+  let placeMatch = placeRegex.exec(text);
+  while (placeMatch) {
+    const rawName = (placeMatch[1] ?? "").trim().replace(/[.,!?;:]+$/, "");
+    const lowerName = rawName.toLowerCase();
+    if (
+      rawName.length >= 2 &&
+      !GENERIC_NON_RESTAURANT_NOUNS.has(lowerName) &&
+      !seenNames.has(lowerName)
+    ) {
+      seenNames.add(lowerName);
+      mentions.push({
+        restaurantName: rawName,
+        bestDishes: bestDishes.slice(0, 4),
+        vetoedDishes: vetoedDishes.slice(0, 4),
+        ...(craftNote ? { craftNote } : {}),
+      });
+    }
+    placeMatch = placeRegex.exec(text);
+  }
+
+  return mentions.slice(0, 3);
+}
+
+function extractCookbookCue(text: string): ExtractedCookbookCue | null {
+  const lower = text.toLowerCase();
+  const tweakMatch =
+    /\b(?:tweak(?:ed|ing)?\s+(?:it\s+)?with|next\s+time\s+(?:i'?ll\s+)?(?:add|use|swap)|subbed\s+in|swapped\s+in)\s+([^.!?;,\n]{2,64})/i.exec(
+      text,
+    );
+  if (tweakMatch?.[1]) {
+    return {
+      action: "tweak",
+      tweakNote: tweakMatch[1].trim(),
+    };
+  }
+  const saveMatch =
+    /\b(?:save\s+(?:this|that)\s+(?:recipe|breakfast|dinner|lunch|dish|combo)?(?:\s+to\s+(?:my\s+)?cookbook)?|add\s+(?:this|that)\s+to\s+(?:my\s+)?cookbook|bookmark\s+this|make\s+this\s+my\s+go-to)\b/i.exec(
+      lower,
+    );
+  if (saveMatch) {
+    return {
+      action: "save",
+    };
+  }
+  if (/\b(?:i\s+made\s+(?:this|that)|cooked\s+(?:this|that)\s+(?:again|today|tonight))\b/i.test(lower)) {
+    return {
+      action: "cooked",
+    };
+  }
+  return null;
+}
+
+function extractBreakfastMacroCues(lower: string): BreakfastMacroCue[] {
+  const cues: BreakfastMacroCue[] = [];
+  if (/\b(?:protein|high[\s-]+protein|eggs?|turkey\s+bacon|greek\s+yogurt|lean\s+bulk|macros?)\b/i.test(lower)) {
+    cues.push("protein");
+  }
+  if (/\b(?:fiber|high[\s-]+fiber|oats?|oatmeal|chia|flax|berries|beans?|spinach|broccoli|whole[\s-]+grain)\b/i.test(lower)) {
+    cues.push("fiber");
+  }
+  if (/\b(?:healthy\s+fats?|fats?|olive\s+oil|peanut\s+butter|almond\s+butter|avocado|butter|yolk|omega)\b/i.test(lower)) {
+    cues.push("healthy_fats");
+  }
+  if (/\b(?:carbs?|complex\s+carbs?|slow\s+carbs?|oats?|oatmeal|toast|bread|rice|potato(?:es)?)\b/i.test(lower)) {
+    cues.push("complex_carbs");
+  }
+  if (/\b(?:satiety|stay\s+full|keep\s+me\s+full|hold\s+me\s+over|until\s+lunch|till\s+lunch|no\s+crash|sugar\s+crash|steady\s+energy|sustained\s+energy|lean\s+bulk)\b/i.test(lower)) {
+    cues.push("satiety");
+  }
+  return cues;
+}
+
+function detectBusyDeferSignal(lower: string): boolean {
+  return /\b(?:too\s+busy|super\s+busy|in\s+a\s+rush|running\s+late|running\s+out\s+the\s+door|can'?t\s+(?:snap|take\s+a\s+photo)|not\s+near\s+my\s+fridge|remind\s+me\s+later|snap\s+(?:it\s+)?later|on\s+my\s+commute)\b/i.test(
+    lower,
+  );
+}
+
 function buildPreferenceFacts(
   lower: string,
   healthSignals: readonly string[],
   simplicitySignal: boolean,
+  macroCues: readonly BreakfastMacroCue[],
+  supplySignals: readonly ExtractedSupplySignal[],
+  preferredStores: readonly string[],
 ): LearnedFact[] {
   const facts: LearnedFact[] = [];
   const seen = new Set<string>();
@@ -401,11 +733,18 @@ function buildPreferenceFacts(
       summary: "Prefers high-protein meals",
     });
   }
-  if (healthSignals.includes("blood_sugar_steady_energy")) {
+  if (healthSignals.includes("high_fiber") || macroCues.includes("fiber")) {
+    push({
+      id: "fact_pref_fiber",
+      category: "Health",
+      summary: "Includes fiber for fullness & steady digestion",
+    });
+  }
+  if (healthSignals.includes("blood_sugar_steady_energy") || macroCues.includes("satiety")) {
     push({
       id: "fact_pref_blood_sugar",
       category: "Health",
-      summary: "Focuses on steady energy & blood sugar",
+      summary: "Focuses on steady energy & satiety",
     });
   }
   if (healthSignals.includes("workout_recovery")) {
@@ -428,6 +767,55 @@ function buildPreferenceFacts(
       category: "Effort",
       summary: "Prefers simple, low-effort meals",
     });
+  }
+  if (/\b(?:crisp(?:y)?|crunch(?:y)?)\b/i.test(lower)) {
+    push({
+      id: "fact_pref_crispy_texture",
+      category: "Taste",
+      summary: "Prefers crisp, textural contrast",
+    });
+  }
+  if (/\b(?:bright|citrus|not\s+greasy|greasy\s+(?:takeout\s+)?rut)\b/i.test(lower)) {
+    push({
+      id: "fact_pref_bright_flavors",
+      category: "Taste",
+      summary: "Wants bright, non-greasy flavors",
+    });
+  }
+  if (/\b(?:leftovers?|lunch\s+tomorrow|next[- ]day)\b/i.test(lower)) {
+    push({
+      id: "fact_pref_leftovers",
+      category: "Rhythm",
+      summary: "Values meals that hold up for next-day leftovers",
+    });
+  }
+  if (
+    GUARDED_PHRASES.some((kw) => lower.includes(kw)) ||
+    /\b20\s+questions\b/i.test(lower)
+  ) {
+    push({
+      id: "fact_pref_low_pressure",
+      category: "Style",
+      summary: "Prefers low-pressure, concise guidance",
+    });
+  }
+  for (const store of preferredStores.slice(0, 2)) {
+    const slug = store.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    push({
+      id: `fact_store_${slug}`,
+      category: "Supply",
+      summary: `Shops at ${store}`,
+    });
+  }
+  for (const sig of supplySignals.slice(0, 2)) {
+    if (sig.status === "out" || sig.status === "running_low" || sig.status === "restock_needed") {
+      const slug = sig.itemName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      push({
+        id: `fact_supply_${slug}`,
+        category: "Supply",
+        summary: `${sig.status === "out" ? "Out of" : "Running low on"} ${sig.itemName}`,
+      });
+    }
   }
   return facts;
 }
@@ -685,8 +1073,9 @@ export const ChefNaturalLanguageParser = {
       if (seenKeys.has(entry.ingredient.key)) continue;
       const matchedNonAllergyClause = ingredientClauses.some((clause) => {
         if (!entry.regex.test(clause)) return false;
-        // Never add an ingredient to known pantry when mentioned inside an allergy/avoidance clause
+        // Never add an ingredient to known pantry when mentioned inside an allergy/avoidance or out-of-stock clause
         if (ALLERGY_CONTEXT_REGEX.test(clause)) return false;
+        if (OUT_OF_STOCK_CLAUSE_REGEX.test(clause)) return false;
         return true;
       });
       if (matchedNonAllergyClause) {
@@ -703,7 +1092,20 @@ export const ChefNaturalLanguageParser = {
     const declinedHealthSync = detectDeclinedHealthSync(lower);
     const simplicitySignal = detectSimplicitySignal(lower);
     const focusStyle = detectFocusStyle(lower, healthSignals, simplicitySignal);
-    const preferenceFacts = buildPreferenceFacts(lower, healthSignals, simplicitySignal);
+    const preferredStores = extractPreferredStores(text);
+    const supplySignals = extractSupplySignals(text, preferredStores);
+    const blackBookMentions = extractBlackBookMentions(text);
+    const cookbookCue = extractCookbookCue(text);
+    const breakfastMacroCues = extractBreakfastMacroCues(lower);
+    const busyDeferSignal = detectBusyDeferSignal(lower);
+    const preferenceFacts = buildPreferenceFacts(
+      lower,
+      healthSignals,
+      simplicitySignal,
+      breakfastMacroCues,
+      supplySignals,
+      preferredStores,
+    );
     const { budgetCap, spends, diningCap } = extractMoney(lower);
     const explicitGroceryItems = extractGroceryItems(text, lower);
     const wantsQuickIdeasNow =
@@ -796,6 +1198,12 @@ export const ChefNaturalLanguageParser = {
       spentEntries: spends,
       diningPerPersonCap: diningCap,
       wantsQuickIdeasNow,
+      supplySignals,
+      preferredStores,
+      blackBookMentions,
+      cookbookCue,
+      breakfastMacroCues,
+      busyDeferSignal,
     };
   },
 };

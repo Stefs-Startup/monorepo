@@ -17,6 +17,10 @@ import {
   ALL_ALLERGENS,
   createDefaultBehaviorPolicy,
   createEmptyMemory,
+  isMemoryEmpty,
+  mergeRelationshipMemories,
+  normalizeRelationshipMemory,
+  summarizeFoodPicture,
   type AgentBehaviorPolicy,
   type FeedbackEventInput,
   type SignalEventInput,
@@ -796,5 +800,95 @@ describe("Pocket Chef pure functional domain (ADR-007, REQ-PC-11, REQ-PC-12, REQ
     assert.equal(expertChefScore.totalScore, 100);
     assert.equal(expertChefScore.passedReleaseBar, true);
     assert.equal(expertChefScore.passedPerfectBar, true);
+  });
+
+  it("handles 4-allergen coordinated safety lists without false-blocking while catching real leaks, and summarizes 4-pillar Food Picture", () => {
+    const safe4AllergenFrame: A2UiServerEnvelope = {
+      version: A2UI_VERSION,
+      createSurface: {
+        surfaceId: "turn_2",
+        catalogId: POCKET_CHEF_CATALOG_ID,
+        sendDataModel: true,
+        components: [
+          { id: "root", component: "ColumnShell", children: ["bubble"] },
+          {
+            id: "bubble",
+            component: "ChefBubble",
+            text: "Dinner is strictly peanut, tree-nut, dairy, and gluten-free: crispy roasted chicken thighs in olive oil and garlic over steamed rice.",
+          },
+        ],
+        dataModel: {},
+      },
+    };
+    const check4 = AllergenFirewall.inspectWireFrames(
+      [safe4AllergenFrame],
+      ["PEANUT", "TREE_NUT", "DAIRY", "GLUTEN"],
+    );
+    assert.equal(check4.safe, true, `Expected coordinated 4-allergen list to pass, got: ${JSON.stringify(check4.violations)}`);
+
+    const leakySwapFrame: A2UiServerEnvelope = {
+      version: A2UI_VERSION,
+      createSurface: {
+        surfaceId: "turn_2",
+        catalogId: POCKET_CHEF_CATALOG_ID,
+        sendDataModel: true,
+        components: [
+          { id: "root", component: "ColumnShell", children: ["bubble"] },
+          {
+            id: "bubble",
+            component: "ChefBubble",
+            text: "No peanut butter, use almond butter instead.",
+          },
+        ],
+        dataModel: {},
+      },
+    };
+    assert.equal(
+      AllergenFirewall.inspectWireFrames([leakySwapFrame], ["PEANUT", "TREE_NUT"]).safe,
+      false,
+    );
+
+    const day1 = createEmptyMemory();
+    assert.equal(isMemoryEmpty(day1), true);
+    assert.deepEqual(summarizeFoodPicture(day1), {
+      totalItems: 0,
+      isEmpty: true,
+      kitchenPantryCount: 0,
+      cookbookCount: 0,
+      blackBookCount: 0,
+      supplyChainCount: 0,
+      lowOrOutSupplyCount: 0,
+      activeNudgeCount: 0,
+      highlights: {
+        kitchen: [],
+        cookbook: [],
+        blackBook: [],
+        supplyChain: [],
+        pendingNudges: [],
+      },
+    });
+
+    const normalizedLegacy = normalizeRelationshipMemory({ userTurnCount: 1 });
+    assert.equal(normalizedLegacy.cookbookEntries?.length, 0);
+    assert.equal(normalizedLegacy.blackBookEntries?.length, 0);
+    assert.equal(normalizedLegacy.supplyChainEntries?.length, 0);
+    assert.equal(normalizedLegacy.pendingNudges?.length, 0);
+
+    const serverMem = normalizeRelationshipMemory({
+      cookbookEntries: [{ id: "cb_eggs", title: "Lean Bulk Eggs & Turkey Bacon", cookedCount: 2 }],
+      supplyChainEntries: [{ id: "sc_eggs", itemName: "Eggs", status: "running_low", store: "Costco" }],
+    });
+    const clientMem = normalizeRelationshipMemory({
+      blackBookEntries: [{ id: "bb_sugarfish", restaurantName: "Sugarfish", bestDishes: ["Trust Me"] }],
+      pendingNudges: [{ id: "nudge_fridge_photo", kind: "fridge_photo", title: "Snap fridge", reason: "Check staples", status: "snoozed" }],
+    });
+    const merged = mergeRelationshipMemories(serverMem, clientMem);
+    const fp = summarizeFoodPicture(merged);
+    assert.equal(fp.isEmpty, false);
+    assert.equal(fp.cookbookCount, 1);
+    assert.equal(fp.blackBookCount, 1);
+    assert.equal(fp.supplyChainCount, 1);
+    assert.equal(fp.lowOrOutSupplyCount, 1);
+    assert.equal(fp.activeNudgeCount, 1);
   });
 });

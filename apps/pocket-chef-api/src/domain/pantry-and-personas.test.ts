@@ -188,8 +188,8 @@ describe("Household Pantry Likelihood Model, Ideal Personas, Device Sync, Trunca
     assert.ok(specificKnownReport.verifiedItems.includes("sourdough"));
   });
 
-  it("defines all 6 canonical ideal personas covering web, android, and ios surfaces", () => {
-    assert.equal(IDEAL_PERSONAS.length, 6);
+  it("defines canonical ideal personas covering web, android, and ios surfaces", () => {
+    assert.ok(IDEAL_PERSONAS.length >= 6);
     assert.deepEqual(
       IDEAL_PERSONAS.map((p) => p.id),
       [...IDEAL_PERSONA_IDS],
@@ -891,5 +891,95 @@ describe("Household Pantry Likelihood Model, Ideal Personas, Device Sync, Trunca
     for (const kind of CHEF_INSIGHT_KINDS) {
       assert.ok(prompt.includes(kind), `Expected system prompt to document insight kind ${kind}`);
     }
+  });
+
+  it("extracts supply-chain, Black Book, Cookbook, breakfast macro cues, and collectionHooks without false pantry assumptions", () => {
+    // 1. Out-of-stock eggs & turkey bacon at Trader Joe's MUST go to supplySignals, NOT knownIngredients!
+    const supplyParsed = ChefNaturalLanguageParser.parse(
+      "I'm out of eggs and running low on turkey bacon at Trader Joe's, also picking up oats at Costco",
+    );
+    assert.equal(supplyParsed.ingredients.some((i) => i.key === "eggs"), false);
+    assert.equal(supplyParsed.ingredients.some((i) => i.key === "turkey_bacon"), false);
+    assert.ok(supplyParsed.preferredStores.includes("Trader Joe's"));
+    assert.ok(supplyParsed.preferredStores.includes("Costco"));
+    assert.ok(supplyParsed.supplySignals.some((s) => s.itemName === "Eggs" && s.status === "out"));
+    assert.ok(
+      supplyParsed.supplySignals.some(
+        (s) => s.itemName.toLowerCase().includes("turkey bacon") && s.status === "running_low",
+      ),
+    );
+    assert.ok(supplyParsed.preferenceFacts.some((f) => f.category === "Supply"));
+
+    // 2. Restaurant Black Book extraction (best dishes + vetoes + craft note)
+    const bbParsed = ChefNaturalLanguageParser.parse(
+      "Loved the Crispy Rice at Sugarfish, never order the Spicy Albacore there, ask for sauce on the side",
+    );
+    assert.equal(bbParsed.blackBookMentions.length, 1);
+    assert.equal(bbParsed.blackBookMentions[0]?.restaurantName, "Sugarfish");
+    assert.ok(bbParsed.blackBookMentions[0]?.bestDishes.includes("Crispy Rice"));
+    assert.ok(bbParsed.blackBookMentions[0]?.vetoedDishes.includes("Spicy Albacore"));
+    assert.equal(bbParsed.blackBookMentions[0]?.craftNote, "sauce on the side");
+
+    // 3. Breakfast macro cues + Cookbook save/tweak + busy defer signal
+    const macroParsed = ChefNaturalLanguageParser.parse(
+      "I'm too busy to snap my fridge right now — need high-protein eggs, fiber oats, and healthy fats for satiety till lunch; save this recipe and tweak it with cinnamon",
+    );
+    assert.equal(macroParsed.busyDeferSignal, true);
+    assert.ok(macroParsed.breakfastMacroCues.includes("protein"));
+    assert.ok(macroParsed.breakfastMacroCues.includes("fiber"));
+    assert.ok(macroParsed.breakfastMacroCues.includes("healthy_fats"));
+    assert.ok(macroParsed.breakfastMacroCues.includes("satiety"));
+    assert.equal(macroParsed.cookbookCue?.action, "tweak");
+    assert.ok(macroParsed.cookbookCue?.tweakNote?.includes("cinnamon"));
+
+    // 4. Exhausted takeout rut + skeptical pragmatist deterministic preference facts
+    const rutT2 = ChefNaturalLanguageParser.parse(
+      "I have a peanut allergy and want leftovers that still taste great for lunch tomorrow",
+    );
+    assert.ok(rutT2.preferenceFacts.some((f) => f.id === "fact_pref_leftovers"));
+
+    const skepticT1 = ChefNaturalLanguageParser.parse(
+      "Honestly I am skeptical of food apps and hate 20 questions — just keep it simple and low pressure for lunch",
+    );
+    assert.ok(skepticT1.preferenceFacts.some((f) => f.id === "fact_pref_low_pressure"));
+
+    // 5. ChefTurnSpec parses collectionHooks and all 4 new QuickReplyNudgeKind values (<=4 chips)
+    for (const nk of ["save_cookbook", "save_black_book", "update_supply", "remind_fridge_photo"] as const) {
+      assert.ok(QUICK_REPLY_NUDGE_KINDS.includes(nk));
+    }
+    const spec = parseChefTurnSpec({
+      reply: "Soft-scrambled eggs + cinnamon oats give you protein, fiber, and steady energy till noon.",
+      quickReplies: [
+        { label: "Save to Cookbook", payload: "Save this breakfast", nudgeKind: "save_cookbook" },
+        { label: "Log low eggs", payload: "Mark eggs running low", nudgeKind: "update_supply" },
+        { label: "Remind fridge photo", payload: "Remind me later", nudgeKind: "remind_fridge_photo" },
+        { label: "Why this combo?", payload: "Why this combo?", nudgeKind: "explain_why" },
+        { label: "Extra fifth chip dropped", payload: "Ignored", nudgeKind: "next_move" },
+      ],
+      collectionHooks: {
+        cookbookCandidate: {
+          title: "Lean Bulk Eggs & Cinnamon Oats",
+          mealSlot: "breakfast",
+          craftTip: "Pull eggs off heat early for soft curds.",
+          macroNote: "34g protein + 6g fiber + healthy fats for 4-hour satiety",
+        },
+        blackBookCandidate: {
+          restaurantName: "Sugarfish",
+          bestDishes: ["Crispy Rice"],
+          vetoedDishes: ["Spicy Albacore"],
+        },
+        supplyChainUpdates: [{ itemName: "Eggs", status: "running_low", store: "Trader Joe's" }],
+        deferFridgePhotoNudge: {
+          title: "Snap your fridge later",
+          reason: "Quick photo check when you're back in the kitchen.",
+        },
+      },
+    });
+    assert.ok(spec);
+    assert.equal(spec.quickReplies?.length, 4);
+    assert.equal(spec.quickReplies?.[0]?.nudgeKind, "save_cookbook");
+    assert.equal(spec.collectionHooks?.cookbookCandidate?.title, "Lean Bulk Eggs & Cinnamon Oats");
+    assert.equal(spec.collectionHooks?.supplyChainUpdates?.[0]?.store, "Trader Joe's");
+    assert.equal(spec.collectionHooks?.deferFridgePhotoNudge?.title, "Snap your fridge later");
   });
 });

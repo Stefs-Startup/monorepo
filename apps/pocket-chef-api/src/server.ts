@@ -21,8 +21,10 @@ import {
   A2UI_VERSION,
   POCKET_CHEF_CATALOG_ID,
   normalizeClientActionEnvelope,
+  type A2UiClientActionEnvelope,
   type A2UiServerEnvelope,
 } from "./domain/a2ui.js";
+import type { ChefCollectionHooksSpec } from "./domain/chef-turn-compiler.js";
 import {
   DEFAULT_WEB_DEVICE_CONTEXT,
   createDefaultBehaviorPolicy,
@@ -30,11 +32,23 @@ import {
   mergeDeviceContexts,
   mergeRelationshipMemories,
   normalizeDeviceContext,
+  normalizePendingNudgeKind,
   normalizeRelationshipMemory,
+  normalizeSupplyChainStatus,
+  removeBlackBookEntry,
+  removeCookbookEntry,
+  removeSupplyChainEntry,
+  summarizeFoodPicture,
+  updatePendingNudgeStatus,
+  upsertBlackBookEntry,
+  upsertCookbookEntry,
+  upsertPendingNudge,
+  upsertSupplyChainEntry,
   type AgentMode,
   type DeviceContext,
   type LearnedFact,
   type RelationshipMemory,
+  type SignalType,
 } from "./domain/models.js";
 import {
   OpenEndedCoachEngine,
@@ -42,7 +56,10 @@ import {
   type ChefEngineState,
   type ChefEngineStepResult,
 } from "./domain/open-ended-coach-engine.js";
-import { ChefNaturalLanguageParser } from "./domain/nl-parser.js";
+import {
+  ChefNaturalLanguageParser,
+  type ParsedUserUtterance,
+} from "./domain/nl-parser.js";
 import {
   EvalStore,
   EvalValidationError,
@@ -535,6 +552,522 @@ function mergeLlmLearnedWeightsIntoMemory(
   return mergeLearnedFactsIntoMemory(memory, candidateFacts);
 }
 
+const FOOD_PICTURE_ACTION_NAMES = new Set([
+  "food_picture.save_cookbook",
+  "food_picture.save_black_book",
+  "food_picture.update_supply",
+  "nudge.snooze",
+  "nudge.dismiss",
+  "nudge.complete",
+]);
+
+function readCleanStringArray(raw: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = scrubEvalText(item).trim().slice(0, maxLen);
+    if (clean) out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function applyParsedFoodPictureToMemory(
+  memory: RelationshipMemory,
+  parsed: ParsedUserUtterance,
+  nowIso: string,
+): {
+  readonly memory: RelationshipMemory;
+  readonly savedPillars: readonly string[];
+  readonly nudgeShown: boolean;
+} {
+  let next = memory;
+  const savedPillars: string[] = [];
+  let nudgeShown = false;
+
+  if (parsed.supplySignals.length > 0) {
+    let supply = next.supplyChainEntries;
+    let pantry = [...next.knownIngredients];
+    for (const sig of parsed.supplySignals) {
+      const cleanName = scrubEvalText(sig.itemName).trim();
+      if (!cleanName) continue;
+      supply = upsertSupplyChainEntry(supply, {
+        itemName: cleanName,
+        status: sig.status,
+        store: sig.store ? scrubEvalText(sig.store).trim() : null,
+        updatedAtIso: nowIso,
+      });
+      const lowerName = cleanName.toLowerCase();
+      pantry = pantry.map((p) =>
+        p.name.trim().toLowerCase() === lowerName
+          ? { ...p, used: sig.status === "out" }
+          : p,
+      );
+    }
+    next = { ...next, supplyChainEntries: supply, knownIngredients: pantry };
+    savedPillars.push("supply_chain");
+  }
+
+  if (parsed.blackBookMentions.length > 0) {
+    let blackBook = next.blackBookEntries;
+    for (const mention of parsed.blackBookMentions) {
+      const cleanName = scrubEvalText(mention.restaurantName).trim();
+      if (!cleanName) continue;
+      blackBook = upsertBlackBookEntry(blackBook, {
+        restaurantName: cleanName,
+        bestDishes: mention.bestDishes.map((d) => scrubEvalText(d).trim()).filter(Boolean),
+        vetoedDishes: mention.vetoedDishes.map((d) => scrubEvalText(d).trim()).filter(Boolean),
+        craftNote: mention.craftNote ? scrubEvalText(mention.craftNote).trim() : null,
+      });
+    }
+    next = { ...next, blackBookEntries: blackBook };
+    savedPillars.push("black_book");
+  }
+
+  if (parsed.cookbookCue && next.activeCookPlan) {
+    const cb = upsertCookbookEntry(next.cookbookEntries, {
+      title: scrubEvalText(next.activeCookPlan.title).trim(),
+      userTweaks: parsed.cookbookCue.tweakNote
+        ? [scrubEvalText(parsed.cookbookCue.tweakNote).trim()]
+        : undefined,
+      lastCookedIso: nowIso,
+    });
+    next = { ...next, cookbookEntries: cb };
+    savedPillars.push("cookbook");
+  }
+
+  const activePantryCount = next.knownIngredients.filter((p) => !p.used).length;
+  if (parsed.busyDeferSignal && activePantryCount === 0) {
+    const dc = next.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT;
+    const res = upsertPendingNudge(next.pendingNudges, {
+      kind: "fridge_photo",
+      title: dc.supportsCamera
+        ? "Snap a quick fridge photo when free"
+        : "Share or upload a fridge check later",
+      reason: dc.supportsCamera
+        ? "When you're back at your kitchen, snap a quick fridge photo so meals match what's actually there."
+        : "When you're back at your kitchen, drop a quick 3-item fridge list or photo upload so I don't guess.",
+      surfaceHint: dc.surface,
+      createdAtIso: nowIso,
+    });
+    next = { ...next, pendingNudges: res.nudges };
+    nudgeShown = res.added;
+  }
+
+  return { memory: next, savedPillars, nudgeShown };
+}
+
+function applyLlmCollectionHooksToMemory(
+  memory: RelationshipMemory,
+  hooks: ChefCollectionHooksSpec | undefined,
+  parsed: ParsedUserUtterance,
+  nowIso: string,
+): {
+  readonly memory: RelationshipMemory;
+  readonly savedPillars: readonly string[];
+  readonly nudgeShown: boolean;
+} {
+  if (!hooks) {
+    return { memory, savedPillars: [], nudgeShown: false };
+  }
+  let next = memory;
+  const savedPillars: string[] = [];
+  let nudgeShown = false;
+
+  if (hooks.supplyChainUpdates && hooks.supplyChainUpdates.length > 0) {
+    let supply = next.supplyChainEntries;
+    let pantry = [...next.knownIngredients];
+    for (const upd of hooks.supplyChainUpdates) {
+      const cleanName = scrubEvalText(upd.itemName).trim();
+      if (!cleanName) continue;
+      supply = upsertSupplyChainEntry(supply, {
+        itemName: cleanName,
+        status: upd.status,
+        store: upd.store ? scrubEvalText(upd.store).trim() : null,
+        updatedAtIso: nowIso,
+      });
+      const lowerName = cleanName.toLowerCase();
+      pantry = pantry.map((p) =>
+        p.name.trim().toLowerCase() === lowerName
+          ? { ...p, used: upd.status === "out" }
+          : p,
+      );
+    }
+    next = { ...next, supplyChainEntries: supply, knownIngredients: pantry };
+    savedPillars.push("supply_chain");
+  }
+
+  if (hooks.deferFridgePhotoNudge) {
+    const dc = next.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT;
+    const res = upsertPendingNudge(next.pendingNudges, {
+      kind: "fridge_photo",
+      title: scrubEvalText(hooks.deferFridgePhotoNudge.title).trim(),
+      reason: scrubEvalText(hooks.deferFridgePhotoNudge.reason).trim(),
+      surfaceHint: dc.surface,
+      createdAtIso: nowIso,
+    });
+    next = { ...next, pendingNudges: res.nudges };
+    if (res.added) nudgeShown = true;
+  }
+
+  if (hooks.cookbookCandidate && parsed.cookbookCue) {
+    const cb = upsertCookbookEntry(next.cookbookEntries, {
+      title: scrubEvalText(hooks.cookbookCandidate.title).trim(),
+      mealSlot: hooks.cookbookCandidate.mealSlot
+        ? scrubEvalText(hooks.cookbookCandidate.mealSlot).trim()
+        : null,
+      craftTip: hooks.cookbookCandidate.craftTip
+        ? scrubEvalText(hooks.cookbookCandidate.craftTip).trim()
+        : null,
+      macroNote: hooks.cookbookCandidate.macroNote
+        ? scrubEvalText(hooks.cookbookCandidate.macroNote).trim()
+        : null,
+      baseIngredients: hooks.cookbookCandidate.baseIngredients?.map((i) =>
+        scrubEvalText(i).trim(),
+      ),
+      userTweaks: [
+        ...(hooks.cookbookCandidate.userTweaks ?? []).map((t) => scrubEvalText(t).trim()),
+        ...(parsed.cookbookCue.tweakNote
+          ? [scrubEvalText(parsed.cookbookCue.tweakNote).trim()]
+          : []),
+      ].filter(Boolean),
+      lastCookedIso: nowIso,
+    });
+    next = { ...next, cookbookEntries: cb };
+    savedPillars.push("cookbook");
+  }
+
+  return { memory: next, savedPillars, nudgeShown };
+}
+
+function handleFoodPictureAction(
+  engineState: ChefEngineState,
+  envelope: A2UiClientActionEnvelope,
+  nowIso: string,
+): {
+  readonly step: ChefEngineStepResult;
+  readonly turnId: string;
+  readonly signalToEmit: {
+    readonly signalType: SignalType;
+    readonly value?: string;
+    readonly attributes: Record<string, string>;
+  };
+} {
+  const ctx = envelope.action.context;
+  const surface = (engineState.memory.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT).surface;
+  const turnId = `action_${engineState.nextTurnNumber}`;
+  let nextMemory = engineState.memory;
+  let replyText = "Updated your Food Picture.";
+  let signalToEmit: {
+    readonly signalType: SignalType;
+    readonly value?: string;
+    readonly attributes: Record<string, string>;
+  } = {
+    signalType: "food_picture_saved",
+    attributes: { pillar: "cookbook", action: "save", surface },
+  };
+
+  switch (envelope.action.name) {
+    case "food_picture.save_cookbook": {
+      const remove = ctx.remove === true;
+      const id = typeof ctx.id === "string" ? scrubEvalText(ctx.id).trim() : "";
+      const title =
+        typeof ctx.title === "string" ? scrubEvalText(ctx.title).trim() : "";
+      if (remove) {
+        nextMemory = {
+          ...nextMemory,
+          cookbookEntries: removeCookbookEntry(nextMemory.cookbookEntries, id || title),
+        };
+        replyText = title
+          ? `Removed "${title}" from your Cookbook.`
+          : "Removed that recipe from your Cookbook.";
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "cookbook", action: "remove", surface },
+        };
+      } else {
+        const resolvedTitle = title || "Saved Chef Recipe";
+        const tweak =
+          typeof ctx.tweak === "string" && ctx.tweak.trim()
+            ? [scrubEvalText(ctx.tweak).trim()]
+            : [];
+        nextMemory = {
+          ...nextMemory,
+          cookbookEntries: upsertCookbookEntry(nextMemory.cookbookEntries, {
+            ...(id ? { id } : {}),
+            title: resolvedTitle,
+            mealSlot:
+              typeof ctx.mealSlot === "string" ? scrubEvalText(ctx.mealSlot).trim() : null,
+            craftTip:
+              typeof ctx.craftTip === "string" ? scrubEvalText(ctx.craftTip).trim() : null,
+            macroNote:
+              typeof ctx.macroNote === "string" ? scrubEvalText(ctx.macroNote).trim() : null,
+            baseIngredients: readCleanStringArray(ctx.baseIngredients, 10, 60),
+            userTweaks: [...readCleanStringArray(ctx.userTweaks, 6, 120), ...tweak],
+            incrementCooked: ctx.incrementCooked !== false,
+            lastCookedIso: nowIso,
+          }),
+        };
+        replyText = `Saved "${resolvedTitle}" to your Cookbook so we can pull it up or tweak it anytime.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "cookbook", action: "save", surface },
+        };
+      }
+      break;
+    }
+
+    case "food_picture.save_black_book": {
+      const remove = ctx.remove === true;
+      const id = typeof ctx.id === "string" ? scrubEvalText(ctx.id).trim() : "";
+      const rawName =
+        typeof ctx.restaurantName === "string"
+          ? ctx.restaurantName
+          : typeof ctx.name === "string"
+            ? ctx.name
+            : "";
+      const restaurantName = scrubEvalText(rawName).trim();
+      if (remove) {
+        nextMemory = {
+          ...nextMemory,
+          blackBookEntries: removeBlackBookEntry(
+            nextMemory.blackBookEntries,
+            id || restaurantName,
+          ),
+        };
+        replyText = restaurantName
+          ? `Removed ${restaurantName} from your Restaurant Black Book.`
+          : "Removed that spot from your Restaurant Black Book.";
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "black_book", action: "remove", surface },
+        };
+      } else {
+        const resolvedName = restaurantName || "Saved Spot";
+        const singleDish =
+          typeof ctx.dish === "string" && ctx.dish.trim()
+            ? [scrubEvalText(ctx.dish).trim()]
+            : [];
+        const singleVeto =
+          typeof ctx.veto === "string" && ctx.veto.trim()
+            ? [scrubEvalText(ctx.veto).trim()]
+            : [];
+        nextMemory = {
+          ...nextMemory,
+          blackBookEntries: upsertBlackBookEntry(nextMemory.blackBookEntries, {
+            ...(id ? { id } : {}),
+            restaurantName: resolvedName,
+            cuisine:
+              typeof ctx.cuisine === "string" ? scrubEvalText(ctx.cuisine).trim() : null,
+            bestDishes: [...readCleanStringArray(ctx.bestDishes, 8, 80), ...singleDish],
+            vetoedDishes: [...readCleanStringArray(ctx.vetoedDishes, 6, 80), ...singleVeto],
+            craftNote:
+              typeof ctx.craftNote === "string" ? scrubEvalText(ctx.craftNote).trim() : null,
+            neighborhood:
+              typeof ctx.neighborhood === "string"
+                ? scrubEvalText(ctx.neighborhood).trim()
+                : null,
+            priceTier:
+              typeof ctx.priceTier === "string" ? scrubEvalText(ctx.priceTier).trim() : null,
+          }),
+        };
+        replyText = `Logged ${resolvedName} in your Restaurant Black Book.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "black_book", action: "save", surface },
+        };
+      }
+      break;
+    }
+
+    case "food_picture.update_supply": {
+      const remove = ctx.remove === true;
+      const id = typeof ctx.id === "string" ? scrubEvalText(ctx.id).trim() : "";
+      const rawItem =
+        typeof ctx.itemName === "string"
+          ? ctx.itemName
+          : typeof ctx.name === "string"
+            ? ctx.name
+            : "";
+      const itemName = scrubEvalText(rawItem).trim();
+      if (remove) {
+        nextMemory = {
+          ...nextMemory,
+          supplyChainEntries: removeSupplyChainEntry(
+            nextMemory.supplyChainEntries,
+            id || itemName,
+          ),
+        };
+        replyText = itemName
+          ? `Removed ${itemName} from your Supply Chain tracker.`
+          : "Removed item from your Supply Chain tracker.";
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "supply_chain", action: "remove", surface },
+        };
+      } else {
+        const resolvedItem = itemName || "Pantry staple";
+        const status = normalizeSupplyChainStatus(ctx.status);
+        const lowerItem = resolvedItem.toLowerCase();
+        nextMemory = {
+          ...nextMemory,
+          supplyChainEntries: upsertSupplyChainEntry(nextMemory.supplyChainEntries, {
+            ...(id ? { id } : {}),
+            itemName: resolvedItem,
+            status,
+            store: typeof ctx.store === "string" ? scrubEvalText(ctx.store).trim() : null,
+            category:
+              typeof ctx.category === "string" ? scrubEvalText(ctx.category).trim() : null,
+            updatedAtIso: nowIso,
+          }),
+          knownIngredients: nextMemory.knownIngredients.map((p) =>
+            p.name.trim().toLowerCase() === lowerItem
+              ? { ...p, used: status === "out" }
+              : p,
+          ),
+        };
+        replyText = `Updated ${resolvedItem} to ${status.replace(/_/g, " ")}.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "supply_chain", action: "save", status, surface },
+        };
+      }
+      break;
+    }
+
+    case "nudge.snooze": {
+      const nudgeId =
+        typeof ctx.nudgeId === "string"
+          ? scrubEvalText(ctx.nudgeId).trim()
+          : typeof ctx.id === "string"
+            ? scrubEvalText(ctx.id).trim()
+            : "";
+      const kind = normalizePendingNudgeKind(ctx.kind);
+      const snoozeHours =
+        typeof ctx.snoozeHours === "number" && Number.isFinite(ctx.snoozeHours)
+          ? Math.max(1, Math.min(72, Math.round(ctx.snoozeHours)))
+          : 6;
+      const snoozedUntilIso = new Date(Date.now() + snoozeHours * 3_600_000).toISOString();
+      nextMemory = {
+        ...nextMemory,
+        pendingNudges: updatePendingNudgeStatus(
+          nextMemory.pendingNudges,
+          nudgeId || kind,
+          "snoozed",
+          snoozedUntilIso,
+        ),
+      };
+      replyText = `Got it — I'll keep that fridge check tucked away and nudge you in ${snoozeHours} hours.`;
+      signalToEmit = {
+        signalType: "nudge_acted",
+        value: "snooze",
+        attributes: { action: "snooze", nudgeKind: kind, surface },
+      };
+      break;
+    }
+
+    case "nudge.dismiss": {
+      const nudgeId =
+        typeof ctx.nudgeId === "string"
+          ? scrubEvalText(ctx.nudgeId).trim()
+          : typeof ctx.id === "string"
+            ? scrubEvalText(ctx.id).trim()
+            : "";
+      const kind = normalizePendingNudgeKind(ctx.kind);
+      nextMemory = {
+        ...nextMemory,
+        pendingNudges: updatePendingNudgeStatus(
+          nextMemory.pendingNudges,
+          nudgeId || kind,
+          "dismissed",
+        ),
+      };
+      replyText = "Dismissed — zero clutter.";
+      signalToEmit = {
+        signalType: "nudge_dismissed",
+        value: kind,
+        attributes: { action: "dismiss", nudgeKind: kind, surface },
+      };
+      break;
+    }
+
+    case "nudge.complete": {
+      const nudgeId =
+        typeof ctx.nudgeId === "string"
+          ? scrubEvalText(ctx.nudgeId).trim()
+          : typeof ctx.id === "string"
+            ? scrubEvalText(ctx.id).trim()
+            : "";
+      const kind = normalizePendingNudgeKind(ctx.kind);
+      nextMemory = {
+        ...nextMemory,
+        pendingNudges: updatePendingNudgeStatus(
+          nextMemory.pendingNudges,
+          nudgeId || kind,
+          "completed",
+        ),
+      };
+      replyText = "Nice — ready whenever you want to list or snap what's in your fridge.";
+      signalToEmit = {
+        signalType: "nudge_acted",
+        value: "complete",
+        attributes: { action: "complete", nudgeKind: kind, surface },
+      };
+      break;
+    }
+  }
+
+  let frames: A2UiServerEnvelope[] = [
+    {
+      version: A2UI_VERSION,
+      createSurface: {
+        surfaceId: turnId,
+        catalogId: POCKET_CHEF_CATALOG_ID,
+        sendDataModel: false,
+        components: [
+          { id: "root", component: "ColumnShell", children: ["chef_bubble"] },
+          { id: "chef_bubble", component: "ChefBubble", text: replyText },
+        ],
+      },
+    },
+  ];
+  let allergenBlocks = 0;
+  const check = AllergenFirewall.inspectWireFrames(frames, nextMemory.hardAllergens);
+  if (!check.safe) {
+    allergenBlocks = 1;
+    frames = [
+      {
+        version: A2UI_VERSION,
+        createSurface: {
+          surfaceId: turnId,
+          catalogId: POCKET_CHEF_CATALOG_ID,
+          sendDataModel: false,
+          components: [
+            { id: "root", component: "ColumnShell", children: ["chef_bubble"] },
+            { id: "chef_bubble", component: "ChefBubble", text: "Updated your Food Picture safely." },
+          ],
+        },
+      },
+    ];
+  }
+
+  return {
+    step: {
+      nextState: {
+        ...engineState,
+        memory: nextMemory,
+        nextTurnNumber: engineState.nextTurnNumber + 1,
+        createdTurnSurfaces: [...engineState.createdTurnSurfaces, turnId],
+      },
+      frames,
+      allergenBlocks,
+    },
+    turnId,
+    signalToEmit,
+  };
+}
+
 export function createPocketChefApiServer(options?: PocketChefServerOptions): {
   server: http.Server;
   store: EvalStore;
@@ -763,6 +1296,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
     fallbackReason?: string;
     turnId: string;
     phaseTimings: TurnPhaseTimings;
+    collectionHooks?: ChefCollectionHooksSpec;
   }> {
     const policy = store.getActivePolicy();
     const { session, inputType } = params;
@@ -869,6 +1403,37 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
           });
         }
       }
+      if (FOOD_PICTURE_ACTION_NAMES.has(envelope.action.name)) {
+        const tCompile0 = performance.now();
+        const handled = handleFoodPictureAction(
+          session.engineState,
+          envelope,
+          new Date().toISOString(),
+        );
+        const compileMs = Math.max(0, Math.round(performance.now() - tCompile0));
+        session.engineState = handled.step.nextState;
+        session.turnCount = handled.step.nextState.memory.userTurnCount;
+        store.ingestSignals(
+          {
+            eventId: randomUUID(),
+            sessionId: session.sessionId,
+            turnId: handled.turnId,
+            signalType: handled.signalToEmit.signalType,
+            ...(handled.signalToEmit.value !== undefined
+              ? { value: handled.signalToEmit.value }
+              : {}),
+            attributes: handled.signalToEmit.attributes,
+          },
+          { traceId: params.traceId },
+        );
+        return {
+          step: handled.step,
+          agentMode: "local-fallback",
+          fallbackUsed: false,
+          turnId: handled.turnId,
+          phaseTimings: { nlParseMs, llmMs: 0, firewallMs: 0, compileMs },
+        };
+      }
       const tCompile0 = performance.now();
       const step = OpenEndedCoachEngine.handleAction(
         session.engineState,
@@ -896,21 +1461,59 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
 
     // inputType === "message"
     const text = params.text ?? "";
+    const nowIso = new Date().toISOString();
     const tParse0 = performance.now();
     const parsedUtterance = ChefNaturalLanguageParser.parse(text);
     const nlParseMs = Math.max(0, Math.round(performance.now() - tParse0));
     const configuredProvider = resolveActiveProvider(llmConfig);
     const turnId = `turn_${session.engineState.nextTurnNumber}`;
 
+    const emitZeroPiiTurnSignals = (
+      savedPillars: readonly string[],
+      nudgeShown: boolean,
+      surface: string,
+    ): void => {
+      const items: Array<{
+        eventId: string;
+        sessionId: string;
+        turnId: string;
+        signalType: SignalType;
+        value?: string;
+        attributes: Record<string, string>;
+      }> = [];
+      for (const pillar of new Set(savedPillars)) {
+        items.push({
+          eventId: randomUUID(),
+          sessionId: session.sessionId,
+          turnId,
+          signalType: "food_picture_saved",
+          attributes: { pillar, action: "auto_capture", surface },
+        });
+      }
+      if (nudgeShown) {
+        items.push({
+          eventId: randomUUID(),
+          sessionId: session.sessionId,
+          turnId,
+          signalType: "nudge_shown",
+          value: "fridge_photo",
+          attributes: { nudgeKind: "fridge_photo", surface },
+        });
+      }
+      if (items.length > 0) {
+        store.ingestSignals({ items }, { traceId: params.traceId });
+      }
+    };
+
     if (configuredProvider !== "local-fallback") {
-      // Absorb explicit facts + deterministic preferenceFacts + clarified health goals locally first so memory + allergens stay 100% accurate before LLM prompt + firewall
+      // Absorb explicit facts + deterministic preferenceFacts + clarified health goals + parsed Food Picture cues locally first so memory + allergens stay 100% accurate before LLM prompt + firewall
       const tPreCompile0 = performance.now();
       const rawPreFallback = OpenEndedCoachEngine.handleUserMessage(
         session.engineState,
         text,
         policy,
       );
-      const preFallbackMemory = applyParsedHealthContextToMemory(
+      const preHealthMemory = applyParsedHealthContextToMemory(
         mergeLearnedFactsIntoMemory(
           rawPreFallback.nextState.memory,
           parsedUtterance.preferenceFacts,
@@ -918,11 +1521,16 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         parsedUtterance.clarifiedHealthGoalSummary,
         parsedUtterance.declinedHealthSync,
       );
+      const parsedFoodRes = applyParsedFoodPictureToMemory(
+        preHealthMemory,
+        parsedUtterance,
+        nowIso,
+      );
       const preFallback: ChefEngineStepResult = {
         ...rawPreFallback,
         nextState: {
           ...rawPreFallback.nextState,
-          memory: preFallbackMemory,
+          memory: parsedFoodRes.memory,
         },
       };
       const preCompileElapsed = performance.now() - tPreCompile0;
@@ -947,10 +1555,17 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         const firewallMs = Math.max(0, Math.round(performance.now() - tFw0));
 
         const tPostCompile0 = performance.now();
-        const enrichedMemory = mergeLlmLearnedWeightsIntoMemory(
+        const withWeightsMemory = mergeLlmLearnedWeightsIntoMemory(
           preFallback.nextState.memory,
           llmRes.learnedWeights,
         );
+        const hookMerge = applyLlmCollectionHooksToMemory(
+          withWeightsMemory,
+          llmRes.collectionHooks,
+          parsedUtterance,
+          nowIso,
+        );
+        const enrichedMemory = hookMerge.memory;
         const enrichedNextState: ChefEngineState = {
           ...preFallback.nextState,
           memory: enrichedMemory,
@@ -971,6 +1586,12 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         if (session.history.length > 24) {
           session.history = session.history.slice(-24);
         }
+        const surface = (enrichedMemory.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT).surface;
+        emitZeroPiiTurnSignals(
+          [...parsedFoodRes.savedPillars, ...hookMerge.savedPillars],
+          parsedFoodRes.nudgeShown || hookMerge.nudgeShown,
+          surface,
+        );
         return {
           step: {
             nextState: enrichedNextState,
@@ -987,6 +1608,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
             compileMs,
             repairPasses: llmRes.repairPasses ?? 0,
           },
+          ...(llmRes.collectionHooks ? { collectionHooks: llmRes.collectionHooks } : {}),
         };
       }
 
@@ -1066,7 +1688,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
       text,
       policy,
     );
-    const enrichedLocalMemory = applyParsedHealthContextToMemory(
+    const enrichedHealthMemory = applyParsedHealthContextToMemory(
       mergeLearnedFactsIntoMemory(
         rawStep.nextState.memory,
         parsedUtterance.preferenceFacts,
@@ -1074,11 +1696,16 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
       parsedUtterance.clarifiedHealthGoalSummary,
       parsedUtterance.declinedHealthSync,
     );
+    const parsedFoodLocal = applyParsedFoodPictureToMemory(
+      enrichedHealthMemory,
+      parsedUtterance,
+      nowIso,
+    );
     const step: ChefEngineStepResult = {
       ...rawStep,
       nextState: {
         ...rawStep.nextState,
-        memory: enrichedLocalMemory,
+        memory: parsedFoodLocal.memory,
       },
     };
     const localSummary = extractBubbleSummaryFromFrames(step.frames) || "(A2UI turn)";
@@ -1097,6 +1724,12 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
     if (session.history.length > 24) {
       session.history = session.history.slice(-24);
     }
+    const localSurface = (step.nextState.memory.deviceContext ?? DEFAULT_WEB_DEVICE_CONTEXT).surface;
+    emitZeroPiiTurnSignals(
+      parsedFoodLocal.savedPillars,
+      parsedFoodLocal.nudgeShown,
+      localSurface,
+    );
     return {
       step,
       agentMode: "local-fallback",
@@ -1319,6 +1952,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         activeDirectives: currentPolicy.activeDirectives,
         fallbackUsed: result.fallbackUsed,
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
+        ...(result.collectionHooks ? { collectionHooks: result.collectionHooks } : {}),
       });
 
       for (const frame of result.step.frames) {
@@ -1363,6 +1997,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         compileMs: (result.phaseTimings.compileMs ?? 0) + fidelityMs,
       };
 
+      const foodPictureSummary = summarizeFoodPicture(memorySnapshot);
       store.recordTrace({
         traceId: trace.traceId,
         spanId: trace.spanId,
@@ -1393,6 +2028,10 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
           hardAllergens: memorySnapshot.hardAllergens,
           graduatedModules: memorySnapshot.graduatedModules,
           culinaryNoteCount: memorySnapshot.culinaryNotes.length,
+          cookbookCount: foodPictureSummary.cookbookCount,
+          blackBookCount: foodPictureSummary.blackBookCount,
+          supplyChainCount: foodPictureSummary.supplyChainCount,
+          activeNudgeCount: foodPictureSummary.activeNudgeCount,
           knownIngredients: memorySnapshot.knownIngredients.map((i) => i.name),
           ...(memorySnapshot.deviceContext
             ? { deviceContext: memorySnapshot.deviceContext }
@@ -1419,6 +2058,8 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         calibrationVersion: currentPolicy.revision,
         fallbackUsed: result.fallbackUsed,
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
+        ...(result.collectionHooks ? { collectionHooks: result.collectionHooks } : {}),
+        foodPicture: foodPictureSummary,
         memory: memorySnapshot,
       });
 

@@ -149,6 +149,94 @@ export interface ChefNote {
   readonly bullets: readonly string[];
 }
 
+export const SUPPLY_CHAIN_STATUSES = [
+  "on_hand",
+  "running_low",
+  "out",
+  "restock_needed",
+] as const;
+
+export type SupplyChainStatus = (typeof SUPPLY_CHAIN_STATUSES)[number];
+
+export const PENDING_NUDGE_KINDS = [
+  "fridge_photo",
+  "supply_restock",
+  "cookbook_save",
+  "black_book_save",
+] as const;
+
+export type PendingNudgeKind = (typeof PENDING_NUDGE_KINDS)[number];
+
+export const PENDING_NUDGE_STATUSES = [
+  "pending",
+  "snoozed",
+  "completed",
+  "dismissed",
+] as const;
+
+export type PendingNudgeStatus = (typeof PENDING_NUDGE_STATUSES)[number];
+
+export interface CookbookEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly mealSlot?: string | null;
+  readonly craftTip?: string | null;
+  readonly macroNote?: string | null;
+  readonly baseIngredients?: readonly string[];
+  readonly userTweaks?: readonly string[];
+  readonly cookedCount: number;
+  readonly lastCookedIso?: string | null;
+}
+
+export interface BlackBookEntry {
+  readonly id: string;
+  readonly restaurantName: string;
+  readonly cuisine?: string | null;
+  readonly bestDishes: readonly string[];
+  readonly vetoedDishes?: readonly string[];
+  readonly craftNote?: string | null;
+  readonly neighborhood?: string | null;
+  readonly priceTier?: string | null;
+}
+
+export interface SupplyChainEntry {
+  readonly id: string;
+  readonly itemName: string;
+  readonly status: SupplyChainStatus;
+  readonly store?: string | null;
+  readonly category?: string | null;
+  readonly updatedAtIso?: string | null;
+}
+
+export interface PendingNudge {
+  readonly id: string;
+  readonly kind: PendingNudgeKind;
+  readonly title: string;
+  readonly reason: string;
+  readonly status: PendingNudgeStatus;
+  readonly surfaceHint?: DeviceSurface | null;
+  readonly snoozedUntilIso?: string | null;
+  readonly createdAtIso?: string | null;
+}
+
+export interface FoodPictureSummary {
+  readonly totalItems: number;
+  readonly isEmpty: boolean;
+  readonly kitchenPantryCount: number;
+  readonly cookbookCount: number;
+  readonly blackBookCount: number;
+  readonly supplyChainCount: number;
+  readonly lowOrOutSupplyCount: number;
+  readonly activeNudgeCount: number;
+  readonly highlights: {
+    readonly kitchen: readonly string[];
+    readonly cookbook: readonly string[];
+    readonly blackBook: readonly string[];
+    readonly supplyChain: readonly string[];
+    readonly pendingNudges: readonly string[];
+  };
+}
+
 export interface RelationshipMemory {
   readonly learnedFacts: readonly LearnedFact[];
   readonly householdNote: string | null;
@@ -170,6 +258,10 @@ export interface RelationshipMemory {
   readonly userTurnCount: number;
   readonly lastGraduationTurn?: number | null;
   readonly deviceContext?: DeviceContext;
+  readonly cookbookEntries?: readonly CookbookEntry[];
+  readonly blackBookEntries?: readonly BlackBookEntry[];
+  readonly supplyChainEntries?: readonly SupplyChainEntry[];
+  readonly pendingNudges?: readonly PendingNudge[];
 }
 
 export interface CookStepTemplate {
@@ -250,6 +342,10 @@ export const VALID_SIGNAL_TYPES = [
   "session_abandoned",
   "turn_latency_ms",
   "wire_error",
+  "nudge_shown",
+  "nudge_acted",
+  "nudge_dismissed",
+  "food_picture_saved",
 ] as const;
 
 export type SignalType = (typeof VALID_SIGNAL_TYPES)[number];
@@ -300,6 +396,10 @@ export function createEmptyMemory(): RelationshipMemory {
     askedTopics: [],
     userTurnCount: 0,
     lastGraduationTurn: null,
+    cookbookEntries: [],
+    blackBookEntries: [],
+    supplyChainEntries: [],
+    pendingNudges: [],
   };
 }
 
@@ -361,7 +461,11 @@ export function isMemoryEmpty(memory: RelationshipMemory): boolean {
     memory.declinedOffers.length === 0 &&
     memory.vetoedVenueIds.length === 0 &&
     memory.diningPriceCapDollars === null &&
-    memory.userTurnCount === 0
+    memory.userTurnCount === 0 &&
+    (memory.cookbookEntries?.length ?? 0) === 0 &&
+    (memory.blackBookEntries?.length ?? 0) === 0 &&
+    (memory.supplyChainEntries?.length ?? 0) === 0 &&
+    (memory.pendingNudges?.length ?? 0) === 0
   );
 }
 
@@ -490,12 +594,396 @@ export function mergeDeviceContexts(
   };
 }
 
+function slugifyFoodKey(raw: string, prefix: string): string {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+  return slug ? `${prefix}_${slug}` : `${prefix}_item`;
+}
+
+function normalizeStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const clean = entry.trim().slice(0, maxLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function normalizeSupplyChainStatus(raw: unknown): SupplyChainStatus {
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if ((SUPPLY_CHAIN_STATUSES as readonly string[]).includes(clean)) {
+      return clean as SupplyChainStatus;
+    }
+    if (clean === "low" || clean === "low_stock") return "running_low";
+    if (clean === "empty" || clean === "empty_stock") return "out";
+    if (clean === "restock" || clean === "need_restock") return "restock_needed";
+    if (clean === "stocked" || clean === "in_stock") return "on_hand";
+  }
+  return "running_low";
+}
+
+export function normalizePendingNudgeKind(raw: unknown): PendingNudgeKind {
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if ((PENDING_NUDGE_KINDS as readonly string[]).includes(clean)) {
+      return clean as PendingNudgeKind;
+    }
+  }
+  return "fridge_photo";
+}
+
+export function normalizePendingNudgeStatus(raw: unknown): PendingNudgeStatus {
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if ((PENDING_NUDGE_STATUSES as readonly string[]).includes(clean)) {
+      return clean as PendingNudgeStatus;
+    }
+  }
+  return "pending";
+}
+
+function mergeUniqueStrings(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+  maxItems: number,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const s of [...(existing ?? []), ...(incoming ?? [])]) {
+    const clean = s.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function nudgeStatusRank(status: PendingNudgeStatus): number {
+  switch (status) {
+    case "completed":
+      return 4;
+    case "dismissed":
+      return 3;
+    case "snoozed":
+      return 2;
+    case "pending":
+      return 1;
+  }
+}
+
+export function upsertCookbookEntry(
+  entries: readonly CookbookEntry[] | undefined,
+  input: {
+    readonly id?: string;
+    readonly title: string;
+    readonly mealSlot?: string | null;
+    readonly craftTip?: string | null;
+    readonly macroNote?: string | null;
+    readonly baseIngredients?: readonly string[];
+    readonly userTweaks?: readonly string[];
+    readonly incrementCooked?: boolean;
+    readonly lastCookedIso?: string | null;
+  },
+): CookbookEntry[] {
+  const cleanTitle = input.title.trim().slice(0, 120);
+  if (!cleanTitle) return [...(entries ?? [])];
+  const titleKey = cleanTitle.toLowerCase();
+  const resolvedId = input.id?.trim() || slugifyFoodKey(cleanTitle, "cb");
+  const list = [...(entries ?? [])];
+  const idx = list.findIndex(
+    (e) => e.id === resolvedId || e.title.trim().toLowerCase() === titleKey,
+  );
+  const existing = idx >= 0 ? list[idx] : undefined;
+  const nextEntry: CookbookEntry = {
+    id: existing?.id ?? resolvedId,
+    title: cleanTitle,
+    mealSlot: input.mealSlot?.trim() || existing?.mealSlot || null,
+    craftTip: input.craftTip?.trim() || existing?.craftTip || null,
+    macroNote: input.macroNote?.trim() || existing?.macroNote || null,
+    baseIngredients: mergeUniqueStrings(existing?.baseIngredients, input.baseIngredients, 10),
+    userTweaks: mergeUniqueStrings(existing?.userTweaks, input.userTweaks, 6),
+    cookedCount:
+      existing !== undefined
+        ? existing.cookedCount + (input.incrementCooked === false ? 0 : 1)
+        : 1,
+    lastCookedIso: input.lastCookedIso ?? existing?.lastCookedIso ?? null,
+  };
+  if (idx >= 0) {
+    list[idx] = nextEntry;
+  } else {
+    list.push(nextEntry);
+  }
+  return list.slice(0, 40);
+}
+
+export function removeCookbookEntry(
+  entries: readonly CookbookEntry[] | undefined,
+  idOrTitle: string,
+): CookbookEntry[] {
+  const key = idOrTitle.trim().toLowerCase();
+  if (!key) return [...(entries ?? [])];
+  return (entries ?? []).filter(
+    (e) => e.id.toLowerCase() !== key && e.title.trim().toLowerCase() !== key,
+  );
+}
+
+export function upsertBlackBookEntry(
+  entries: readonly BlackBookEntry[] | undefined,
+  input: {
+    readonly id?: string;
+    readonly restaurantName: string;
+    readonly cuisine?: string | null;
+    readonly bestDishes?: readonly string[];
+    readonly vetoedDishes?: readonly string[];
+    readonly craftNote?: string | null;
+    readonly neighborhood?: string | null;
+    readonly priceTier?: string | null;
+  },
+): BlackBookEntry[] {
+  const cleanName = input.restaurantName.trim().slice(0, 120);
+  if (!cleanName) return [...(entries ?? [])];
+  const nameKey = cleanName.toLowerCase();
+  const resolvedId = input.id?.trim() || slugifyFoodKey(cleanName, "bb");
+  const list = [...(entries ?? [])];
+  const idx = list.findIndex(
+    (e) => e.id === resolvedId || e.restaurantName.trim().toLowerCase() === nameKey,
+  );
+  const existing = idx >= 0 ? list[idx] : undefined;
+  const nextEntry: BlackBookEntry = {
+    id: existing?.id ?? resolvedId,
+    restaurantName: cleanName,
+    cuisine: input.cuisine?.trim() || existing?.cuisine || null,
+    bestDishes: mergeUniqueStrings(existing?.bestDishes, input.bestDishes, 8),
+    vetoedDishes: mergeUniqueStrings(existing?.vetoedDishes, input.vetoedDishes, 6),
+    craftNote: input.craftNote?.trim() || existing?.craftNote || null,
+    neighborhood: input.neighborhood?.trim() || existing?.neighborhood || null,
+    priceTier: input.priceTier?.trim() || existing?.priceTier || null,
+  };
+  if (idx >= 0) {
+    list[idx] = nextEntry;
+  } else {
+    list.push(nextEntry);
+  }
+  return list.slice(0, 40);
+}
+
+export function removeBlackBookEntry(
+  entries: readonly BlackBookEntry[] | undefined,
+  idOrName: string,
+): BlackBookEntry[] {
+  const key = idOrName.trim().toLowerCase();
+  if (!key) return [...(entries ?? [])];
+  return (entries ?? []).filter(
+    (e) => e.id.toLowerCase() !== key && e.restaurantName.trim().toLowerCase() !== key,
+  );
+}
+
+export function upsertSupplyChainEntry(
+  entries: readonly SupplyChainEntry[] | undefined,
+  input: {
+    readonly id?: string;
+    readonly itemName: string;
+    readonly status: SupplyChainStatus;
+    readonly store?: string | null;
+    readonly category?: string | null;
+    readonly updatedAtIso?: string | null;
+  },
+): SupplyChainEntry[] {
+  const cleanName = input.itemName.trim().slice(0, 80);
+  if (!cleanName) return [...(entries ?? [])];
+  const nameKey = cleanName.toLowerCase();
+  const resolvedId = input.id?.trim() || slugifyFoodKey(cleanName, "sc");
+  const list = [...(entries ?? [])];
+  const idx = list.findIndex(
+    (e) => e.id === resolvedId || e.itemName.trim().toLowerCase() === nameKey,
+  );
+  const existing = idx >= 0 ? list[idx] : undefined;
+  const nextEntry: SupplyChainEntry = {
+    id: existing?.id ?? resolvedId,
+    itemName: cleanName,
+    status: input.status,
+    store: input.store?.trim() || existing?.store || null,
+    category: input.category?.trim() || existing?.category || null,
+    updatedAtIso: input.updatedAtIso ?? existing?.updatedAtIso ?? null,
+  };
+  if (idx >= 0) {
+    list[idx] = nextEntry;
+  } else {
+    list.push(nextEntry);
+  }
+  return list.slice(0, 50);
+}
+
+export function removeSupplyChainEntry(
+  entries: readonly SupplyChainEntry[] | undefined,
+  idOrName: string,
+): SupplyChainEntry[] {
+  const key = idOrName.trim().toLowerCase();
+  if (!key) return [...(entries ?? [])];
+  return (entries ?? []).filter(
+    (e) => e.id.toLowerCase() !== key && e.itemName.trim().toLowerCase() !== key,
+  );
+}
+
+export function upsertPendingNudge(
+  nudges: readonly PendingNudge[] | undefined,
+  input: {
+    readonly id?: string;
+    readonly kind: PendingNudgeKind;
+    readonly title: string;
+    readonly reason: string;
+    readonly status?: PendingNudgeStatus;
+    readonly surfaceHint?: DeviceSurface | null;
+    readonly snoozedUntilIso?: string | null;
+    readonly createdAtIso?: string | null;
+  },
+): { readonly nudges: PendingNudge[]; readonly added: boolean } {
+  const cleanTitle = input.title.trim().slice(0, 120);
+  const cleanReason = input.reason.trim().slice(0, 240);
+  if (!cleanTitle || !cleanReason) {
+    return { nudges: [...(nudges ?? [])], added: false };
+  }
+  const list = [...(nudges ?? [])];
+  const resolvedId = input.id?.trim() || `nudge_${input.kind}`;
+  const existingIdx = list.findIndex(
+    (n) => n.id === resolvedId || n.kind === input.kind,
+  );
+  if (existingIdx >= 0) {
+    const existing = list[existingIdx]!;
+    // Never revive a completed or dismissed nudge automatically unless explicitly re-opened
+    if (
+      (existing.status === "completed" || existing.status === "dismissed") &&
+      (input.status === undefined || input.status === "pending")
+    ) {
+      return { nudges: list, added: false };
+    }
+    const nextStatus = input.status ?? existing.status;
+    list[existingIdx] = {
+      ...existing,
+      title: cleanTitle,
+      reason: cleanReason,
+      status: nextStatus,
+      surfaceHint: input.surfaceHint ?? existing.surfaceHint ?? null,
+      snoozedUntilIso: input.snoozedUntilIso ?? existing.snoozedUntilIso ?? null,
+    };
+    return { nudges: list, added: false };
+  }
+  list.push({
+    id: resolvedId,
+    kind: input.kind,
+    title: cleanTitle,
+    reason: cleanReason,
+    status: input.status ?? "pending",
+    surfaceHint: input.surfaceHint ?? null,
+    snoozedUntilIso: input.snoozedUntilIso ?? null,
+    createdAtIso: input.createdAtIso ?? null,
+  });
+  return { nudges: list.slice(0, 12), added: true };
+}
+
+export function updatePendingNudgeStatus(
+  nudges: readonly PendingNudge[] | undefined,
+  idOrKind: string,
+  status: PendingNudgeStatus,
+  snoozedUntilIso?: string | null,
+): PendingNudge[] {
+  const key = idOrKind.trim().toLowerCase();
+  const list = [...(nudges ?? [])];
+  const idx = list.findIndex(
+    (n) =>
+      n.id.toLowerCase() === key ||
+      n.kind.toLowerCase() === key ||
+      (!key && (n.status === "pending" || n.status === "snoozed")),
+  );
+  if (idx < 0) return list;
+  const existing = list[idx]!;
+  list[idx] = {
+    ...existing,
+    status,
+    snoozedUntilIso:
+      status === "snoozed"
+        ? snoozedUntilIso ?? existing.snoozedUntilIso ?? null
+        : null,
+  };
+  return list;
+}
+
+/**
+ * Pure condensed summary of the 4-pillar Food Picture + deferred nudges (`ADR-007`).
+ * Day-1 empty by default (`isEmpty: true`, `totalItems: 0`).
+ */
+export function summarizeFoodPicture(memory: RelationshipMemory): FoodPictureSummary {
+  const activePantry = memory.knownIngredients.filter((p) => !p.used);
+  const cookbook = memory.cookbookEntries ?? [];
+  const blackBook = memory.blackBookEntries ?? [];
+  const supplyChain = memory.supplyChainEntries ?? [];
+  const nudges = memory.pendingNudges ?? [];
+
+  const lowOrOutCount = supplyChain.filter(
+    (s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed",
+  ).length;
+  const activeNudges = nudges.filter(
+    (n) => n.status === "pending" || n.status === "snoozed",
+  );
+  const totalItems =
+    activePantry.length +
+    cookbook.length +
+    blackBook.length +
+    supplyChain.length;
+
+  return {
+    totalItems,
+    isEmpty: totalItems === 0 && activeNudges.length === 0,
+    kitchenPantryCount: activePantry.length,
+    cookbookCount: cookbook.length,
+    blackBookCount: blackBook.length,
+    supplyChainCount: supplyChain.length,
+    lowOrOutSupplyCount: lowOrOutCount,
+    activeNudgeCount: activeNudges.length,
+    highlights: {
+      kitchen: activePantry.slice(0, 4).map((p) => p.name),
+      cookbook: cookbook
+        .slice(0, 4)
+        .map((c) => (c.cookedCount > 1 ? `${c.title} (${c.cookedCount}x)` : c.title)),
+      blackBook: blackBook
+        .slice(0, 4)
+        .map((b) =>
+          b.bestDishes.length > 0
+            ? `${b.restaurantName}: ${b.bestDishes[0]}`
+            : b.restaurantName,
+        ),
+      supplyChain: supplyChain
+        .slice(0, 4)
+        .map((s) => `${s.itemName} (${s.status.replace(/_/g, " ")}${s.store ? ` @ ${s.store}` : ""})`),
+      pendingNudges: activeNudges.slice(0, 3).map((n) => n.title),
+    },
+  };
+}
+
 /**
  * Pure 1:1 Web <-> Mobile RelationshipMemory union-merge (`ADR-007`).
  *
  * Preserves server-side facts, pantry items, hard allergens, culinary notes, saved spots,
- * graduated modules, and synced health state when another surface joins or sends a stale
- * client snapshot.
+ * graduated modules, 4-pillar Food Picture collections, and synced health state when another
+ * surface joins or sends a stale client snapshot.
  */
 export function mergeRelationshipMemories(
   serverMem: RelationshipMemory,
@@ -571,6 +1059,49 @@ export function mergeRelationshipMemories(
     { explicitDisconnect: options?.explicitHealthDisconnect },
   );
 
+  // Union-merge 4-pillar Food Picture collections
+  let cookbookEntries = [...(serverMem.cookbookEntries ?? [])];
+  for (const cb of clientMem.cookbookEntries ?? []) {
+    const existed = cookbookEntries.some(
+      (e) =>
+        e.id === cb.id ||
+        e.title.trim().toLowerCase() === cb.title.trim().toLowerCase(),
+    );
+    cookbookEntries = upsertCookbookEntry(cookbookEntries, {
+      ...cb,
+      incrementCooked: !existed,
+    });
+    if (existed) {
+      cookbookEntries = cookbookEntries.map((e) =>
+        e.id === cb.id || e.title.trim().toLowerCase() === cb.title.trim().toLowerCase()
+          ? { ...e, cookedCount: Math.max(e.cookedCount, cb.cookedCount) }
+          : e,
+      );
+    }
+  }
+
+  let blackBookEntries = [...(serverMem.blackBookEntries ?? [])];
+  for (const bb of clientMem.blackBookEntries ?? []) {
+    blackBookEntries = upsertBlackBookEntry(blackBookEntries, bb);
+  }
+
+  let supplyChainEntries = [...(serverMem.supplyChainEntries ?? [])];
+  for (const sc of clientMem.supplyChainEntries ?? []) {
+    supplyChainEntries = upsertSupplyChainEntry(supplyChainEntries, sc);
+  }
+
+  const nudgeByKey = new Map<string, PendingNudge>();
+  for (const n of serverMem.pendingNudges ?? []) {
+    nudgeByKey.set(n.id, n);
+  }
+  for (const n of clientMem.pendingNudges ?? []) {
+    const existing = nudgeByKey.get(n.id);
+    if (!existing || nudgeStatusRank(n.status) >= nudgeStatusRank(existing.status)) {
+      nudgeByKey.set(n.id, n);
+    }
+  }
+  const pendingNudges = Array.from(nudgeByKey.values()).slice(0, 12);
+
   return {
     learnedFacts: learnedFacts.slice(0, 40),
     householdNote: clientMem.householdNote ?? serverMem.householdNote,
@@ -594,6 +1125,10 @@ export function mergeRelationshipMemories(
       clientMem.lastGraduationTurn !== undefined && clientMem.lastGraduationTurn !== null
         ? clientMem.lastGraduationTurn
         : serverMem.lastGraduationTurn ?? null,
+    cookbookEntries,
+    blackBookEntries,
+    supplyChainEntries,
+    pendingNudges,
     ...(mergedDeviceContext ? { deviceContext: mergedDeviceContext } : {}),
   };
 }
@@ -797,6 +1332,105 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
 
   const deviceContext = normalizeDeviceContext(obj.deviceContext);
 
+  const cookbookEntries: CookbookEntry[] = Array.isArray(obj.cookbookEntries)
+    ? obj.cookbookEntries
+        .map((item): CookbookEntry | null => {
+          const rec = asRecord(item);
+          if (!rec) return null;
+          const title = asString(rec.title);
+          if (!title) return null;
+          const id = asString(rec.id) ?? slugifyFoodKey(title, "cb");
+          return {
+            id,
+            title: title.slice(0, 120),
+            mealSlot: asString(rec.mealSlot),
+            craftTip: asString(rec.craftTip),
+            macroNote: asString(rec.macroNote),
+            baseIngredients: normalizeStringList(rec.baseIngredients, 10, 60),
+            userTweaks: normalizeStringList(rec.userTweaks, 6, 120),
+            cookedCount: Math.max(1, asIntOrNull(rec.cookedCount) ?? 1),
+            lastCookedIso: asString(rec.lastCookedIso),
+          };
+        })
+        .filter((x): x is CookbookEntry => x !== null)
+        .slice(0, 40)
+    : [];
+
+  const blackBookEntries: BlackBookEntry[] = Array.isArray(obj.blackBookEntries)
+    ? obj.blackBookEntries
+        .map((item): BlackBookEntry | null => {
+          const rec = asRecord(item);
+          if (!rec) return null;
+          const restaurantName =
+            asString(rec.restaurantName) ?? asString(rec.name);
+          if (!restaurantName) return null;
+          const id = asString(rec.id) ?? slugifyFoodKey(restaurantName, "bb");
+          return {
+            id,
+            restaurantName: restaurantName.slice(0, 120),
+            cuisine: asString(rec.cuisine),
+            bestDishes: normalizeStringList(rec.bestDishes, 8, 80),
+            vetoedDishes: normalizeStringList(rec.vetoedDishes, 6, 80),
+            craftNote: asString(rec.craftNote),
+            neighborhood: asString(rec.neighborhood),
+            priceTier: asString(rec.priceTier),
+          };
+        })
+        .filter((x): x is BlackBookEntry => x !== null)
+        .slice(0, 40)
+    : [];
+
+  const supplyChainEntries: SupplyChainEntry[] = Array.isArray(obj.supplyChainEntries)
+    ? obj.supplyChainEntries
+        .map((item): SupplyChainEntry | null => {
+          const rec = asRecord(item);
+          if (!rec) return null;
+          const itemName = asString(rec.itemName) ?? asString(rec.name);
+          if (!itemName) return null;
+          const id = asString(rec.id) ?? slugifyFoodKey(itemName, "sc");
+          return {
+            id,
+            itemName: itemName.slice(0, 80),
+            status: normalizeSupplyChainStatus(rec.status),
+            store: asString(rec.store),
+            category: asString(rec.category),
+            updatedAtIso: asString(rec.updatedAtIso),
+          };
+        })
+        .filter((x): x is SupplyChainEntry => x !== null)
+        .slice(0, 50)
+    : [];
+
+  const pendingNudges: PendingNudge[] = Array.isArray(obj.pendingNudges)
+    ? obj.pendingNudges
+        .map((item): PendingNudge | null => {
+          const rec = asRecord(item);
+          if (!rec) return null;
+          const title = asString(rec.title);
+          const reason = asString(rec.reason);
+          if (!title || !reason) return null;
+          const kind = normalizePendingNudgeKind(rec.kind);
+          const id = asString(rec.id) ?? `nudge_${kind}`;
+          const rawHint = asString(rec.surfaceHint)?.toLowerCase();
+          const surfaceHint: DeviceSurface | null =
+            rawHint === "web" || rawHint === "android" || rawHint === "ios"
+              ? rawHint
+              : null;
+          return {
+            id,
+            kind,
+            title: title.slice(0, 120),
+            reason: reason.slice(0, 240),
+            status: normalizePendingNudgeStatus(rec.status),
+            surfaceHint,
+            snoozedUntilIso: asString(rec.snoozedUntilIso),
+            createdAtIso: asString(rec.createdAtIso),
+          };
+        })
+        .filter((x): x is PendingNudge => x !== null)
+        .slice(0, 12)
+    : [];
+
   return {
     learnedFacts,
     householdNote: asString(obj.householdNote),
@@ -817,6 +1451,10 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
     askedTopics,
     userTurnCount: Math.max(0, asIntOrNull(obj.userTurnCount) ?? 0),
     lastGraduationTurn: asIntOrNull(obj.lastGraduationTurn),
+    cookbookEntries,
+    blackBookEntries,
+    supplyChainEntries,
+    pendingNudges,
     ...(deviceContext ? { deviceContext } : {}),
   };
 }

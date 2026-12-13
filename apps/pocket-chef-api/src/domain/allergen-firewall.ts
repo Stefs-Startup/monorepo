@@ -299,7 +299,7 @@ function isKeywordSafelyNegated(
   mode: "prose" | "item",
 ): boolean {
   const afterImmediate = clauseLower.slice(matchEnd);
-  if (/^\s*-\s*free\b/.test(afterImmediate)) {
+  if (/^(?:\s*-\s*free\b|\s+free(?:\b|$)(?!\s+(?:samples?|range|shipping)))/.test(afterImmediate)) {
     return true;
   }
 
@@ -377,6 +377,39 @@ function isKeywordSafelyNegated(
   return false;
 }
 
+const COORDINATED_ALLERGEN_LIST_TAIL_REGEX =
+  /^(?:\s*(?:,|\/|&|\band\b|\bor\b)\s*(?:(?:and|or)\s+)?(?:tree[\s-]+nuts?|peanuts?|nuts?|dairy|milk|lactose|gluten|wheat|celiac|shellfish|eggs?|soy|sesame)){1,6}(?:\s*-\s*free|\s+free|\s+safe|\s+allerg(?:y|ies)|\s+intoleran(?:t|ce)|\s+avoided|\s+excluded|\s+filtered)\b/i;
+
+const COORDINATED_LEADING_NEGATION_REGEX =
+  /\b(?:without|avoid(?:ing)?|exclud(?:e|ing)|skip(?:ping)?|omit(?:ting)?|allergic\s+to|allerg(?:y|ies)\s+to|free\s+of|no)\s+([^.;!?\n:—–()]+)$/i;
+
+const POSITIVE_FOOD_VERB_REGEX =
+  /\b(?:try|eat|use|using|add|adding|cook|cooking|make|making|serve|serving|order|ordering|top|topping|drizzle|toss|with|instead\s+of\s+the)\b/i;
+
+function isInCoordinatedSafetyList(
+  segmentLower: string,
+  matchStart: number,
+  matchEnd: number,
+): boolean {
+  const afterInSegment = segmentLower.slice(matchEnd);
+  if (COORDINATED_ALLERGEN_LIST_TAIL_REGEX.test(afterInSegment)) {
+    return true;
+  }
+  const beforeInSegment = segmentLower.slice(0, matchStart);
+  const leading = COORDINATED_LEADING_NEGATION_REGEX.exec(beforeInSegment);
+  if (leading && leading[1]) {
+    const tailBetween = leading[1];
+    if (
+      !POSITIVE_FOOD_VERB_REGEX.test(tailBetween) &&
+      !/\b(?:problem|worries|worry|need|rush|fuss)\b/i.test(tailBetween) &&
+      tokenizeWords(tailBetween).length <= 12
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function findAllergenViolationInText(
   text: string,
   hardAllergens: readonly Allergen[],
@@ -386,29 +419,56 @@ export function findAllergenViolationInText(
     return null;
   }
 
-  // Split by clause boundaries so "No problem, try peanut noodles" does not carry "no" across the comma.
-  const clauses = text.split(/[.,;!?\n:—–()]+/);
-  for (const rawClause of clauses) {
-    const clause = rawClause.trim();
-    if (!clause) continue;
-    const clauseLower = clause.toLowerCase();
+  // Split by major sentence/punctuation boundaries first so coordinated safety lists
+  // ("peanut, tree-nut, dairy, and gluten-free") can be inspected across commas,
+  // while still splitting clauses at commas so "No problem, try peanut noodles" blocks.
+  const segments = text.split(/[.;!?\n:—–()]+/);
+  for (const rawSegment of segments) {
+    const segment = rawSegment.trim();
+    if (!segment) continue;
+    const segmentLower = segment.toLowerCase();
 
-    for (const allergen of hardAllergens) {
-      const keywords = ALLERGEN_KEYWORDS[allergen];
-      for (const kw of keywords) {
-        const pattern = new RegExp(`(?<![a-z0-9])${escapeRegex(kw)}(?![a-z0-9])`, "gi");
-        let match: RegExpExecArray | null = pattern.exec(clauseLower);
-        while (match) {
-          const start = match.index;
-          const end = start + match[0].length;
-          if (!isKeywordSafelyNegated(clauseLower, start, end, allergen, kw, mode)) {
-            return {
+    let offset = 0;
+    const commaParts = segment.split(",");
+    for (const rawClause of commaParts) {
+      const leadingSpaces = rawClause.length - rawClause.trimStart().length;
+      const clause = rawClause.trim();
+      const clauseStartInSegment = offset + leadingSpaces;
+      offset += rawClause.length + 1;
+      if (!clause) continue;
+      const clauseLower = clause.toLowerCase();
+
+      for (const allergen of hardAllergens) {
+        const keywords = ALLERGEN_KEYWORDS[allergen];
+        for (const kw of keywords) {
+          const pattern = new RegExp(`(?<![a-z0-9])${escapeRegex(kw)}(?![a-z0-9])`, "gi");
+          let match: RegExpExecArray | null = pattern.exec(clauseLower);
+          while (match) {
+            const start = match.index;
+            const end = start + match[0].length;
+            const segStart = clauseStartInSegment + start;
+            const segEnd = clauseStartInSegment + end;
+            const negatedInClause = isKeywordSafelyNegated(
+              clauseLower,
+              start,
+              end,
               allergen,
-              matchedKeyword: kw,
-              excerpt: clause.slice(0, 120),
-            };
+              kw,
+              mode,
+            );
+            const negatedInList =
+              !negatedInClause &&
+              mode === "prose" &&
+              isInCoordinatedSafetyList(segmentLower, segStart, segEnd);
+            if (!negatedInClause && !negatedInList) {
+              return {
+                allergen,
+                matchedKeyword: kw,
+                excerpt: clause.slice(0, 120),
+              };
+            }
+            match = pattern.exec(clauseLower);
           }
-          match = pattern.exec(clauseLower);
         }
       }
     }

@@ -157,6 +157,10 @@ export interface TraceMemorySummary {
   readonly hardAllergens: readonly string[];
   readonly graduatedModules: readonly string[];
   readonly culinaryNoteCount: number;
+  readonly cookbookCount?: number;
+  readonly blackBookCount?: number;
+  readonly supplyChainCount?: number;
+  readonly activeNudgeCount?: number;
   readonly knownIngredients?: readonly string[];
   readonly deviceContext?: DeviceContext;
 }
@@ -758,6 +762,18 @@ export class EvalStore {
           hardAllergens: [...input.memorySummary.hardAllergens],
           graduatedModules: [...input.memorySummary.graduatedModules],
           culinaryNoteCount: input.memorySummary.culinaryNoteCount,
+          ...(typeof input.memorySummary.cookbookCount === "number"
+            ? { cookbookCount: Math.max(0, Math.trunc(input.memorySummary.cookbookCount)) }
+            : {}),
+          ...(typeof input.memorySummary.blackBookCount === "number"
+            ? { blackBookCount: Math.max(0, Math.trunc(input.memorySummary.blackBookCount)) }
+            : {}),
+          ...(typeof input.memorySummary.supplyChainCount === "number"
+            ? { supplyChainCount: Math.max(0, Math.trunc(input.memorySummary.supplyChainCount)) }
+            : {}),
+          ...(typeof input.memorySummary.activeNudgeCount === "number"
+            ? { activeNudgeCount: Math.max(0, Math.trunc(input.memorySummary.activeNudgeCount)) }
+            : {}),
           ...(input.memorySummary.knownIngredients
             ? {
                 knownIngredients: input.memorySummary.knownIngredients
@@ -886,6 +902,18 @@ export class EvalStore {
                 "pocket_chef.learned_fact_count": learnedFactCount,
                 "pocket_chef.graduated_modules":
                   scrubbedMemorySummary.graduatedModules.join(","),
+                ...(scrubbedMemorySummary.cookbookCount !== undefined
+                  ? { "pocket_chef.food_picture.cookbook_count": scrubbedMemorySummary.cookbookCount }
+                  : {}),
+                ...(scrubbedMemorySummary.blackBookCount !== undefined
+                  ? { "pocket_chef.food_picture.black_book_count": scrubbedMemorySummary.blackBookCount }
+                  : {}),
+                ...(scrubbedMemorySummary.supplyChainCount !== undefined
+                  ? { "pocket_chef.food_picture.supply_chain_count": scrubbedMemorySummary.supplyChainCount }
+                  : {}),
+                ...(scrubbedMemorySummary.activeNudgeCount !== undefined
+                  ? { "pocket_chef.food_picture.active_nudge_count": scrubbedMemorySummary.activeNudgeCount }
+                  : {}),
               }
             : {}),
           ...(sanitizedPhaseTimings?.nlParseMs !== undefined
