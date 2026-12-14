@@ -34,6 +34,7 @@ import {
   detectUnverifiedPerishableAssumptions,
   getRegionalKitchenPreload,
 } from "./pantry-likelihood.js";
+import { generateProgressiveCookbook } from "./cookbook-generator.js";
 import {
   IDEAL_PERSONAS,
   IDEAL_PERSONA_IDS,
@@ -1033,5 +1034,47 @@ describe("Household Pantry Likelihood Model, Ideal Personas, Device Sync, Trunca
     const prompt = buildSystemPromptWithCalibration(mem, createDefaultBehaviorPolicy(), "turn_2");
     assert.ok(prompt.includes("ASSUMED LOCATION BASELINE (US)"));
     assert.ok(prompt.includes("USER MARKED NOT IN KITCHEN (NEVER suggest these): [Ketchup, Mayonnaise]"));
+  });
+
+  it("generates a progressive Cookbook from confirmed items, aims, and probability with allergen safety", () => {
+    // Day 1 blank slate -> Level 1 Effortless Anchors only
+    const day1 = generateProgressiveCookbook(createEmptyMemory());
+    assert.equal(day1.currentMasteryLevel, 1);
+    assert.ok(day1.recipes.length >= 4);
+    assert.ok(day1.recipes.every((r) => r.level === 1));
+
+    // Confirming 18+ staples unlocks Level 3 Chef Craft & marks fully confirmed builds 100% On Hand
+    const stockedMem = normalizeRelationshipMemory({
+      ...createEmptyMemory(),
+      focusStyle: "High-protein lean bulk",
+      knownIngredients: [
+        "Eggs", "Butter", "Bread", "Salt", "Black Pepper", "Chicken", "Baby Spinach",
+        "Broccoli", "Yogurt", "Carrots", "Turkey Bacon", "Mustard", "Soy Sauce",
+        "Cheese", "Milk", "Garlic Powder", "Rice", "Olive Oil", "Pasta",
+      ].map((name, idx) => ({ id: `ing_${idx}`, name, note: "Confirmed", used: false })),
+    });
+    const advanced = generateProgressiveCookbook(stockedMem);
+    assert.equal(advanced.currentMasteryLevel, 3);
+    assert.ok(advanced.activeAims.includes("protein"));
+    assert.ok(advanced.recipes.some((r) => r.level === 3));
+    assert.ok(advanced.recipes.some((r) => r.allConfirmedOnHand && r.availabilityPct === 100));
+
+    // Allergen & dismissed filtering strictly enforced
+    const allergenMem = normalizeRelationshipMemory({
+      ...stockedMem,
+      hardAllergens: ["DAIRY", "PEANUT"],
+      dismissedLikelihoodKeys: ["eggs"],
+    });
+    const safeBook = generateProgressiveCookbook(allergenMem);
+    assert.equal(
+      safeBook.recipes.some((r) => r.confirmedIngredients.includes("Eggs")),
+      false,
+      "Dismissed required ingredient must exclude recipe",
+    );
+    assert.equal(
+      safeBook.recipes.some((r) => r.title.toLowerCase().includes("peanut") || r.title.toLowerCase().includes("butter")),
+      false,
+      "Allergen recipes must be strictly excluded",
+    );
   });
 });

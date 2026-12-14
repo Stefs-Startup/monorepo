@@ -28,6 +28,7 @@ import type { ChefCollectionHooksSpec } from "./domain/chef-turn-compiler.js";
 import {
   DEFAULT_WEB_DEVICE_CONTEXT,
   createDefaultBehaviorPolicy,
+  createEmptyMemory,
   isMemoryEmpty,
   mergeDeviceContexts,
   mergeRelationshipMemories,
@@ -64,6 +65,7 @@ import {
   US_KITCHEN_LIKELIHOOD_PRELOAD,
   getRegionalKitchenPreload,
 } from "./domain/pantry-likelihood.js";
+import { generateProgressiveCookbook } from "./domain/cookbook-generator.js";
 import {
   EvalStore,
   EvalValidationError,
@@ -2276,6 +2278,23 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         sendJson(res, 200, preload, { traceparent: trace.traceparent });
         store.recordRequestMetric({
           route: "/api/v1/kitchen/preload",
+          method,
+          statusCode: 200,
+          durationMs: Date.now() - reqStart,
+          traceId: trace.traceId,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/cookbook/generated") {
+        const sid = url.searchParams.get("sessionId");
+        const sessionMem = sid
+          ? sessions.get(sid)?.engineState.memory ?? createEmptyMemory()
+          : createEmptyMemory();
+        const generated = generateProgressiveCookbook(sessionMem);
+        sendJson(res, 200, generated, { traceparent: trace.traceparent });
+        store.recordRequestMetric({
+          route: "/api/v1/cookbook/generated",
           method,
           statusCode: 200,
           durationMs: Date.now() - reqStart,

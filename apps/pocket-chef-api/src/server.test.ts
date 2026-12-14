@@ -2287,6 +2287,17 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       assert.ok(webHtml.includes("wb-live-brief"));
       assert.ok(webHtml.includes("ZERO SILENT ASSUMPTIONS"));
       assert.ok(webHtml.includes("Bridging the Gap"));
+      assert.ok(webHtml.includes("COOKBOOK_RECIPE_CATALOG"));
+      assert.ok(webHtml.includes("Generated For Your Kitchen & Aims"));
+
+      const genCbRes = await fetch(`${baseUrl}/api/v1/cookbook/generated`);
+      assert.equal(genCbRes.status, 200);
+      const genCb = (await genCbRes.json()) as {
+        currentMasteryLevel: number;
+        recipes: Array<{ title: string; level: number }>;
+      };
+      assert.equal(genCb.currentMasteryLevel, 1);
+      assert.ok(genCb.recipes.length >= 4);
 
       // Start session and test direct confirm / dismiss / restore actions
       const sessionId = `kitchen-preload-${Date.now()}`;

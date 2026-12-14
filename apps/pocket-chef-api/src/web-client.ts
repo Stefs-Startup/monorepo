@@ -9,6 +9,7 @@ import {
   buildDatadogDeepLinks,
   type OtlpExportStatus,
 } from "@cmp/observability";
+import { COOKBOOK_RECIPE_CATALOG } from "./domain/cookbook-generator.js";
 import { getRegionalKitchenPreload } from "./domain/pantry-likelihood.js";
 import type { DatadogTelemetryStatus } from "./eval-store.js";
 
@@ -1914,6 +1915,7 @@ export function renderPocketChefWebClientHtml(
     (function () {
       const DD_CONFIG = ${ddClientBootstrap};
       const REGIONAL_KITCHEN_PRELOAD = ${safeJsonForScript(getRegionalKitchenPreload("US"))};
+      const COOKBOOK_RECIPE_CATALOG = ${safeJsonForScript(COOKBOOK_RECIPE_CATALOG)};
       const SURFACE_PRESETS = {
         web: { surface: "web", supportsCamera: false, healthPlatform: "none" },
         android: { surface: "android", supportsCamera: true, healthPlatform: "health_connect" },
@@ -2871,6 +2873,134 @@ export function renderPocketChefWebClientHtml(
         return stack;
       }
 
+      function computeClientProgressiveCookbook(m) {
+        const mem = m || {};
+        const hardAllergens = new Set(Array.isArray(mem.hardAllergens) ? mem.hardAllergens : []);
+        const dismissedKeys = new Set(
+          (Array.isArray(mem.dismissedLikelihoodKeys) ? mem.dismissedLikelihoodKeys : []).map((k) => String(k || "").toLowerCase()),
+        );
+        const confirmed = (Array.isArray(mem.knownIngredients) ? mem.knownIngredients : []).filter((p) => !p.used);
+        const confirmedTokens = new Set();
+        for (const p of confirmed) {
+          if (p.name) confirmedTokens.add(normalizePreloadToken(p.name));
+          if (p.id) {
+            confirmedTokens.add(normalizePreloadToken(String(p.id).replace(/^ing_/, "").replace(/_/g, " ")));
+            confirmedTokens.add(String(p.id).replace(/^ing_/, "").toLowerCase());
+          }
+        }
+
+        const preloadByKey = new Map();
+        const confirmedKeys = new Set();
+        for (const item of (REGIONAL_KITCHEN_PRELOAD.items || [])) {
+          const lk = String(item.key || "").toLowerCase();
+          preloadByKey.set(lk, item);
+          const candidates = [
+            lk,
+            normalizePreloadToken(lk.replace(/_/g, " ")),
+            normalizePreloadToken(item.displayName),
+            ...(Array.isArray(item.matchAliases) ? item.matchAliases.map(normalizePreloadToken) : []),
+          ].filter(Boolean);
+          for (const tok of confirmedTokens) {
+            if (candidates.includes(tok)) {
+              confirmedKeys.add(lk);
+              break;
+            }
+          }
+        }
+
+        const facts = Array.isArray(mem.learnedFacts) ? mem.learnedFacts : [];
+        const corpus = [
+          mem.focusStyle || "",
+          (mem.deviceContext && mem.deviceContext.healthGoalSummary) || "",
+          ...facts.map((f) => String(f.summary || "")),
+        ].join(" ").toLowerCase();
+        const aims = new Set();
+        if (/protein|lean|bulk|muscle|workout|macro/.test(corpus)) aims.add("protein");
+        if (/energy|3 pm|crash|steady|focus|breakfast/.test(corpus)) aims.add("energy");
+        if (/quick|fast|lazy|simple|5-min|10-min|busy|low-effort|one pan/.test(corpus)) aims.add("quick");
+        if (/fiber|greens|veggie|satiety|blood sugar/.test(corpus)) aims.add("fiber");
+        if (/sleep|magnesium|vitamin d|late-night|wind-down|light/.test(corpus)) aims.add("sleep");
+        if (/comfort|cozy|warm/.test(corpus)) aims.add("comfort");
+        if (/learn|technique|craft|sear|sauce|crisp|skill/.test(corpus)) aims.add("craft");
+        if (aims.size === 0) {
+          aims.add("quick");
+          aims.add("protein");
+          aims.add("energy");
+        }
+
+        const cookbookArr = Array.isArray(mem.cookbookEntries) ? mem.cookbookEntries : [];
+        const totalCooked = cookbookArr.reduce((acc, e) => acc + Math.max(1, Number(e.cookedCount) || 1), 0);
+        const notesCount = Array.isArray(mem.culinaryNotes) ? mem.culinaryNotes.length : 0;
+        const turns = Number(mem.userTurnCount) || 0;
+
+        let currentMasteryLevel = 1;
+        if (confirmed.length >= 18 || totalCooked >= 3 || turns >= 6 || notesCount >= 2) currentMasteryLevel = 3;
+        else if (confirmed.length >= 8 || totalCooked >= 1 || turns >= 3) currentMasteryLevel = 2;
+
+        const levelLabels = {
+          1: "Level 1 · Effortless Anchors",
+          2: "Level 2 · Technique Upgrades",
+          3: "Level 3 · Chef Craft",
+        };
+        const nextUnlockHint =
+          currentMasteryLevel === 1
+            ? "Confirm 8+ kitchen staples or log 1 cooked build to unlock Level 2 Technique Upgrades."
+            : currentMasteryLevel === 2
+              ? "Confirm 18+ staples or cook 3 builds to unlock Level 3 Chef Craft."
+              : "All 3 mastery tiers unlocked — Cookbook now blends effortless anchors with advanced chef craft.";
+
+        const scored = [];
+        for (const tpl of (COOKBOOK_RECIPE_CATALOG || [])) {
+          if (Array.isArray(tpl.allergens) && tpl.allergens.some((a) => hardAllergens.has(a))) continue;
+          const confirmedList = [];
+          const probableList = [];
+          let jointProb = 1;
+          let hasDismissed = false;
+          for (const reqKey of (tpl.requiredKeys || [])) {
+            const lk = String(reqKey || "").toLowerCase();
+            const cat = preloadByKey.get(lk);
+            const label = cat ? cat.displayName : lk.replace(/_/g, " ");
+            if (dismissedKeys.has(lk)) {
+              hasDismissed = true;
+              break;
+            } else if (confirmedKeys.has(lk)) {
+              confirmedList.push(label);
+            } else {
+              probableList.push(label);
+              jointProb *= ((cat && cat.likelihoodPct) || 55) / 100;
+            }
+          }
+          if (hasDismissed) continue;
+          const availabilityPct = Math.round(jointProb * 100);
+          const allConfirmedOnHand = probableList.length === 0;
+          const matchedAims = (tpl.aimTags || []).filter((t) => aims.has(t));
+          const masteryBonus = tpl.level <= currentMasteryLevel ? 18 + tpl.level * 3 : -15;
+          const score = Math.round(availabilityPct * 0.65 + (allConfirmedOnHand ? 22 : 0) + matchedAims.length * 10 + masteryBonus);
+          if (tpl.level <= currentMasteryLevel) {
+            scored.push({
+              ...tpl,
+              levelLabel: levelLabels[tpl.level] || levelLabels[1],
+              confirmedIngredients: confirmedList,
+              probableIngredients: probableList,
+              availabilityPct,
+              allConfirmedOnHand,
+              matchedAims,
+              score,
+            });
+          }
+        }
+        scored.sort((a, b) => b.score - a.score || b.availabilityPct - a.availabilityPct);
+        const totalReadyNow = scored.filter((r) => r.allConfirmedOnHand || r.availabilityPct >= 50).length;
+        return {
+          currentMasteryLevel,
+          masteryLabel: levelLabels[currentMasteryLevel],
+          nextUnlockHint,
+          activeAims: Array.from(aims),
+          totalReadyNow,
+          recipes: scored,
+        };
+      }
+
       function deriveLiveTheme(m, facts, replyText) {
         const corpus = [
           m.focusStyle || "",
@@ -2904,11 +3034,12 @@ export function renderPocketChefWebClientHtml(
         const facts = Array.isArray(m.learnedFacts) ? m.learnedFacts : [];
         const nudges = Array.isArray(m.pendingNudges) ? m.pendingNudges : [];
         const activePreload = getClientActivePreload(m);
+        const generatedCookbook = computeClientProgressiveCookbook(m);
         const kitchenCount = pantry.length + notes.length;
         const lowSupplyCount = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed").length;
 
         elKbCountKitchen.textContent = kitchenCount > 0 ? String(kitchenCount) : "~" + activePreload.fridgeItems.length + " " + activePreload.regionCode;
-        elKbCountCookbook.textContent = String(cookbook.length);
+        elKbCountCookbook.textContent = cookbook.length > 0 ? String(cookbook.length) : "~" + generatedCookbook.totalReadyNow;
         elKbCountBlackbook.textContent = String(blackBook.length);
         elKbCountSupply.textContent = lowSupplyCount > 0 ? lowSupplyCount + " low" : String(supply.length);
         elKbCountSupply.className = "kb-count" + (lowSupplyCount > 0 ? " warn" : "");
@@ -3391,19 +3522,30 @@ export function renderPocketChefWebClientHtml(
         }
 
         if (view === "cookbook") {
-          elWbKicker.textContent = "KNOWLEDGE BASE · 02 COOKBOOK";
+          elWbKicker.textContent = "KNOWLEDGE BASE · 02 PROGRESSIVE COOKBOOK";
           elWbTitle.textContent = "Your Personal Cookbook";
-          elWbSubtitle.textContent = "Dishes, macro anchors, and tweaks harvested naturally from our talks — or hit I'm Feeling Lucky.";
-          const cbCard = el("div", "wb-card wide");
+          elWbSubtitle.textContent = "Generated live from what's on hand, US probability, and your aims — unlocking deeper chef craft as we go.";
+
+          // 1. Mastery Progression & I'm Feeling Lucky Header Card
+          const topCard = el("div", "wb-card wide");
+          const mh = el("div", "wb-card-head");
+          mh.appendChild(el("span", "wb-card-kicker cyan", generatedCookbook.masteryLabel));
+          mh.appendChild(el("span", "kb-util-mono", generatedCookbook.totalReadyNow + " ready now · L" + generatedCookbook.currentMasteryLevel + "/3"));
+          topCard.appendChild(mh);
           const luckyBar = el("div", "wb-lucky-bar");
-          luckyBar.appendChild(el("h3", "wb-card-title", cookbook.length > 0 ? cookbook.length + " Saved Builds" : "Cookbook Builds Automatically"));
+          luckyBar.appendChild(el("h3", "wb-card-title", "Generated For Your Kitchen & Aims"));
           const luckyBtn = el("button", "btn-primary", "I'm Feeling Lucky");
           luckyBtn.id = "btn-cookbook-lucky";
           luckyBtn.type = "button";
           luckyBtn.addEventListener("click", () => {
             if (cookbook.length > 0) {
               const pick = cookbook[Math.floor(Math.random() * cookbook.length)];
-              const msg = "I'm feeling lucky from my Cookbook — let's make or remix '" + pick.title + "' with what I likely have around right now, plus one sharp technique note to level up my intuition.";
+              const msg = "I'm feeling lucky from my Cookbook — let's make or remix '" + pick.title + "' with what I have around right now, plus one sharp technique note to level up my intuition.";
+              void streamTurn({ inputType: "message", text: msg }, "I'm Feeling Lucky: " + pick.title);
+            } else if (generatedCookbook.recipes.length > 0) {
+              const topPool = generatedCookbook.recipes.slice(0, Math.min(6, generatedCookbook.recipes.length));
+              const pick = topPool[Math.floor(Math.random() * topPool.length)];
+              const msg = "I'm feeling lucky — walk me through '" + pick.title + "' (" + pick.levelLabel + ") using what's in my kitchen right now, and teach me the key technique edge.";
               void streamTurn({ inputType: "message", text: msg }, "I'm Feeling Lucky: " + pick.title);
             } else {
               const msg = "I'm feeling lucky — surprise me with one fast, dead-simple meal using what's confirmed or likely in my US kitchen right now, tuned to what you know about me plus one craft tip worth learning.";
@@ -3411,9 +3553,70 @@ export function renderPocketChefWebClientHtml(
             }
           });
           luckyBar.appendChild(luckyBtn);
-          cbCard.appendChild(luckyBar);
+          topCard.appendChild(luckyBar);
+          topCard.appendChild(el("p", "wb-card-copy", generatedCookbook.nextUnlockHint + " Active aims: " + generatedCookbook.activeAims.join(" · ") + "."));
+          elWhiteboardStage.appendChild(topCard);
+
+          // 2. Generated Progressive Recipes Grouped by Mastery Level (highest unlocked level visible!)
+          const levelsToShow = [1, 2, 3].filter((lv) => lv <= generatedCookbook.currentMasteryLevel);
+          const savedTitlesLower = new Set(cookbook.map((c) => String(c.title || "").trim().toLowerCase()));
+          for (const lv of levelsToShow) {
+            const levelRecipes = generatedCookbook.recipes.filter((r) => r.level === lv).slice(0, 6);
+            if (!levelRecipes.length) continue;
+            const lvCard = el("div", "wb-card wide");
+            const lvh = el("div", "wb-card-head");
+            lvh.appendChild(el("span", "wb-card-kicker " + (lv === 1 ? "sage" : lv === 2 ? "cyan" : ""), levelRecipes[0].levelLabel));
+            lvh.appendChild(el("span", "kb-util-mono", levelRecipes.length + " matched"));
+            lvCard.appendChild(lvh);
+            for (const rec of levelRecipes) {
+              const row = el("div", "fp-entry");
+              const head = el("div", "wb-lucky-bar");
+              head.appendChild(el("strong", "", rec.title));
+              const badgeText = rec.allConfirmedOnHand
+                ? "100% On Hand · " + rec.prepMinutes + "m"
+                : "~" + rec.availabilityPct + "% Likely · " + rec.prepMinutes + "m";
+              head.appendChild(el("span", "kb-util-mono", badgeText));
+              row.appendChild(head);
+              row.appendChild(el("div", "wb-card-copy", rec.mealSlot.toUpperCase() + " · " + rec.macroNote + " — " + rec.craftTip));
+              const ingSummary = [
+                rec.confirmedIngredients.length > 0 ? "On hand: " + rec.confirmedIngredients.join(", ") : "",
+                rec.probableIngredients.length > 0 ? "Likely US: " + rec.probableIngredients.join(", ") : "",
+              ].filter(Boolean).join(" · ");
+              if (ingSummary) row.appendChild(el("div", "kb-util-mono", ingSummary));
+              const acts = el("div", "fp-entry-actions");
+              const cookNowBtn = el("button", "fp-mini-btn active", "Cook With Chef →");
+              cookNowBtn.type = "button";
+              cookNowBtn.addEventListener("click", () => {
+                const msg = "Let's make '" + rec.title + "' (" + rec.levelLabel + ") using what I have on hand. Guide me cleanly and highlight the key craft move.";
+                void streamTurn({ inputType: "message", text: msg }, "Cook: " + rec.title);
+              });
+              acts.appendChild(cookNowBtn);
+              const isPinned = savedTitlesLower.has(rec.title.toLowerCase());
+              const pinBtn = el("button", "fp-mini-btn", isPinned ? "Pinned ✓" : "+ Pin to Saved");
+              pinBtn.type = "button";
+              pinBtn.disabled = isPinned;
+              pinBtn.addEventListener("click", () => {
+                sendAction(
+                  currentTurnId(),
+                  "kb_cookbook_pin",
+                  "food_picture.save_cookbook",
+                  { title: rec.title, mealSlot: rec.mealSlot, macroNote: rec.macroNote, craftTip: rec.craftTip },
+                  null,
+                  { silent: true },
+                );
+              });
+              acts.appendChild(pinBtn);
+              row.appendChild(acts);
+              lvCard.appendChild(row);
+            }
+            elWhiteboardStage.appendChild(lvCard);
+          }
+
+          // 3. Pinned / Cooked Builds Card (plus demoted manual form)
+          const cbCard = el("div", "wb-card wide");
+          cbCard.appendChild(el("h3", "wb-card-title", cookbook.length > 0 ? "Pinned & Cooked Builds (" + cookbook.length + ")" : "Pinned Favorites"));
           if (cookbook.length === 0) {
-            cbCard.appendChild(el("p", "wb-card-copy", "Zero typing required — recipes you actually like in chat land here automatically, or tap I'm Feeling Lucky to get an instant pick."));
+            cbCard.appendChild(el("p", "wb-card-copy", "Pin any generated build above or save a recipe Chef nails in chat — logging +1 Cooked unlocks more advanced levels faster."));
           } else {
             for (const entry of cookbook) {
               const row = el("div", "fp-entry");
@@ -3423,10 +3626,10 @@ export function renderPocketChefWebClientHtml(
               const acts = el("div", "fp-entry-actions");
               const cookBtn = el("button", "fp-mini-btn", "+1 Cooked");
               cookBtn.type = "button";
-              cookBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, incrementCooked: true }, null));
+              cookBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, incrementCooked: true }, null, { silent: true }));
               const rmBtn = el("button", "fp-mini-btn danger", "Remove");
               rmBtn.type = "button";
-              rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, remove: true }, null));
+              rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, remove: true }, null, { silent: true }));
               acts.appendChild(cookBtn);
               acts.appendChild(rmBtn);
               row.appendChild(acts);
@@ -3444,7 +3647,7 @@ export function renderPocketChefWebClientHtml(
           addForm.addEventListener("submit", (e) => {
             e.preventDefault();
             if (!titleIn.value.trim()) return;
-            sendAction(currentTurnId(), "kb_cookbook_add", "food_picture.save_cookbook", { title: titleIn.value.trim() }, null);
+            sendAction(currentTurnId(), "kb_cookbook_add", "food_picture.save_cookbook", { title: titleIn.value.trim() }, null, { silent: true });
             titleIn.value = "";
           });
           cbCard.appendChild(wrapManualFallback(addForm, "+ Add a build manually"));
