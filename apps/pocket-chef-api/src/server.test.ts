@@ -2284,6 +2284,9 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       assert.ok(webHtml.includes("I'm Feeling Lucky"));
       assert.ok(webHtml.includes("wb-manual-fallback"));
       assert.ok(webHtml.includes("One-Click Groceries"));
+      assert.ok(webHtml.includes("wb-live-brief"));
+      assert.ok(webHtml.includes("ZERO SILENT ASSUMPTIONS"));
+      assert.ok(webHtml.includes("Bridging the Gap"));
 
       // Start session and test direct confirm / dismiss / restore actions
       const sessionId = `kitchen-preload-${Date.now()}`;

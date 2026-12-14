@@ -629,6 +629,45 @@ export function renderPocketChefWebClientHtml(
     .wb-manual-fallback summary::-webkit-details-marker { display: none; }
     .wb-manual-fallback summary:hover { color: var(--muted); text-decoration: underline; }
     .wb-manual-fallback[open] summary { color: var(--ink); margin-bottom: 0.35rem; }
+    @keyframes wbPulseIn {
+      0% { opacity: 0.55; transform: translateY(4px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    .wb-card-live {
+      border-color: var(--accent);
+      background: linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
+      animation: wbPulseIn 0.24s ease-out;
+    }
+    .wb-fact-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.24rem 0.42rem 0.24rem 0.65rem;
+      font-size: 0.77rem;
+      color: var(--ink);
+    }
+    .wb-fact-x {
+      border: none;
+      background: transparent;
+      color: var(--faint);
+      cursor: pointer;
+      font-size: 0.78rem;
+      line-height: 1;
+      padding: 0.1rem 0.24rem;
+      border-radius: 999px;
+    }
+    .wb-fact-x:hover { color: var(--err-ink); background: var(--err-soft); }
+    .wb-sub-section {
+      display: flex;
+      flex-direction: column;
+      gap: 0.38rem;
+      margin-top: 0.45rem;
+      padding-top: 0.55rem;
+      border-top: 1px dashed var(--border);
+    }
     .wb-prompt-list {
       display: flex;
       flex-direction: column;
@@ -1964,6 +2003,7 @@ export function renderPocketChefWebClientHtml(
         sessionId: localStorage.getItem("pocket_chef_session_id") || crypto.randomUUID(),
         activeTab: "chef",
         kbView: "whiteboard",
+        lastBoardSignature: "",
         voiceFocusOpen: false,
         voiceTheme: "linen",
         ttsEnabled: false,
@@ -2723,6 +2763,129 @@ export function renderPocketChefWebClientHtml(
         return wrap;
       }
 
+      const INITIAL_MOMENT_LENSES = [
+        { label: "Morning / Breakfast", prompt: "I'm figuring out breakfast right now — before assuming what's in my kitchen, ask me what I'm aiming for or what's handy." },
+        { label: "Quick Lunch", prompt: "Need a quick lunch idea — keep it realistic and check what I actually have or feel like before pitching a full menu." },
+        { label: "Tonight's Dinner", prompt: "Thinking about dinner tonight — let's decide whether to cook from what's around or grab something good." },
+        { label: "Late-Night / Wind-Down", prompt: "Looking for a light late-night bite or wind-down routine that supports good sleep without heavy digestion." },
+        { label: "Takeout / Black Book", prompt: "I'm leaning toward takeout — help me pick something that actually travels well and fits how I feel right now." },
+      ];
+
+      function extractLatestTurnSnapshot() {
+        for (let i = state.turnOrder.length - 1; i >= 0; i -= 1) {
+          const sid = state.turnOrder[i];
+          if (!sid || sid === "my_kitchen") continue;
+          const surface = state.surfaces[sid];
+          if (!surface || !surface.componentsById) continue;
+          const comps = Object.values(surface.componentsById);
+          const bubble = comps.find((c) => c && c.component === "ChefBubble");
+          if (!bubble) continue;
+          const replyText = String(resolveProp(surface, bubble.text) || "").trim();
+          const rawInsights = resolveProp(surface, bubble.insights);
+          const why = resolveProp(surface, bubble.whyThisFits);
+          const insights = [];
+          const seen = new Set();
+          if (Array.isArray(rawInsights)) {
+            for (const item of rawInsights) {
+              if (!item || typeof item !== "object") continue;
+              const kind = CHEF_INSIGHT_META[item.kind] ? item.kind : "why_it_fits";
+              const body = typeof item.body === "string" ? item.body.trim() : "";
+              if (!body) continue;
+              const title = (typeof item.title === "string" && item.title.trim())
+                ? item.title.trim()
+                : CHEF_INSIGHT_META[kind].defaultTitle;
+              const dk = kind + "::" + title.toLowerCase();
+              if (seen.has(dk)) continue;
+              seen.add(dk);
+              const bullets = Array.isArray(item.bullets)
+                ? item.bullets.map((b) => String(b || "").trim()).filter(Boolean)
+                : [];
+              insights.push({ kind, title, body, bullets });
+            }
+          }
+          if (why && typeof why === "string" && why.trim() && !insights.some((x) => x.kind === "why_it_fits")) {
+            insights.unshift({
+              kind: "why_it_fits",
+              title: CHEF_INSIGHT_META.why_it_fits.defaultTitle,
+              body: why.trim(),
+              bullets: [],
+            });
+          }
+          return { turnId: sid, replyText, insights };
+        }
+        return { turnId: null, replyText: "", insights: [] };
+      }
+
+      function buildWhiteboardInsightCards(insights, turnId) {
+        const stack = el("div", "chef-insights");
+        stack.setAttribute("aria-label", "Live Chef insights on Whiteboard");
+        insights.forEach((ins, idx) => {
+          const meta = CHEF_INSIGHT_META[ins.kind] || CHEF_INSIGHT_META.why_it_fits;
+          const det = document.createElement("details");
+          det.className = "chef-insight";
+          det.dataset.kind = ins.kind;
+          if (idx === 0) det.open = true;
+
+          const sum = document.createElement("summary");
+          sum.className = "chef-insight-summary";
+          const lead = el("span", "chef-insight-lead");
+          const iconSpan = el("span", "chef-insight-icon", meta.icon);
+          iconSpan.setAttribute("aria-hidden", "true");
+          lead.appendChild(iconSpan);
+          lead.appendChild(el("span", "chef-insight-title", ins.title));
+          const trail = el("span", "chef-insight-trail");
+          trail.appendChild(el("span", "chef-insight-badge", meta.badge));
+          const chev = el("span", "chef-insight-chevron", "▸");
+          chev.setAttribute("aria-hidden", "true");
+          trail.appendChild(chev);
+          sum.appendChild(lead);
+          sum.appendChild(trail);
+          det.appendChild(sum);
+
+          const content = el("div", "chef-insight-content");
+          content.appendChild(el("div", "chef-insight-body", ins.body));
+          if (ins.bullets && ins.bullets.length > 0) {
+            const ul = el("ul", "chef-insight-bullets");
+            for (const b of ins.bullets) ul.appendChild(el("li", "", b));
+            content.appendChild(ul);
+          }
+          det.appendChild(content);
+          det.addEventListener("toggle", () => {
+            if (det.open && turnId) {
+              emitUiSignal("reply_chip_tapped", turnId, ins.title, {
+                event: "insight_expanded",
+                insight_kind: ins.kind,
+                source: "whiteboard",
+              });
+            }
+          });
+          stack.appendChild(det);
+        });
+        return stack;
+      }
+
+      function deriveLiveTheme(m, facts, replyText) {
+        const corpus = [
+          m.focusStyle || "",
+          (m.deviceContext && m.deviceContext.healthGoalSummary) || "",
+          replyText || "",
+          ...facts.map((f) => String(f.summary || "")),
+        ].join(" ");
+        if (/sleep|magnesium|vitamin d|late-night|late night|wind-down|bedtime|nocturnal/i.test(corpus)) {
+          return { title: "Evening Wind-Down & Recovery", dialLabel: "Sleep & Recovery", dialPct: 0.82, dialSub: "Light, steady evening fuel" };
+        }
+        if (/protein|lean|bulk|macro|workout|breakfast/i.test(corpus)) {
+          return { title: m.focusStyle || "Breakfast & Macro Dial-In", dialLabel: "Protein & Macros", dialPct: 0.84, dialSub: "Protein + fiber + fat balance" };
+        }
+        if (/takeout|delivery|restaurant|order out|pho|sushi|thai|tacos/i.test(corpus)) {
+          return { title: "Takeout & Black Book Craft", dialLabel: "Takeout Craft", dialPct: 0.8, dialSub: "Crisp delivery physics" };
+        }
+        if (m.focusStyle) {
+          return { title: m.focusStyle, dialLabel: "Active Focus", dialPct: 0.78, dialSub: "Shaped around your chat" };
+        }
+        return { title: "Live Conversation Sketch", dialLabel: "Chef Alignment", dialPct: 0.72, dialSub: "Adapting as you share" };
+      }
+
       function renderWhiteboardStage() {
         if (!elWhiteboardStage) return;
         const m = state.memory || {};
@@ -2752,39 +2915,165 @@ export function renderPocketChefWebClientHtml(
         const view = state.kbView;
 
         if (view === "whiteboard") {
-          elWbKicker.textContent = "CHEF'S WHITEBOARD · CREATIVE DISCOVERY & LIVING FOOD PICTURE";
-          const hasGoal = Boolean(m.focusStyle || (m.deviceContext && m.deviceContext.healthGoalSummary) || facts.length > 0);
-          elWbTitle.textContent = hasGoal && m.focusStyle ? m.focusStyle : "Your Kitchen Notebook";
-          elWbSubtitle.textContent = hasGoal
-            ? "Sketched live around what we know — tweak anything here or tell Chef in chat."
-            : "Preloaded with likely US fridge staples, plus habits to leave behind and skills to learn.";
-          elKbWbBadge.textContent = hasGoal ? "tailored" : "live";
+          const latestTurn = extractLatestTurnSnapshot();
+          const hasChatActivity = (m.userTurnCount || 0) > 0 || facts.length > 0 || latestTurn.insights.length > 0;
+          const liveTheme = deriveLiveTheme(m, facts, latestTurn.replyText);
+          const isEarlyMolding = (m.userTurnCount || 0) <= 3;
+          const boardSignature = [
+            liveTheme.title,
+            facts.map((f) => f.id).join(","),
+            pantry.map((p) => p.name).join(","),
+            cookbook.length,
+            blackBook.length,
+            lowSupplyCount,
+            latestTurn.insights.map((i) => i.title).join("|"),
+          ].join("::");
+          const substantiveChange = boardSignature !== state.lastBoardSignature;
+          const shouldAnimateMorph = substantiveChange && (isEarlyMolding || Boolean(state.lastBoardSignature));
+          if (substantiveChange) state.lastBoardSignature = boardSignature;
 
-          // If health / lean-bulk / protein goal surfaced, show 3 approachable radial sketch dials
-          const macroSignal = facts.some((f) => /protein|lean|bulk|macro|energy|breakfast|healthy/i.test(String(f.summary || ""))) ||
-            /protein|lean|bulk|macro|energy/i.test(String((m.deviceContext && m.deviceContext.healthGoalSummary) || ""));
-          if (macroSignal) {
+          elWbKicker.textContent = hasChatActivity
+            ? (isEarlyMolding ? "CHEF'S WHITEBOARD · MOLDING AROUND YOU" : "CHEF'S WHITEBOARD · TAILORED TO YOUR KITCHEN")
+            : "CHEF'S WHITEBOARD · ZERO SILENT ASSUMPTIONS";
+          elWbTitle.textContent = hasChatActivity ? liveTheme.title : "Your Personal Chef's Whiteboard";
+          elWbSubtitle.textContent = hasChatActivity
+            ? (isEarlyMolding
+                ? "Molding live around what you share — zero silent assumptions; tap × on any takeaway to steer Chef."
+                : "Calmly anchored to your profile — updates only when your goals, kitchen, or reasoning shift.")
+            : "Zero silent assumptions — pick a moment below or start talking and watch this board mold around you.";
+          elKbWbBadge.textContent = hasChatActivity ? (isEarlyMolding ? "molding" : "tailored") : "live";
+
+          if (!hasChatActivity) {
+            // Initial Turn-0 Conversation Lens Card ("more initially", zero silent assumptions)
+            const lensCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
+            lensCard.id = "wb-live-brief";
+            const lh0 = el("div", "wb-card-head");
+            lh0.appendChild(el("span", "wb-card-kicker", "LIVE CANVAS · ZERO SILENT ASSUMPTIONS"));
+            lh0.appendChild(el("span", "kb-util-mono", "bridging via conversation"));
+            lensCard.appendChild(lh0);
+            lensCard.appendChild(el("h3", "wb-card-title", "What Are We Navigating Right Now?"));
+            lensCard.appendChild(el("p", "wb-card-copy", "Pocket Chef won't guess your fridge, goals, or mood behind your back. Pick a moment below (or just talk/type) and this board will mold live around your answer."));
+            const momentWrap = el("div", "wb-chip-wrap");
+            for (const mItem of INITIAL_MOMENT_LENSES) {
+              const mb = el("button", "wb-pill-btn", mItem.label + " →");
+              mb.type = "button";
+              mb.addEventListener("click", () => {
+                void streamTurn({ inputType: "message", text: mItem.prompt }, mItem.label);
+              });
+              momentWrap.appendChild(mb);
+            }
+            lensCard.appendChild(momentWrap);
+            elWhiteboardStage.appendChild(lensCard);
+          } else {
+            // Active Turn 1+ Live Conversation Brief & Chef Insights (molds eagerly in turns 1-3, calmly on substantive shifts after)
+            const briefCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
+            briefCard.id = "wb-live-brief";
+            const bh0 = el("div", "wb-card-head");
+            bh0.appendChild(el("span", "wb-card-kicker", isEarlyMolding ? "LIVE CONVERSATION BRIEF · MOLDING TURN " + Math.max(1, m.userTurnCount || 1) : "CONVERSATION BRIEF · ANCHORED"));
+            bh0.appendChild(el("span", "kb-util-mono", "0 silent assumptions"));
+            briefCard.appendChild(bh0);
+            briefCard.appendChild(el("h3", "wb-card-title", "Why Chef Recommended This & How It Adapts"));
+
+            if (latestTurn.insights.length > 0) {
+              briefCard.appendChild(buildWhiteboardInsightCards(latestTurn.insights, latestTurn.turnId));
+            } else if (latestTurn.replyText) {
+              briefCard.appendChild(el("p", "wb-card-copy", latestTurn.replyText.slice(0, 220)));
+            }
+
+            // What Chef Heard (1-tap × forget_fact to prevent silent wrong assumptions)
+            const heardSec = el("div", "wb-sub-section");
+            heardSec.appendChild(el("div", "wb-zone-label", "What Chef Heard (tap × if off)"));
+            if (facts.length === 0) {
+              heardSec.appendChild(el("p", "wb-card-copy", "Listening — no permanent assumptions locked in yet."));
+            } else {
+              const fWrap = el("div", "wb-chip-wrap");
+              for (const f of facts.slice(-8)) {
+                const chip = el("span", "wb-fact-chip");
+                chip.appendChild(el("span", "", f.summary));
+                const fx = el("button", "wb-fact-x", "×");
+                fx.type = "button";
+                fx.title = "Forget this assumption";
+                fx.setAttribute("aria-label", "Forget " + f.summary);
+                fx.addEventListener("click", () => {
+                  void streamTurn({ inputType: "forget_fact", factId: f.id }, null);
+                });
+                chip.appendChild(fx);
+                fWrap.appendChild(chip);
+              }
+              heardSec.appendChild(fWrap);
+            }
+            briefCard.appendChild(heardSec);
+
+            // Bridging the Gap (transparent open uncertainties Chef will ask about, never silently assume)
+            const gaps = [];
+            if (pantry.length === 0) {
+              gaps.push({
+                label: "Share 2–3 fridge items (not assumed yet)",
+                onClick: () => {
+                  elPantryDrawer.classList.remove("hidden");
+                  renderStapleChips();
+                },
+              });
+            }
+            if (!m.focusStyle && !(m.deviceContext && m.deviceContext.healthGoalSummary)) {
+              gaps.push({
+                label: "Tell Chef what I'm optimizing for",
+                onClick: () => {
+                  void streamTurn({ inputType: "message", text: "Here's what I'm actually optimizing for right now — ask me one quick question to dial it in." }, "Clarify my goal");
+                },
+              });
+            }
+            if ((m.hardAllergens || []).length === 0) {
+              gaps.push({
+                label: "Note an allergy or food I avoid",
+                onClick: () => {
+                  if (elChatInput) {
+                    elChatInput.value = "Just so you know, I avoid ";
+                    elChatInput.focus();
+                  }
+                },
+              });
+            }
+            if (gaps.length > 0) {
+              const gapSec = el("div", "wb-sub-section");
+              gapSec.appendChild(el("div", "wb-zone-label", "Bridging the Gap (Not Assumed Yet)"));
+              const gWrap = el("div", "wb-chip-wrap");
+              for (const g of gaps) {
+                const gb = el("button", "wb-pill-btn", "+ " + g.label);
+                gb.type = "button";
+                gb.addEventListener("click", g.onClick);
+                gWrap.appendChild(gb);
+              }
+              gapSec.appendChild(gWrap);
+              briefCard.appendChild(gapSec);
+            }
+
+            elWhiteboardStage.appendChild(briefCard);
+
+            // Dynamic Pulse Dials — morphs on EVERY active conversation theme
             const dialWrap = el("div", "wb-card wide");
             const dh = el("div", "wb-card-head");
-            dh.appendChild(el("span", "wb-card-kicker cyan", "Whiteboard Sketch · Goal Pulse"));
-            dh.appendChild(el("span", "kb-util-mono", m.deviceContext && m.deviceContext.healthGoalSummary ? m.deviceContext.healthGoalSummary : "Focus active"));
+            dh.appendChild(el("span", "wb-card-kicker cyan", "Live Pulse · Reshapes as We Talk"));
+            dh.appendChild(el("span", "kb-util-mono", m.deviceContext && m.deviceContext.healthGoalSummary ? m.deviceContext.healthGoalSummary : liveTheme.title));
             dialWrap.appendChild(dh);
             const dials = el("div", "wb-dials-row");
-            dials.appendChild(buildRadialDial("Protein Focus", cookbook.length > 0 ? 0.89 : 0.72, cookbook.length > 0 ? "~40g target anchor" : "Dialing in breakfast", "#D64D34"));
-            dials.appendChild(buildRadialDial("Fiber & Greens", pantry.length > 1 ? 0.78 : 0.55, "Pair berries, greens, oats", "#6B9AA6"));
-            dials.appendChild(buildRadialDial("Pantry Grounded", pantry.length > 0 ? 0.94 : 0.45, pantry.length > 0 ? pantry.length + " confirmed on hand" : "US fridge baseline active", "#46614E"));
+            dials.appendChild(buildRadialDial(liveTheme.dialLabel, liveTheme.dialPct, liveTheme.dialSub, "#D64D34"));
+            const kitchenPct = pantry.length > 0 ? Math.min(0.96, 0.55 + pantry.length * 0.08) : 0.28;
+            dials.appendChild(buildRadialDial("Kitchen Grounded", kitchenPct, pantry.length > 0 ? pantry.length + " confirmed on hand" : "Asking first — not assuming", "#46614E"));
+            const knowPct = Math.min(0.96, 0.25 + (facts.length + cookbook.length + blackBook.length) * 0.11);
+            dials.appendChild(buildRadialDial("Chef Understanding", knowPct, facts.length + " signals confirmed", "#6B9AA6"));
             dialWrap.appendChild(dials);
             elWhiteboardStage.appendChild(dialWrap);
           }
 
-          // Widget 1: Likely in a US Fridge (Preloaded by location + US research, tap to confirm or × to dismiss)
+          // Widget 1: Likely in a US Fridge (Fallback reference — never silently assumed!)
           const aroundCard = el("div", "wb-card");
           const ah = el("div", "wb-card-head");
           ah.appendChild(el("span", "wb-card-kicker sage", "01 · Likely in a US Fridge"));
-          ah.appendChild(el("span", "kb-util-mono", (pantry.length > 0 ? pantry.length + " confirmed · " : "") + activePreload.regionCode + " research-backed"));
+          ah.appendChild(el("span", "kb-util-mono", (pantry.length > 0 ? pantry.length + " confirmed · " : "") + "fallback only · " + activePreload.regionCode));
           aroundCard.appendChild(ah);
-          aroundCard.appendChild(el("h3", "wb-card-title", "Likely US Fridge & Pantry Pulse"));
-          aroundCard.appendChild(el("p", "wb-card-copy", "Preloaded by US household likelihood (USDA / YouGov). Tap to confirm on hand, or × if you don't stock it."));
+          aroundCard.appendChild(el("h3", "wb-card-title", "US Fridge Likelihood Reference"));
+          aroundCard.appendChild(el("p", "wb-card-copy", "Probabilistic US reference — Chef won't assume these silently. Tap to confirm on hand, or × to rule out."));
           const quickWrap = el("div", "wb-chip-wrap");
           for (const cp of pantry.slice(0, 6)) {
             const cPill = el("span", "wb-preload-pill confirmed");
