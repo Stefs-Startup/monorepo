@@ -605,6 +605,30 @@ export function renderPocketChefWebClientHtml(
       text-align: left;
     }
     .wb-link-btn:hover { text-decoration: underline; }
+    .wb-lucky-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.25rem;
+    }
+    .wb-manual-fallback {
+      margin-top: 0.45rem;
+    }
+    .wb-manual-fallback summary {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--faint);
+      cursor: pointer;
+      user-select: none;
+      list-style: none;
+      padding: 0.15rem 0;
+    }
+    .wb-manual-fallback summary::-webkit-details-marker { display: none; }
+    .wb-manual-fallback summary:hover { color: var(--muted); text-decoration: underline; }
+    .wb-manual-fallback[open] summary { color: var(--ink); margin-bottom: 0.35rem; }
     .wb-prompt-list {
       display: flex;
       flex-direction: column;
@@ -2636,6 +2660,69 @@ export function renderPocketChefWebClientHtml(
         return pill;
       }
 
+      const GROCERY_QUICK_PICKS = [
+        { key: "eggs", name: "Eggs", allergens: ["EGG"] },
+        { key: "milk", name: "Milk / Plant Milk", allergens: ["DAIRY"] },
+        { key: "butter", name: "Butter", allergens: ["DAIRY"] },
+        { key: "yogurt", name: "Plain / Greek Yogurt", allergens: ["DAIRY"] },
+        { key: "leafy_greens", name: "Spinach / Salad Greens", allergens: [] },
+        { key: "chicken", name: "Chicken", allergens: [] },
+        { key: "turkey_bacon", name: "Turkey Bacon", allergens: [] },
+        { key: "bread", name: "Bread / Toast", allergens: ["GLUTEN"] },
+        { key: "oats", name: "Rolled / Instant Oats", allergens: [] },
+        { key: "apples", name: "Apples", allergens: [] },
+        { key: "bananas", name: "Bananas", allergens: [] },
+        { key: "cheese", name: "Cheddar / Shredded Cheese", allergens: ["DAIRY"] },
+        { key: "cooking_oil", name: "Olive / Cooking Oil", allergens: [] },
+        { key: "frozen_berries", name: "Frozen Berries", allergens: [] },
+      ];
+
+      function wrapManualFallback(formEl, summaryLabel) {
+        const details = document.createElement("details");
+        details.className = "wb-manual-fallback";
+        const sum = document.createElement("summary");
+        sum.textContent = summaryLabel || "+ Add manually";
+        details.appendChild(sum);
+        details.appendChild(formEl);
+        return details;
+      }
+
+      function buildOneClickGroceryChips(supply, m, limit) {
+        const hardAllergens = new Set(Array.isArray(m && m.hardAllergens) ? m.hardAllergens : []);
+        const neededMap = new Map();
+        for (const s of (Array.isArray(supply) ? supply : [])) {
+          const k = normalizePreloadToken(s.itemName);
+          if (!k) continue;
+          if (s.status === "restock_needed" || s.status === "running_low" || s.status === "out") {
+            neededMap.set(k, s);
+          }
+        }
+        const wrap = el("div", "wb-chip-wrap");
+        const candidates = GROCERY_QUICK_PICKS.filter(
+          (g) => !g.allergens.some((a) => hardAllergens.has(a)),
+        ).slice(0, limit || 14);
+        for (const item of candidates) {
+          const existing = neededMap.get(normalizePreloadToken(item.name));
+          const onList = Boolean(existing);
+          const btn = el("button", "wb-pill-btn" + (onList ? " active" : ""), (onList ? "✓ " : "+ ") + item.name);
+          btn.type = "button";
+          btn.title = onList ? "On grocery list — click to mark restocked" : "One-click add " + item.name + " to groceries";
+          btn.addEventListener("click", () => {
+            sendAction(
+              currentTurnId(),
+              "wb_grocery_quick",
+              "food_picture.update_supply",
+              onList && existing
+                ? { id: existing.id, itemName: existing.itemName, status: "on_hand", store: existing.store || undefined }
+                : { itemName: item.name, status: "restock_needed" },
+              null,
+            );
+          });
+          wrap.appendChild(btn);
+        }
+        return wrap;
+      }
+
       function renderWhiteboardStage() {
         if (!elWhiteboardStage) return;
         const m = state.memory || {};
@@ -2769,24 +2856,35 @@ export function renderPocketChefWebClientHtml(
           learnCard.appendChild(lList);
           elWhiteboardStage.appendChild(learnCard);
 
-          // Widget 4: What to Buy (Supply Chain Slip — dashed when empty)
-          const buyCard = el("div", "wb-card" + (supply.length === 0 ? " dashed" : " wash"));
+          // Widget 4: What to Buy & Interactive One-Click Groceries (zero typing required; form demoted)
+          const activeGroceries = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed");
+          const buyCard = el("div", "wb-card" + (activeGroceries.length === 0 ? " dashed" : " wash"));
           const bh = el("div", "wb-card-head");
-          bh.appendChild(el("span", "wb-card-kicker" + (supply.length === 0 ? " muted" : ""), "04 · What to Buy & Supply Pulse"));
-          bh.appendChild(el("span", "kb-util-mono", supply.length > 0 ? supply.length + " tracked" : "0 yet"));
+          bh.appendChild(el("span", "wb-card-kicker" + (activeGroceries.length === 0 ? " muted" : ""), "04 · What to Buy & One-Click Groceries"));
+          bh.appendChild(el("span", "kb-util-mono", activeGroceries.length > 0 ? activeGroceries.length + " to buy" : "1-click add"));
           buyCard.appendChild(bh);
-          buyCard.appendChild(el("h3", "wb-card-title", supply.length > 0 ? "Running Low & Next Store Run" : "Quiet Until Something Runs Out"));
-          if (supply.length === 0) {
-            buyCard.appendChild(el("p", "wb-card-copy", "Mention “out of butter” or “low on oats at Trader Joe's” in chat — or jot an item below."));
+          buyCard.appendChild(el("h3", "wb-card-title", activeGroceries.length > 0 ? "Groceries & Restock Pulse" : "One-Click Groceries"));
+          if (activeGroceries.length === 0) {
+            buyCard.appendChild(el("p", "wb-card-copy", "Tap any staple below for instant 1-click add, or just tell Chef when something runs out."));
           } else {
-            for (const entry of supply.slice(0, 5)) {
+            for (const entry of activeGroceries.slice(0, 5)) {
               buyCard.appendChild(renderSupplySegmentedRow(entry));
             }
           }
+          buyCard.appendChild(buildOneClickGroceryChips(supply, m, 9));
+          const buyFootRow = el("div", "btn-row");
+          const openGroceriesBtn = el("button", "wb-link-btn", "Open full Groceries list →");
+          openGroceriesBtn.type = "button";
+          openGroceriesBtn.addEventListener("click", () => {
+            state.kbView = "supply_chain";
+            renderWhiteboardStage();
+          });
+          buyFootRow.appendChild(openGroceriesBtn);
+          buyCard.appendChild(buyFootRow);
           const buyForm = el("form", "wb-inline-form");
           const buyInput = document.createElement("input");
           buyInput.type = "text";
-          buyInput.placeholder = "Quick add (e.g. Oats @ Trader Joe's)...";
+          buyInput.placeholder = "Custom item (e.g. Oats @ Trader Joe's)...";
           const buyBtn = el("button", "ghost", "+ Buy");
           buyBtn.type = "submit";
           buyForm.appendChild(buyInput);
@@ -2800,12 +2898,12 @@ export function renderPocketChefWebClientHtml(
               currentTurnId(),
               "whiteboard_supply",
               "food_picture.update_supply",
-              { itemName: parts[0], status: "running_low", store: parts[1] || undefined },
+              { itemName: parts[0], status: "restock_needed", store: parts[1] || undefined },
               null,
             );
             buyInput.value = "";
           });
-          buyCard.appendChild(buyForm);
+          buyCard.appendChild(wrapManualFallback(buyForm, "+ Type a custom item instead"));
           elWhiteboardStage.appendChild(buyCard);
 
           // Earned Cookbook & Black Book highlights if present
@@ -2975,11 +3073,27 @@ export function renderPocketChefWebClientHtml(
         if (view === "cookbook") {
           elWbKicker.textContent = "KNOWLEDGE BASE · 02 COOKBOOK";
           elWbTitle.textContent = "Your Personal Cookbook";
-          elWbSubtitle.textContent = "Dishes, macro anchors, and personal tweaks you actually liked.";
+          elWbSubtitle.textContent = "Dishes, macro anchors, and tweaks harvested naturally from our talks — or hit I'm Feeling Lucky.";
           const cbCard = el("div", "wb-card wide");
-          cbCard.appendChild(el("h3", "wb-card-title", cookbook.length > 0 ? cookbook.length + " Saved Builds" : "Cookbook Starts Empty"));
+          const luckyBar = el("div", "wb-lucky-bar");
+          luckyBar.appendChild(el("h3", "wb-card-title", cookbook.length > 0 ? cookbook.length + " Saved Builds" : "Cookbook Builds Automatically"));
+          const luckyBtn = el("button", "btn-primary", "I'm Feeling Lucky");
+          luckyBtn.id = "btn-cookbook-lucky";
+          luckyBtn.type = "button";
+          luckyBtn.addEventListener("click", () => {
+            if (cookbook.length > 0) {
+              const pick = cookbook[Math.floor(Math.random() * cookbook.length)];
+              const msg = "I'm feeling lucky from my Cookbook — let's make or remix '" + pick.title + "' with what I likely have around right now, plus one sharp technique note to level up my intuition.";
+              void streamTurn({ inputType: "message", text: msg }, "I'm Feeling Lucky: " + pick.title);
+            } else {
+              const msg = "I'm feeling lucky — surprise me with one fast, dead-simple meal using what's confirmed or likely in my US kitchen right now, tuned to what you know about me plus one craft tip worth learning.";
+              void streamTurn({ inputType: "message", text: msg }, "I'm Feeling Lucky");
+            }
+          });
+          luckyBar.appendChild(luckyBtn);
+          cbCard.appendChild(luckyBar);
           if (cookbook.length === 0) {
-            cbCard.appendChild(el("p", "wb-card-copy", "When Chef nails a recipe or breakfast build, save it straight from the turn hook or add one below."));
+            cbCard.appendChild(el("p", "wb-card-copy", "Zero typing required — recipes you actually like in chat land here automatically, or tap I'm Feeling Lucky to get an instant pick."));
           } else {
             for (const entry of cookbook) {
               const row = el("div", "fp-entry");
@@ -3003,7 +3117,7 @@ export function renderPocketChefWebClientHtml(
           const titleIn = document.createElement("input");
           titleIn.type = "text";
           titleIn.placeholder = "Add a go-to build (e.g. Skillet Eggs & Turkey Bacon)...";
-          const addBtn = el("button", "btn-primary", "+ Save to Cookbook");
+          const addBtn = el("button", "ghost", "+ Save to Cookbook");
           addBtn.type = "submit";
           addForm.appendChild(titleIn);
           addForm.appendChild(addBtn);
@@ -3013,7 +3127,7 @@ export function renderPocketChefWebClientHtml(
             sendAction(currentTurnId(), "kb_cookbook_add", "food_picture.save_cookbook", { title: titleIn.value.trim() }, null);
             titleIn.value = "";
           });
-          cbCard.appendChild(addForm);
+          cbCard.appendChild(wrapManualFallback(addForm, "+ Add a build manually"));
           elWhiteboardStage.appendChild(cbCard);
           return;
         }
@@ -3021,11 +3135,11 @@ export function renderPocketChefWebClientHtml(
         if (view === "black_book") {
           elWbKicker.textContent = "KNOWLEDGE BASE · 03 RESTAURANT BLACK BOOK";
           elWbTitle.textContent = "Restaurant & Takeout Black Book";
-          elWbSubtitle.textContent = "Trusted neighborhood spots, exact orders, and dishes to skip.";
+          elWbSubtitle.textContent = "Captured naturally whenever takeout wins — trusted neighborhood spots, exact orders, and dishes to skip.";
           const bbCard = el("div", "wb-card wide");
-          bbCard.appendChild(el("h3", "wb-card-title", blackBook.length > 0 ? blackBook.length + " Tracked Spots" : "No Spots Logged Yet"));
+          bbCard.appendChild(el("h3", "wb-card-title", blackBook.length > 0 ? blackBook.length + " Tracked Spots" : "Captures Automatically From Chat"));
           if (blackBook.length === 0) {
-            bbCard.appendChild(el("p", "wb-card-copy", "Mention any great meal or bad takeout experience in chat, or add a trusted spot below."));
+            bbCard.appendChild(el("p", "wb-card-copy", "Mention any great meal or regrettable takeout order in chat and Pocket Chef files it here for your next tired night."));
           } else {
             for (const entry of blackBook) {
               const row = el("div", "fp-entry");
@@ -3049,7 +3163,7 @@ export function renderPocketChefWebClientHtml(
           const spotIn = document.createElement("input");
           spotIn.type = "text";
           spotIn.placeholder = "Spot & order (e.g. Saigon Street - Chicken Pho)...";
-          const addBtn = el("button", "btn-primary", "+ Add to Black Book");
+          const addBtn = el("button", "ghost", "+ Add to Black Book");
           addBtn.type = "submit";
           addForm.appendChild(spotIn);
           addForm.appendChild(addBtn);
@@ -3066,22 +3180,48 @@ export function renderPocketChefWebClientHtml(
             );
             spotIn.value = "";
           });
-          bbCard.appendChild(addForm);
+          bbCard.appendChild(wrapManualFallback(addForm, "+ Add a spot manually"));
           elWhiteboardStage.appendChild(bbCard);
           return;
         }
 
         if (view === "supply_chain") {
-          elWbKicker.textContent = "KNOWLEDGE BASE · 04 SUPPLY CHAIN";
-          elWbTitle.textContent = "Supply Chain & Restock Pulse";
-          elWbSubtitle.textContent = "Quietly tracks what is running low, what is out, and where you pick it up.";
+          elWbKicker.textContent = "KNOWLEDGE BASE · 04 GROCERIES & SUPPLY CHAIN";
+          elWbTitle.textContent = "Interactive Groceries & Supply Chain";
+          elWbSubtitle.textContent = "One-click add for staples you need, plus quiet tracking of what is running low or out.";
+
+          const quickCard = el("div", "wb-card wide");
+          const qh = el("div", "wb-card-head");
+          qh.appendChild(el("span", "wb-card-kicker sage", "One-Click Groceries"));
+          qh.appendChild(el("span", "kb-util-mono", "tap to add / restock"));
+          quickCard.appendChild(qh);
+          quickCard.appendChild(el("h3", "wb-card-title", "Tap to Add to Your Grocery Run"));
+          quickCard.appendChild(buildOneClickGroceryChips(supply, m, 14));
+          elWhiteboardStage.appendChild(quickCard);
+
           const scCard = el("div", "wb-card wide");
-          scCard.appendChild(el("h3", "wb-card-title", supply.length > 0 ? supply.length + " Tracked Items" : "Nothing Low Yet"));
+          const neededItems = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed");
+          const sch = el("div", "wb-lucky-bar");
+          sch.appendChild(el("h3", "wb-card-title", neededItems.length > 0 ? neededItems.length + " Items to Buy" : supply.length > 0 ? supply.length + " Tracked Items" : "Grocery List Quiet"));
+          if (neededItems.length > 0) {
+            const copyBtn = el("button", "ghost", "Copy Grocery List");
+            copyBtn.type = "button";
+            copyBtn.addEventListener("click", () => {
+              const lines = neededItems.map((i) => "- " + i.itemName + (i.store ? " (" + i.store + ")" : ""));
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                void navigator.clipboard.writeText(lines.join("\\n"));
+              }
+              copyBtn.textContent = "Copied ✓";
+              setTimeout(() => { copyBtn.textContent = "Copy Grocery List"; }, 1600);
+            });
+            sch.appendChild(copyBtn);
+          }
+          scCard.appendChild(sch);
           for (const entry of supply) {
             const row = el("div", "fp-entry");
             row.appendChild(renderSupplySegmentedRow(entry));
             const acts = el("div", "fp-entry-actions");
-            for (const st of [{ key: "running_low", label: "Low" }, { key: "out", label: "Out" }, { key: "on_hand", label: "Restocked" }]) {
+            for (const st of [{ key: "restock_needed", label: "Need" }, { key: "running_low", label: "Low" }, { key: "out", label: "Out" }, { key: "on_hand", label: "Got it ✓" }]) {
               const b = el("button", "fp-mini-btn" + (entry.status === st.key ? " active" : ""), st.label);
               b.type = "button";
               b.addEventListener("click", () => sendAction(currentTurnId(), "kb_sc", "food_picture.update_supply", { id: entry.id, itemName: entry.itemName, status: st.key, store: entry.store || undefined }, null));
@@ -3098,7 +3238,7 @@ export function renderPocketChefWebClientHtml(
           const itemIn = document.createElement("input");
           itemIn.type = "text";
           itemIn.placeholder = "Item & store (e.g. Turkey Bacon @ Trader Joe's)...";
-          const addBtn = el("button", "btn-primary", "+ Track Item");
+          const addBtn = el("button", "ghost", "+ Track Item");
           addBtn.type = "submit";
           addForm.appendChild(itemIn);
           addForm.appendChild(addBtn);
@@ -3106,10 +3246,10 @@ export function renderPocketChefWebClientHtml(
             e.preventDefault();
             if (!itemIn.value.trim()) return;
             const parts = itemIn.value.split("@").map((s) => s.trim());
-            sendAction(currentTurnId(), "kb_sc_add", "food_picture.update_supply", { itemName: parts[0], status: "running_low", store: parts[1] || undefined }, null);
+            sendAction(currentTurnId(), "kb_sc_add", "food_picture.update_supply", { itemName: parts[0], status: "restock_needed", store: parts[1] || undefined }, null);
             itemIn.value = "";
           });
-          scCard.appendChild(addForm);
+          scCard.appendChild(wrapManualFallback(addForm, "+ Add a custom item manually"));
           elWhiteboardStage.appendChild(scCard);
         }
       }

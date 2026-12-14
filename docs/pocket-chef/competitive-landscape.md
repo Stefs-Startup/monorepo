@@ -91,3 +91,26 @@ Consumer food software is fractured across four narrow silos:
 
 ### 4.3 Pocket Chef's Defensible Moat
 No current product connects **home fridge reality + culinary skill + health/macro pacing + restaurant Black Book + supply chain nudges** inside a calm whiteboard and voice companion backed by deterministic safety/actionability scoring and real-time Datadog observability. Winning the daily *"what am I eating right now?"* decision loop depends on lowering Day-1 cognitive load toward zero while keeping token spend predictable.
+
+---
+
+## 5. North-Star Thesis & Future Feature Roadmap
+
+### 5.1 Product Thesis — Relieving Human Compute with Zero-Input AI
+
+Pocket Chef is an exploration into the **future of zero-input software**, where manual configuration and form-filling are eliminated so AI absorbs the cognitive compute behind recurring everyday decisions:
+
+- **Zero-Input Knowledge Harvesting:** The user should never have to fill out forms or maintain ledgers. Forms are strictly demoted to collapsed fallback hatches; context is harvested naturally from conversation, probabilistic regional priors (`US` fridge & pantry baseline), and passive hooks.
+- **The ~21 Weekly Decision Engine:** Food requires roughly **21 meal decisions per week**. The goal is a persistent, self-improving decision engine where sticking to healthy defaults, cooking with what is already around, or ordering smartly happens effortlessly—while deviation (lazy mornings, late-night cravings, travel, budget crunches) stays completely low-friction and judgment-free.
+- **Progressive User Food Knowledge:** Rather than simply spitting out answers, Pocket Chef quietly builds the user's own intuition around cooking physics (heat, fat/acid contrast, sauce-on-the-side delivery craft) and nutrition balance so food decisions become clearer and easier over time.
+- **Generalizable Reference Architecture:** Once validated in food (high-frequency, multi-constraint, emotionally nuanced), this exact pattern—*probabilistic Day-1 preloads + organic conversation harvesting + creative discovery whiteboard + voice focus + closed-loop quality rubric*—can be ported cleanly to other high-frequency consumer or professional decision niches.
+
+### 5.2 Future Feature List
+
+| Priority | Feature | Core Mechanism & Compute-Relief Impact |
+| :---: | :--- | :--- |
+| **P1** | **Link Ingestion (TikTok, IG Reels, YouTube & Recipe URLs)** | Paste or share any social video or blog URL into chat or drop it on the Whiteboard → extract ingredients/steps, cross-check against `US` fridge likelihood + confirmed on-hand items, highlight likely missing items or swaps immediately, and auto-save tuned versions into the Cookbook. |
+| **P1** | **Passive Grocery Receipt & Order Ingestion** | Forward store email receipts (Instacart, Costco, Trader Joe's, Kroger) or snap a paper receipt to hydrate Kitchen & Supply Chain automatically with zero manual entry. |
+| **P2** | **1-Tap Grocery Cart & Reminders Handoff** | Export active **What to Buy / Groceries** directly into Apple Reminders, Google Keep, or local supermarket pickup carts (adapted from Jow/Mela without owning fulfillment logistics). |
+| **P2** | **Continuous Hands-Free Stove Mode** | Low-latency continuous voice pacing with automatic barge-in and timer nudges inside the `Voice Focus` overlay while hands are wet or mid-sear. |
+| **P3** | **Cross-Niche Decision Engine Portability** | Extract Pocket Chef's Two-Layer Likelihood Preload, natural hook-harvesting memory, and 100-point rubric harness into a reusable domain template for the next everyday decision niche. |
