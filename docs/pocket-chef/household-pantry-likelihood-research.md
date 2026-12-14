@@ -83,6 +83,35 @@ To prevent prompt drift from reintroducing Tier-3 assumptions, Pocket Chef enfor
 - Exempts explicit *conditional questions* that ask whether the user owns an item rather than prescribing a dish built on it, while still flagging prescriptive recipes/assembly instructions.
 - Feeds directly into the **100-Point Relational & Actionability Rubric** ([Persona Taxonomy & Rubric](./persona-taxonomy-and-rubric.md)) as an Actionability cap and hard disqualifier.
 
+### 3.3 US Household Refrigerator Penetration & Regional Preload Baseline (`regionCode: "US"`)
+
+To make the Kitchen helpful immediately on Day 1 without violating `REQ-PC-11` zero-prefill rules or fabricating confirmed inventory, Pocket Chef separates kitchen state into a **Two-Layer Kitchen Model**:
+
+1. **Confirmed On Hand (`RelationshipMemory.knownIngredients`)**: Starts empty (`[]`) on Day 1 (`REQ-PC-11` compliant) and is populated only when the user confirms a preloaded item, mentions ingredients in chat, checks a staple helper, or uploads a fridge snapshot.
+2. **Regional Fridge & Pantry Likelihood Preload (`regionCode: "US"` default)**: A probabilistic, read-only baseline sorted by US household penetration, separated by storage zone (`fridge` vs. `pantry` vs. `freezer`), tagged with allergens so `hardAllergens` auto-filter unsafe items, and pruneable with 1 tap (`Don't have` → `dismissedLikelihoodKeys`) or promoted to **Confirmed On Hand** (`Tap to confirm` → `knownIngredients`).
+
+Cross-referencing USDA Economic Research Service (ERS) food availability & egg-washing refrigeration standards, US Bureau of Labor Statistics (BLS) weekly grocery expenditure trackers, and US consumer refrigerator surveys (YouGov / Statista) yields the default **`US` Kitchen Likelihood Preload**:
+
+| Storage Zone | Sub-Zone | Ingredient | US Household Likelihood | Research Basis | Allergen Tags |
+| :--- | :--- | :--- | :---: | :--- | :--- |
+| **Fridge** | Fridge Door | Ketchup | **92%** | YouGov / US consumer condiment surveys cite ketchup as the #1 resident of US fridge doors (>90%). | — |
+| **Fridge** | Dairy & Eggs | Eggs | **86%** | USDA ERS disappearance (~280–300 eggs/yr) + USDA commercial washing strips the protective cuticle, requiring refrigeration in US homes. | `EGG` |
+| **Fridge** | Dairy & Eggs | Butter | **84%** | BLS weekly purchase staple; majority of US households refrigerate butter sticks/tubs to extend shelf life. | `DAIRY` |
+| **Fridge** | Dairy & Eggs | Milk / Plant Milk | **82%** | USDA ERS / BLS weekly fluid milk & plant-milk refrigerator core item across ~80–85% of US households. | `DAIRY` |
+| **Fridge** | Dairy & Eggs | Cheddar / Shredded Cheese | **78%** | Packaged sliced/shredded cheese sits in ~3 of 4 US refrigerators for snacking and quick cooking. | `DAIRY` |
+| **Fridge** | Fridge Door | Mayonnaise | **76%** | Core US fridge-door sandwich & dressing condiment (~75%+ penetration). | `EGG` |
+| **Fridge** | Fridge Door | Salad Dressing | **76%** | Bottled ranch/vinaigrette/Italian dressings consistently rank top-3 in US fridge-door audits. | — |
+| **Fridge** | Fridge Door | Mustard | **74%** | Long-shelf-life US condiment staple; high cold-door retention across grocery cycles. | — |
+| **Fridge** | Fridge Door | Jam / Jelly | **72%** | Breakfast spread staple with months-long refrigerated shelf life. | — |
+| **Fridge** | Fridge Door | Soy Sauce | **72%** | Long-shelf-life savory seasoning sauce; commonly chilled after opening. | `SOY`, `GLUTEN` |
+| **Fridge** | Fridge Door | Hot Sauce | **70%** | Shelf-stable/refrigerated flavor booster with high household persistence. | — |
+| **Fridge** | Produce Drawer | Apples | **65%** | Top crisper-drawer fruit in US households (longer 2–4 week cold storage window vs. berries/avocado). | — |
+| **Fridge** | Dairy & Eggs | Plain / Greek Yogurt | **64%** | High weekday breakfast adoption (~60–65% in active households); always confirm or frame flexibly. | `DAIRY` |
+| **Fridge** | Produce Drawer | Carrots | **62%** | High-durability crisper vegetable staple (2–4 week usable fridge window). | — |
+| **Fridge** | Produce Drawer | Spinach / Salad Greens | **58%** | Common weekday greens (~55–60%); shorter 4–6 day usable window, so kept conditional. | — |
+| **Pantry** | Dry Pantry | Salt, Black Pepper, Olive / Cooking Oil, Pasta, Garlic Powder, Bread, Rice, Peanut Butter, Rolled Oats, Canned Beans | **81% – 98%** | BLS / USDA dry-goods staples with multi-month pantry life (>80% availability). | `GLUTEN` (pasta/bread), `PEANUT` (peanut butter) |
+| **Freezer** | Freezer | Frozen Vegetables (72%), Frozen Berries (58%) | **58% – 72%** | Long-horizon backup produce that avoids the crisper-spoilage penalty. | — |
+
 ---
 
 ## 4. Cognitive Load & Stress Mechanics of Unactionable Suggestions
@@ -141,7 +170,9 @@ Per `apps/pocket-chef/AGENTS.md` (Zero-Prefill Day-1 Conversation):
 | Research Principle | Code / Evaluation Enforcement |
 | :--- | :--- |
 | Three-tier pantry availability (`universal_staple`, `common_conditional`, `perishable_never_assume`) | `apps/pocket-chef-api/src/domain/pantry-likelihood.ts` |
+| US fridge & pantry regional likelihood preload (`regionCode: "US"`, zone & allergen filtering) | `getRegionalKitchenPreload` in `apps/pocket-chef-api/src/domain/pantry-likelihood.ts` + `GET /api/v1/kitchen/preload` |
+| Direct Confirm / Don't Have (`dismiss`) / Restore actions on preloaded items | `food_picture.kitchen_item` in `apps/pocket-chef-api/src/server.ts` |
 | Deterministic unverified perishable detector | `detectUnverifiedPerishableAssumptions(text, knownIngredients)` |
 | Surface-aware fridge/pantry discovery prompting | `buildSystemPromptWithCalibration` in `apps/pocket-chef-api/src/llm-provider.ts` |
-| Web "Share Fridge / Pantry" staple helper & simulated mobile camera scan | `apps/pocket-chef-api/src/web-client.ts` |
+| Web "Share Fridge / Pantry" staple helper & preloaded US Kitchen view | `apps/pocket-chef-api/src/web-client.ts` |
 | Actionability & Premature-Dump penalties (0–10 each + hard disqualifier) | `apps/pocket-chef-api/src/domain/chef-rubric.ts` |

@@ -2258,4 +2258,92 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("serves US kitchen preload baseline and supports confirm/dismiss/restore persistence", async () => {
+    const api = createPocketChefApiServer({
+      llmConfig: { providerOverride: "local" },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+    try {
+      const preloadRes = await fetch(`${baseUrl}/api/v1/kitchen/preload?region=US`);
+      assert.equal(preloadRes.status, 200);
+      const preload = (await preloadRes.json()) as {
+        regionCode: string;
+        items: Array<{ key: string; displayName: string; storageZone: string; likelihoodPct: number }>;
+      };
+      assert.equal(preload.regionCode, "US");
+      assert.ok(preload.items.some((i) => i.key === "eggs" && i.storageZone === "fridge" && i.likelihoodPct >= 80));
+      assert.ok(preload.items.some((i) => i.key === "ketchup" && i.storageZone === "fridge"));
+
+      // Verify Web Companion HTML embeds single-source preload data & US fridge copy
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.ok(webHtml.includes("REGIONAL_KITCHEN_PRELOAD"));
+      assert.ok(webHtml.includes("Likely in a US Fridge"));
+
+      // Start session and test direct confirm / dismiss / restore actions
+      const sessionId = `kitchen-preload-${Date.now()}`;
+      const startRes = await fetch(`${baseUrl}/api/v1/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          memory: { hardAllergens: ["PEANUT"], kitchenRegion: "US" },
+        }),
+      });
+      assert.equal(startRes.status, 201);
+
+      const sendKitchenAction = async (context: Record<string, unknown>) => {
+        const res = await fetch(`${baseUrl}/api/v1/chef/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId,
+            inputType: "action",
+            action: {
+              version: "1.0",
+              action: {
+                name: "food_picture.kitchen_item",
+                surfaceId: "turn_1",
+                sourceComponentId: "wb_kitchen_preload",
+                context,
+              },
+            },
+          }),
+        });
+        assert.equal(res.status, 200);
+        const sse = await readSseResponse(res);
+        return (sse.events.find((e) => e.event === "memory")?.data ?? {}) as {
+          knownIngredients: Array<{ id: string; name: string; used: boolean }>;
+          dismissedLikelihoodKeys?: string[];
+        };
+      };
+
+      let mem = await sendKitchenAction({ action: "confirm", key: "eggs", itemName: "Eggs" });
+      assert.ok(mem.knownIngredients.some((p) => p.name === "Eggs" && !p.used));
+
+      mem = await sendKitchenAction({ action: "dismiss", key: "ketchup", itemName: "Ketchup" });
+      assert.ok(mem.dismissedLikelihoodKeys?.includes("ketchup"));
+
+      // Session-scoped preload query excludes Eggs (confirmed), Ketchup (dismissed), and Peanut Butter (PEANUT allergen)
+      const filteredRes = await fetch(`${baseUrl}/api/v1/kitchen/preload?sessionId=${encodeURIComponent(sessionId)}`);
+      assert.equal(filteredRes.status, 200);
+      const filtered = (await filteredRes.json()) as {
+        filteredForAllergensCount: number;
+        items: Array<{ key: string }>;
+      };
+      assert.ok(filtered.filteredForAllergensCount >= 1);
+      const keys = new Set(filtered.items.map((i) => i.key));
+      assert.equal(keys.has("eggs"), false);
+      assert.equal(keys.has("ketchup"), false);
+      assert.equal(keys.has("peanut_butter"), false);
+
+      // Restore ketchup
+      mem = await sendKitchenAction({ action: "restore", key: "ketchup", itemName: "Ketchup" });
+      assert.equal(mem.dismissedLikelihoodKeys?.includes("ketchup") ?? false, false);
+    } finally {
+      await api.close();
+    }
+  });
 });

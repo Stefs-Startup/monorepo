@@ -262,6 +262,8 @@ export interface RelationshipMemory {
   readonly blackBookEntries?: readonly BlackBookEntry[];
   readonly supplyChainEntries?: readonly SupplyChainEntry[];
   readonly pendingNudges?: readonly PendingNudge[];
+  readonly kitchenRegion?: string;
+  readonly dismissedLikelihoodKeys?: readonly string[];
 }
 
 export interface CookStepTemplate {
@@ -1102,6 +1104,15 @@ export function mergeRelationshipMemories(
   }
   const pendingNudges = Array.from(nudgeByKey.values()).slice(0, 12);
 
+  const mergedDismissedKeys = Array.from(
+    new Set([
+      ...(serverMem.dismissedLikelihoodKeys ?? []),
+      ...(clientMem.dismissedLikelihoodKeys ?? []),
+    ]),
+  ).slice(0, 60);
+  const mergedKitchenRegion =
+    clientMem.kitchenRegion ?? serverMem.kitchenRegion;
+
   return {
     learnedFacts: learnedFacts.slice(0, 40),
     householdNote: clientMem.householdNote ?? serverMem.householdNote,
@@ -1129,6 +1140,10 @@ export function mergeRelationshipMemories(
     blackBookEntries,
     supplyChainEntries,
     pendingNudges,
+    ...(mergedKitchenRegion ? { kitchenRegion: mergedKitchenRegion } : {}),
+    ...(mergedDismissedKeys.length > 0
+      ? { dismissedLikelihoodKeys: mergedDismissedKeys }
+      : {}),
     ...(mergedDeviceContext ? { deviceContext: mergedDeviceContext } : {}),
   };
 }
@@ -1431,6 +1446,15 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
         .slice(0, 12)
     : [];
 
+  const rawRegion = asString(obj.kitchenRegion)?.toUpperCase();
+  const kitchenRegion =
+    rawRegion && /^[A-Z]{2}$/.test(rawRegion) ? rawRegion : undefined;
+  const dismissedLikelihoodKeys = normalizeStringList(
+    obj.dismissedLikelihoodKeys,
+    60,
+    48,
+  ).map((k) => k.toLowerCase());
+
   return {
     learnedFacts,
     householdNote: asString(obj.householdNote),
@@ -1455,6 +1479,8 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
     blackBookEntries,
     supplyChainEntries,
     pendingNudges,
+    ...(kitchenRegion ? { kitchenRegion } : {}),
+    ...(dismissedLikelihoodKeys.length > 0 ? { dismissedLikelihoodKeys } : {}),
     ...(deviceContext ? { deviceContext } : {}),
   };
 }

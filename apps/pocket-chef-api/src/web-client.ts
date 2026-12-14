@@ -9,6 +9,7 @@ import {
   buildDatadogDeepLinks,
   type OtlpExportStatus,
 } from "@cmp/observability";
+import { getRegionalKitchenPreload } from "./domain/pantry-likelihood.js";
 import type { DatadogTelemetryStatus } from "./eval-store.js";
 
 export interface WebClientRenderOptions {
@@ -535,6 +536,75 @@ export function renderPocketChefWebClientHtml(
       color: var(--accent-dark);
       font-weight: 600;
     }
+    .wb-preload-pill {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      overflow: hidden;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .wb-preload-pill:hover { background: var(--surface-alt); border-color: var(--muted); }
+    .wb-preload-pill.confirmed {
+      background: var(--sage-soft);
+      border-color: var(--sage);
+      color: var(--sage);
+    }
+    .wb-preload-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      border: none;
+      background: transparent;
+      color: inherit;
+      padding: 0.32rem 0.48rem 0.32rem 0.72rem;
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .wb-preload-pct {
+      font-family: var(--font-mono);
+      font-size: 0.67rem;
+      color: var(--faint);
+    }
+    .wb-preload-dismiss {
+      border: none;
+      border-left: 1px solid var(--border);
+      background: transparent;
+      color: var(--faint);
+      padding: 0.32rem 0.46rem;
+      font-size: 0.76rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .wb-preload-dismiss:hover { color: var(--err-ink); background: var(--err-soft); }
+    .wb-zone-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.42rem;
+      margin-top: 0.35rem;
+    }
+    .wb-zone-label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--faint);
+    }
+    .wb-link-btn {
+      background: transparent;
+      border: none;
+      color: var(--accent-dark);
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0.2rem 0;
+      text-align: left;
+    }
+    .wb-link-btn:hover { text-decoration: underline; }
     .wb-prompt-list {
       display: flex;
       flex-direction: column;
@@ -1780,6 +1850,7 @@ export function renderPocketChefWebClientHtml(
   <script>
     (function () {
       const DD_CONFIG = ${ddClientBootstrap};
+      const REGIONAL_KITCHEN_PRELOAD = ${safeJsonForScript(getRegionalKitchenPreload("US"))};
       const SURFACE_PRESETS = {
         web: { surface: "web", supportsCamera: false, healthPlatform: "none" },
         android: { surface: "android", supportsCamera: true, healthPlatform: "health_connect" },
@@ -2472,6 +2543,99 @@ export function renderPocketChefWebClientHtml(
         return row;
       }
 
+      function normalizePreloadToken(v) {
+        return String(v || "").trim().toLowerCase().replace(/[^a-z0-9\\s]+/g, " ").replace(/\\s+/g, " ").trim();
+      }
+
+      function getClientActivePreload(m) {
+        const mem = m || {};
+        const hardAllergens = new Set(Array.isArray(mem.hardAllergens) ? mem.hardAllergens : []);
+        const dismissedSet = new Set(
+          (Array.isArray(mem.dismissedLikelihoodKeys) ? mem.dismissedLikelihoodKeys : []).map((k) => String(k || "").toLowerCase()),
+        );
+        const confirmed = (Array.isArray(mem.knownIngredients) ? mem.knownIngredients : []).filter((p) => !p.used);
+        const confirmedTokens = new Set();
+        for (const p of confirmed) {
+          if (p.name) confirmedTokens.add(normalizePreloadToken(p.name));
+          if (p.id) confirmedTokens.add(normalizePreloadToken(String(p.id).replace(/^ing_/, "").replace(/_/g, " ")));
+        }
+
+        const items = [];
+        const dismissedItems = [];
+        let filteredForAllergensCount = 0;
+
+        for (const item of (REGIONAL_KITCHEN_PRELOAD.items || [])) {
+          const itemAllergens = Array.isArray(item.allergens) ? item.allergens : [];
+          if (itemAllergens.some((a) => hardAllergens.has(a))) {
+            filteredForAllergensCount += 1;
+            continue;
+          }
+          const keyLower = String(item.key || "").toLowerCase();
+          if (dismissedSet.has(keyLower)) {
+            dismissedItems.push(item);
+            continue;
+          }
+          const aliasTokens = [
+            keyLower,
+            normalizePreloadToken(keyLower.replace(/_/g, " ")),
+            normalizePreloadToken(item.displayName),
+            ...(Array.isArray(item.matchAliases) ? item.matchAliases.map(normalizePreloadToken) : []),
+          ].filter(Boolean);
+          let isConfirmed = false;
+          for (const tok of confirmedTokens) {
+            if (aliasTokens.includes(tok)) {
+              isConfirmed = true;
+              break;
+            }
+          }
+          if (!isConfirmed) items.push(item);
+        }
+
+        return {
+          regionCode: mem.kitchenRegion || REGIONAL_KITCHEN_PRELOAD.regionCode || "US",
+          regionLabel: REGIONAL_KITCHEN_PRELOAD.regionLabel || "United States (US)",
+          items,
+          fridgeItems: items.filter((i) => i.storageZone === "fridge"),
+          pantryFreezerItems: items.filter((i) => i.storageZone !== "fridge"),
+          filteredForAllergensCount,
+          dismissedItems,
+        };
+      }
+
+      function buildPreloadPill(item) {
+        const pill = el("span", "wb-preload-pill");
+        const mainBtn = el("button", "wb-preload-main");
+        mainBtn.type = "button";
+        mainBtn.title = (item.researchBasis || "") + " — Click to confirm on hand";
+        mainBtn.appendChild(el("span", "", item.displayName));
+        mainBtn.appendChild(el("span", "wb-preload-pct", item.likelihoodPct + "%"));
+        mainBtn.addEventListener("click", () => {
+          sendAction(
+            currentTurnId(),
+            "wb_kitchen_preload",
+            "food_picture.kitchen_item",
+            { action: "confirm", key: item.key, itemName: item.displayName },
+            null,
+          );
+        });
+        const rmBtn = el("button", "wb-preload-dismiss", "×");
+        rmBtn.type = "button";
+        rmBtn.setAttribute("aria-label", "Don't have " + item.displayName);
+        rmBtn.title = "Don't have " + item.displayName;
+        rmBtn.addEventListener("click", () => {
+          sendAction(
+            currentTurnId(),
+            "wb_kitchen_preload",
+            "food_picture.kitchen_item",
+            { action: "dismiss", key: item.key, itemName: item.displayName },
+            null,
+          );
+        });
+        pill.appendChild(mainBtn);
+        pill.appendChild(rmBtn);
+        return pill;
+      }
+
       function renderWhiteboardStage() {
         if (!elWhiteboardStage) return;
         const m = state.memory || {};
@@ -2482,10 +2646,11 @@ export function renderPocketChefWebClientHtml(
         const supply = Array.isArray(m.supplyChainEntries) ? m.supplyChainEntries : [];
         const facts = Array.isArray(m.learnedFacts) ? m.learnedFacts : [];
         const nudges = Array.isArray(m.pendingNudges) ? m.pendingNudges : [];
+        const activePreload = getClientActivePreload(m);
         const kitchenCount = pantry.length + notes.length;
         const lowSupplyCount = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed").length;
 
-        elKbCountKitchen.textContent = String(kitchenCount);
+        elKbCountKitchen.textContent = kitchenCount > 0 ? String(kitchenCount) : "~" + activePreload.fridgeItems.length + " " + activePreload.regionCode;
         elKbCountCookbook.textContent = String(cookbook.length);
         elKbCountBlackbook.textContent = String(blackBook.length);
         elKbCountSupply.textContent = lowSupplyCount > 0 ? lowSupplyCount + " low" : String(supply.length);
@@ -2505,7 +2670,7 @@ export function renderPocketChefWebClientHtml(
           elWbTitle.textContent = hasGoal && m.focusStyle ? m.focusStyle : "Your Kitchen Notebook";
           elWbSubtitle.textContent = hasGoal
             ? "Sketched live around what we know — tweak anything here or tell Chef in chat."
-            : "Creative prompts, habits to leave behind, and what to grab — empty spaces fill naturally as we talk.";
+            : "Preloaded with likely US fridge staples, plus habits to leave behind and skills to learn.";
           elKbWbBadge.textContent = hasGoal ? "tailored" : "live";
 
           // If health / lean-bulk / protein goal surfaced, show 3 approachable radial sketch dials
@@ -2520,46 +2685,46 @@ export function renderPocketChefWebClientHtml(
             const dials = el("div", "wb-dials-row");
             dials.appendChild(buildRadialDial("Protein Focus", cookbook.length > 0 ? 0.89 : 0.72, cookbook.length > 0 ? "~40g target anchor" : "Dialing in breakfast", "#D64D34"));
             dials.appendChild(buildRadialDial("Fiber & Greens", pantry.length > 1 ? 0.78 : 0.55, "Pair berries, greens, oats", "#6B9AA6"));
-            dials.appendChild(buildRadialDial("Pantry Grounded", pantry.length > 0 ? 0.94 : 0.45, pantry.length > 0 ? pantry.length + " confirmed on hand" : "Staples + quick fridge note", "#46614E"));
+            dials.appendChild(buildRadialDial("Pantry Grounded", pantry.length > 0 ? 0.94 : 0.45, pantry.length > 0 ? pantry.length + " confirmed on hand" : "US fridge baseline active", "#46614E"));
             dialWrap.appendChild(dials);
             elWhiteboardStage.appendChild(dialWrap);
           }
 
-          // Widget 1: What's Usually Around? (Zero-friction staple flipper)
+          // Widget 1: Likely in a US Fridge (Preloaded by location + US research, tap to confirm or × to dismiss)
           const aroundCard = el("div", "wb-card");
           const ah = el("div", "wb-card-head");
-          ah.appendChild(el("span", "wb-card-kicker sage", "01 · What's Usually Around?"));
-          ah.appendChild(el("span", "kb-util-mono", pantry.length > 0 ? pantry.length + " on hand" : "tap any"));
+          ah.appendChild(el("span", "wb-card-kicker sage", "01 · Likely in a US Fridge"));
+          ah.appendChild(el("span", "kb-util-mono", (pantry.length > 0 ? pantry.length + " confirmed · " : "") + activePreload.regionCode + " research-backed"));
           aroundCard.appendChild(ah);
-          aroundCard.appendChild(el("h3", "wb-card-title", "Quick Fridge & Staple Pulse"));
-          aroundCard.appendChild(el("p", "wb-card-copy", "Tap what's actually in your kitchen right now — keeps suggestions 100% realistic."));
+          aroundCard.appendChild(el("h3", "wb-card-title", "Likely US Fridge & Pantry Pulse"));
+          aroundCard.appendChild(el("p", "wb-card-copy", "Preloaded by US household likelihood (USDA / YouGov). Tap to confirm on hand, or × if you don't stock it."));
           const quickWrap = el("div", "wb-chip-wrap");
-          const onHandLower = new Set(pantry.map((p) => String(p.name || "").toLowerCase()));
-          for (const st of COMMON_STAPLES.slice(0, 10)) {
-            const active = state.selectedStaples.has(st) || onHandLower.has(st.toLowerCase());
-            const b = el("button", "wb-pill-btn" + (active ? " active" : ""), st);
-            b.type = "button";
-            b.addEventListener("click", () => {
-              if (state.selectedStaples.has(st)) state.selectedStaples.delete(st);
-              else state.selectedStaples.add(st);
-              renderWhiteboardStage();
+          for (const cp of pantry.slice(0, 6)) {
+            const cPill = el("span", "wb-preload-pill confirmed");
+            const cBtn = el("span", "wb-preload-main", cp.name + " ✓");
+            const cRm = el("button", "wb-preload-dismiss", "×");
+            cRm.type = "button";
+            cRm.setAttribute("aria-label", "Remove " + cp.name);
+            cRm.addEventListener("click", () => {
+              sendAction(currentTurnId(), "wb_kitchen_preload", "food_picture.kitchen_item", { action: "dismiss", itemName: cp.name }, null);
             });
-            quickWrap.appendChild(b);
+            cPill.appendChild(cBtn);
+            cPill.appendChild(cRm);
+            quickWrap.appendChild(cPill);
+          }
+          for (const item of activePreload.fridgeItems.slice(0, 10)) {
+            quickWrap.appendChild(buildPreloadPill(item));
           }
           aroundCard.appendChild(quickWrap);
-          if (state.selectedStaples.size > 0) {
-            const sendRow = el("div", "btn-row");
-            const applyBtn = el("button", "btn-primary", "Tell Chef (" + state.selectedStaples.size + " picked)");
-            applyBtn.type = "button";
-            applyBtn.addEventListener("click", () => {
-              const chosen = Array.from(state.selectedStaples);
-              state.selectedStaples.clear();
-              const msg = "Here's what I actually have in my fridge and pantry right now: " + chosen.join(", ") + ".";
-              void streamTurn({ inputType: "message", text: msg }, msg);
-            });
-            sendRow.appendChild(applyBtn);
-            aroundCard.appendChild(sendRow);
-          }
+          const navRow = el("div", "btn-row");
+          const fullKitchenLink = el("button", "wb-link-btn", "View full US Kitchen (" + activePreload.items.length + ") →");
+          fullKitchenLink.type = "button";
+          fullKitchenLink.addEventListener("click", () => {
+            state.kbView = "kitchen";
+            renderWhiteboardStage();
+          });
+          navRow.appendChild(fullKitchenLink);
+          aroundCard.appendChild(navRow);
           elWhiteboardStage.appendChild(aroundCard);
 
           // Widget 2: Bad Habits of the Past (Zero-guilt discovery)
@@ -2696,25 +2861,114 @@ export function renderPocketChefWebClientHtml(
 
         // Focused Knowledge Base Views
         if (view === "kitchen") {
-          elWbKicker.textContent = "KNOWLEDGE BASE · 01 KITCHEN";
-          elWbTitle.textContent = "Kitchen (On Hand & Chef's Notes)";
-          elWbSubtitle.textContent = "Confirmed fridge/pantry ingredients and saved stove technique notes.";
-          const kCard = el("div", "wb-card wide");
-          kCard.appendChild(el("h3", "wb-card-title", pantry.length > 0 ? "Confirmed On Hand (" + pantry.length + ")" : "Nothing Pinned on Hand Yet"));
+          elWbKicker.textContent = "KNOWLEDGE BASE · 01 KITCHEN (" + activePreload.regionCode + " LIKELIHOOD)";
+          elWbTitle.textContent = "Kitchen (US Fridge & Pantry)";
+          elWbSubtitle.textContent = "Preloaded by US household fridge & pantry likelihood (USDA ERS / YouGov / Statista). Tap to confirm on hand, or × if you don't stock it.";
+
+          // 1. Confirmed On Hand Card
+          const confirmedCard = el("div", "wb-card wide");
+          const ch = el("div", "wb-card-head");
+          ch.appendChild(el("span", "wb-card-kicker sage", "Confirmed On Hand"));
+          ch.appendChild(el("span", "kb-util-mono", pantry.length + " verified"));
+          confirmedCard.appendChild(ch);
+          confirmedCard.appendChild(el("h3", "wb-card-title", pantry.length > 0 ? "Confirmed in Your Kitchen (" + pantry.length + ")" : "Nothing Confirmed Yet — Preloaded Baseline Active Below"));
           if (pantry.length === 0) {
-            kCard.appendChild(el("p", "wb-card-copy", "Use Share Fridge / Pantry in the left bar or mention what's in your fridge while chatting."));
+            confirmedCard.appendChild(el("p", "wb-card-copy", "Tap any preloaded item below to confirm it's on hand, use Share Fridge / Pantry, or just mention what's in your fridge while chatting."));
           } else {
             const wrap = el("div", "wb-chip-wrap");
-            for (const p of pantry) wrap.appendChild(el("span", "wb-pill-btn active", p.name));
-            kCard.appendChild(wrap);
+            for (const p of pantry) {
+              const cPill = el("span", "wb-preload-pill confirmed");
+              cPill.appendChild(el("span", "wb-preload-main", p.name + " ✓"));
+              const cRm = el("button", "wb-preload-dismiss", "×");
+              cRm.type = "button";
+              cRm.setAttribute("aria-label", "Remove " + p.name);
+              cRm.addEventListener("click", () => {
+                sendAction(currentTurnId(), "kb_kitchen_confirmed", "food_picture.kitchen_item", { action: "dismiss", itemName: p.name }, null);
+              });
+              cPill.appendChild(cRm);
+              wrap.appendChild(cPill);
+            }
+            confirmedCard.appendChild(wrap);
           }
-          for (const n of notes) {
-            const row = el("div", "fp-entry");
-            row.appendChild(el("strong", "", n.title));
-            if (n.summary) row.appendChild(el("div", "wb-card-copy", n.summary));
-            kCard.appendChild(row);
+          elWhiteboardStage.appendChild(confirmedCard);
+
+          // 2. Likely in a US Fridge (Preloaded)
+          const fridgeCard = el("div", "wb-card wide");
+          const fh = el("div", "wb-card-head");
+          fh.appendChild(el("span", "wb-card-kicker cyan", "Likely in a US Fridge · Preloaded"));
+          fh.appendChild(el("span", "kb-util-mono", activePreload.fridgeItems.length + " items · region: " + activePreload.regionCode));
+          fridgeCard.appendChild(fh);
+          fridgeCard.appendChild(el("h3", "wb-card-title", "US Refrigerator Penetration Baseline"));
+          if (activePreload.filteredForAllergensCount > 0) {
+            fridgeCard.appendChild(el("p", "wb-card-copy", activePreload.filteredForAllergensCount + " item(s) hidden automatically for your allergen safety profile."));
           }
-          elWhiteboardStage.appendChild(kCard);
+          const fridgeSubZones = ["Fridge Door", "Dairy & Eggs", "Produce Drawer"];
+          for (const sz of fridgeSubZones) {
+            const zoneItems = activePreload.fridgeItems.filter((i) => i.subZone === sz);
+            if (!zoneItems.length) continue;
+            const grp = el("div", "wb-zone-group");
+            grp.appendChild(el("div", "wb-zone-label", sz));
+            const zWrap = el("div", "wb-chip-wrap");
+            for (const item of zoneItems) zWrap.appendChild(buildPreloadPill(item));
+            grp.appendChild(zWrap);
+            fridgeCard.appendChild(grp);
+          }
+          elWhiteboardStage.appendChild(fridgeCard);
+
+          // 3. Likely US Dry Pantry & Freezer
+          const pfCard = el("div", "wb-card wide");
+          const pfh = el("div", "wb-card-head");
+          pfh.appendChild(el("span", "wb-card-kicker sage", "Likely US Dry Pantry & Freezer"));
+          pfh.appendChild(el("span", "kb-util-mono", activePreload.pantryFreezerItems.length + " staples"));
+          pfCard.appendChild(pfh);
+          pfCard.appendChild(el("h3", "wb-card-title", "Dry Cupboard & Freezer Baseline"));
+          for (const sz of ["Dry Pantry", "Freezer"]) {
+            const zoneItems = activePreload.pantryFreezerItems.filter((i) => i.subZone === sz);
+            if (!zoneItems.length) continue;
+            const grp = el("div", "wb-zone-group");
+            grp.appendChild(el("div", "wb-zone-label", sz));
+            const zWrap = el("div", "wb-chip-wrap");
+            for (const item of zoneItems) zWrap.appendChild(buildPreloadPill(item));
+            grp.appendChild(zWrap);
+            pfCard.appendChild(grp);
+          }
+          elWhiteboardStage.appendChild(pfCard);
+
+          // 4. Dismissed Items & Saved Chef's Notes
+          if (activePreload.dismissedItems.length > 0 || notes.length > 0) {
+            const extraCard = el("div", "wb-card wide" + (notes.length === 0 ? " dashed" : ""));
+            if (activePreload.dismissedItems.length > 0) {
+              const dh = el("div", "wb-card-head");
+              dh.appendChild(el("span", "wb-card-kicker muted", "Marked Not in Kitchen"));
+              const restoreAllBtn = el("button", "wb-link-btn", "Restore all (" + activePreload.dismissedItems.length + ")");
+              restoreAllBtn.type = "button";
+              restoreAllBtn.addEventListener("click", () => {
+                sendAction(currentTurnId(), "kb_kitchen_restore", "food_picture.kitchen_item", { action: "restore", restoreAll: true }, null);
+              });
+              dh.appendChild(restoreAllBtn);
+              extraCard.appendChild(dh);
+              const dWrap = el("div", "wb-chip-wrap");
+              for (const item of activePreload.dismissedItems) {
+                const rBtn = el("button", "wb-pill-btn", "+ Restore " + item.displayName);
+                rBtn.type = "button";
+                rBtn.addEventListener("click", () => {
+                  sendAction(currentTurnId(), "kb_kitchen_restore", "food_picture.kitchen_item", { action: "restore", key: item.key, itemName: item.displayName }, null);
+                });
+                dWrap.appendChild(rBtn);
+              }
+              extraCard.appendChild(dWrap);
+            }
+            if (notes.length > 0) {
+              extraCard.appendChild(el("h3", "wb-card-title", "Saved Chef's Notes (" + notes.length + ")"));
+              for (const n of notes) {
+                const row = el("div", "fp-entry");
+                row.appendChild(el("strong", "", n.title));
+                if (n.summary) row.appendChild(el("div", "wb-card-copy", n.summary));
+                extraCard.appendChild(row);
+              }
+            }
+            elWhiteboardStage.appendChild(extraCard);
+          }
           return;
         }
 

@@ -32,6 +32,7 @@ import {
   classifyIngredientLikelihood,
   computeJointAvailability,
   detectUnverifiedPerishableAssumptions,
+  getRegionalKitchenPreload,
 } from "./pantry-likelihood.js";
 import {
   IDEAL_PERSONAS,
@@ -981,5 +982,56 @@ describe("Household Pantry Likelihood Model, Ideal Personas, Device Sync, Trunca
     assert.equal(spec.collectionHooks?.cookbookCandidate?.title, "Lean Bulk Eggs & Cinnamon Oats");
     assert.equal(spec.collectionHooks?.supplyChainUpdates?.[0]?.store, "Trader Joe's");
     assert.equal(spec.collectionHooks?.deferFridgePhotoNudge?.title, "Snap your fridge later");
+  });
+
+  it("preloads US fridge and pantry items by research likelihood with allergen, dismissal, and confirmed-item filtering", () => {
+    const usPreload = getRegionalKitchenPreload("US");
+    assert.equal(usPreload.regionCode, "US");
+    assert.equal(usPreload.regionLabel, "United States (US)");
+    assert.ok(usPreload.items.length >= 20);
+    // Verify descending likelihood sort
+    for (let i = 1; i < usPreload.items.length; i += 1) {
+      assert.ok(
+        usPreload.items[i - 1]!.likelihoodPct >= usPreload.items[i]!.likelihoodPct,
+        "Preload items must be sorted descending by likelihoodPct",
+      );
+    }
+    assert.ok(usPreload.items.some((i) => i.key === "ketchup" && i.storageZone === "fridge"));
+    assert.ok(usPreload.items.some((i) => i.key === "eggs" && i.storageZone === "fridge"));
+
+    // Unsupported/blank region defaults cleanly to US
+    const fallbackPreload = getRegionalKitchenPreload("ZZ");
+    assert.equal(fallbackPreload.regionCode, "US");
+    assert.equal(fallbackPreload.items.length, usPreload.items.length);
+
+    // Hard allergens hide unsafe items automatically
+    const allergenFiltered = getRegionalKitchenPreload("US", ["DAIRY", "EGG", "PEANUT"]);
+    assert.ok(allergenFiltered.filteredForAllergensCount >= 7);
+    const allergenKeys = new Set(allergenFiltered.items.map((i) => i.key));
+    for (const removed of ["milk", "butter", "cheese", "yogurt", "eggs", "mayonnaise", "peanut_butter"]) {
+      assert.equal(allergenKeys.has(removed), false, `${removed} should be filtered by hardAllergens`);
+    }
+
+    // Dismissed items and already-confirmed ingredients are omitted
+    const filtered = getRegionalKitchenPreload(
+      "US",
+      [],
+      ["ketchup", "hot_sauce"],
+      [{ id: "ing_eggs", name: "Eggs", note: "On hand", used: false }],
+    );
+    const filteredKeys = new Set(filtered.items.map((i) => i.key));
+    assert.equal(filteredKeys.has("ketchup"), false);
+    assert.equal(filteredKeys.has("hot_sauce"), false);
+    assert.equal(filteredKeys.has("eggs"), false);
+
+    // Prompt grounding includes US location baseline & respects dismissed items
+    const mem = normalizeRelationshipMemory({
+      ...createEmptyMemory(),
+      kitchenRegion: "US",
+      dismissedLikelihoodKeys: ["ketchup", "mayonnaise"],
+    });
+    const prompt = buildSystemPromptWithCalibration(mem, createDefaultBehaviorPolicy(), "turn_2");
+    assert.ok(prompt.includes("ASSUMED LOCATION BASELINE (US)"));
+    assert.ok(prompt.includes("USER MARKED NOT IN KITCHEN (NEVER suggest these): [Ketchup, Mayonnaise]"));
   });
 });

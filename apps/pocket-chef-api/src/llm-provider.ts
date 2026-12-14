@@ -39,6 +39,8 @@ import {
   COMMON_CONDITIONAL_EXAMPLES,
   PERISHABLE_NEVER_ASSUME_EXAMPLES,
   UNIVERSAL_STAPLE_EXAMPLES,
+  US_KITCHEN_LIKELIHOOD_PRELOAD,
+  getRegionalKitchenPreload,
 } from "./domain/pantry-likelihood.js";
 import {
   buildEvalLoopCalibrationXml,
@@ -415,6 +417,31 @@ export function buildSystemPromptWithCalibration(
           ? `User is on web with no native health bridge (\`healthPlatform: none\`), carrying synced health goal summary: "${deviceContext.healthGoalSummary}". Honor this goal directly in conversation without pitching native mobile health permissions.`
           : "User is on web with no native health bridge (`healthPlatform: none`): explore what 'healthy' means to them directly in conversation without pitching native mobile health permissions.";
 
+  const preload = getRegionalKitchenPreload(
+    memory.kitchenRegion ?? "US",
+    memory.hardAllergens,
+    memory.dismissedLikelihoodKeys ?? [],
+    knownIngredients,
+  );
+  const topBaselineNames = preload.items
+    .filter((i) => i.likelihoodPct >= 80)
+    .slice(0, 8)
+    .map((i) => `${i.displayName} ${i.likelihoodPct}%`);
+  const dismissedSet = new Set(
+    (memory.dismissedLikelihoodKeys ?? []).map((k) => k.toLowerCase()),
+  );
+  const dismissedDisplayNames = US_KITCHEN_LIKELIHOOD_PRELOAD.filter((i) =>
+    dismissedSet.has(i.key.toLowerCase()),
+  ).map((i) => i.displayName);
+  const regionalBaselineRule = [
+    `ASSUMED LOCATION BASELINE (${preload.regionCode}): Probabilistic unconfirmed US kitchen items: [${topBaselineNames.join(", ")}]. Use only with light conditional framing ('if you've got...') until confirmed.`,
+    ...(dismissedDisplayNames.length > 0
+      ? [
+          `USER MARKED NOT IN KITCHEN (NEVER suggest these): [${dismissedDisplayNames.join(", ")}].`,
+        ]
+      : []),
+  ].join("\n");
+
   const pantryGroundingRule =
     knownIngredients.length === 0
       ? [
@@ -430,6 +457,7 @@ export function buildSystemPromptWithCalibration(
           "- If you offer ONE immediate, zero-friction home fallback while orienting, stick STRICTLY to Tier-1 universal staples (" +
             UNIVERSAL_STAPLE_EXAMPLES.join(", ") +
             ") and frame any optional extras conditionally ('if you happen to have...').",
+          regionalBaselineRule,
         ].join("\n")
       : [
           `KNOWN PANTRY ITEMS ON HAND: [${knownIngredients.join(", ")}].`,
@@ -442,6 +470,7 @@ export function buildSystemPromptWithCalibration(
           "- Still NEVER silently assume unlisted Tier-3 perishables (" +
             PERISHABLE_NEVER_ASSUME_EXAMPLES.slice(0, 7).join(", ") +
             ") unless framed explicitly as optional ('if you happen to have...').",
+          regionalBaselineRule,
         ].join("\n");
 
   return [

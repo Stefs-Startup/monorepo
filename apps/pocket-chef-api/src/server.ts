@@ -61,6 +61,10 @@ import {
   type ParsedUserUtterance,
 } from "./domain/nl-parser.js";
 import {
+  US_KITCHEN_LIKELIHOOD_PRELOAD,
+  getRegionalKitchenPreload,
+} from "./domain/pantry-likelihood.js";
+import {
   EvalStore,
   EvalValidationError,
   scrubEvalText,
@@ -556,6 +560,7 @@ const FOOD_PICTURE_ACTION_NAMES = new Set([
   "food_picture.save_cookbook",
   "food_picture.save_black_book",
   "food_picture.update_supply",
+  "food_picture.kitchen_item",
   "nudge.snooze",
   "nudge.dismiss",
   "nudge.complete",
@@ -1014,6 +1019,116 @@ function handleFoodPictureAction(
         value: "complete",
         attributes: { action: "complete", nudgeKind: kind, surface },
       };
+      break;
+    }
+
+    case "food_picture.kitchen_item": {
+      const subAction =
+        typeof ctx.action === "string" ? ctx.action.trim().toLowerCase() : "confirm";
+      const rawKey =
+        typeof ctx.key === "string"
+          ? scrubEvalText(ctx.key).trim().toLowerCase()
+          : "";
+      const rawName =
+        typeof ctx.itemName === "string"
+          ? scrubEvalText(ctx.itemName).trim()
+          : typeof ctx.name === "string"
+            ? scrubEvalText(ctx.name).trim()
+            : "";
+      const matchedCatalog = US_KITCHEN_LIKELIHOOD_PRELOAD.find(
+        (entry) =>
+          (rawKey && entry.key.toLowerCase() === rawKey) ||
+          (rawName && entry.displayName.toLowerCase() === rawName.toLowerCase()),
+      );
+      const itemKey =
+        matchedCatalog?.key ??
+        (rawKey || rawName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+      const displayName =
+        matchedCatalog?.displayName ?? (rawName || itemKey.replace(/_/g, " ") || "Kitchen staple");
+      const currentDismissed = [...(nextMemory.dismissedLikelihoodKeys ?? [])];
+
+      if (subAction === "dismiss") {
+        const nextDismissed = itemKey
+          ? Array.from(new Set([...currentDismissed, itemKey])).slice(0, 60)
+          : currentDismissed;
+        const lowerName = displayName.toLowerCase();
+        nextMemory = {
+          ...nextMemory,
+          dismissedLikelihoodKeys: nextDismissed,
+          knownIngredients: nextMemory.knownIngredients.map((p) =>
+            p.id === `ing_${itemKey}` || p.name.trim().toLowerCase() === lowerName
+              ? { ...p, used: true }
+              : p,
+          ),
+        };
+        replyText = `Got it — won't assume ${displayName} is in your kitchen.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "kitchen", action: "dismiss", surface },
+        };
+      } else if (subAction === "restore") {
+        const restoreAll = ctx.restoreAll === true;
+        const nextDismissed = restoreAll
+          ? []
+          : currentDismissed.filter((k) => k.toLowerCase() !== itemKey);
+        nextMemory = {
+          ...nextMemory,
+          dismissedLikelihoodKeys: nextDismissed,
+        };
+        replyText = restoreAll
+          ? "Restored dismissed US kitchen likelihood items."
+          : `Restored ${displayName} to your US kitchen baseline.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "kitchen", action: "restore", surface },
+        };
+      } else if (subAction === "set_region") {
+        const rawRegion =
+          typeof ctx.regionCode === "string" ? ctx.regionCode.trim().toUpperCase() : "US";
+        const regionCode = /^[A-Z]{2}$/.test(rawRegion) ? rawRegion : "US";
+        nextMemory = {
+          ...nextMemory,
+          kitchenRegion: regionCode,
+        };
+        replyText = `Kitchen region baseline set to ${regionCode}.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "kitchen", action: "set_region", regionCode, surface },
+        };
+      } else {
+        const nextDismissed = currentDismissed.filter(
+          (k) => k.toLowerCase() !== itemKey,
+        );
+        const lowerName = displayName.toLowerCase();
+        const existingIdx = nextMemory.knownIngredients.findIndex(
+          (p) =>
+            p.id === `ing_${itemKey}` || p.name.trim().toLowerCase() === lowerName,
+        );
+        const updatedIngredients =
+          existingIdx >= 0
+            ? nextMemory.knownIngredients.map((p, idx) =>
+                idx === existingIdx ? { ...p, used: false } : p,
+              )
+            : [
+                ...nextMemory.knownIngredients,
+                {
+                  id: `ing_${itemKey || "item"}`,
+                  name: displayName,
+                  note: "Confirmed from US fridge/pantry preload",
+                  used: false,
+                },
+              ];
+        nextMemory = {
+          ...nextMemory,
+          knownIngredients: updatedIngredients,
+          dismissedLikelihoodKeys: nextDismissed,
+        };
+        replyText = `Confirmed ${displayName} on hand in your Kitchen.`;
+        signalToEmit = {
+          signalType: "food_picture_saved",
+          attributes: { pillar: "kitchen", action: "confirm", surface },
+        };
+      }
       break;
     }
   }
@@ -2140,6 +2255,27 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         sendJson(res, 200, body, { traceparent: trace.traceparent });
         store.recordRequestMetric({
           route: "/health",
+          method,
+          statusCode: 200,
+          durationMs: Date.now() - reqStart,
+          traceId: trace.traceId,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/v1/kitchen/preload") {
+        const regionParam = url.searchParams.get("region") ?? "US";
+        const sid = url.searchParams.get("sessionId");
+        const sessionMem = sid ? sessions.get(sid)?.engineState.memory : undefined;
+        const preload = getRegionalKitchenPreload(
+          sessionMem?.kitchenRegion ?? regionParam,
+          sessionMem?.hardAllergens ?? [],
+          sessionMem?.dismissedLikelihoodKeys ?? [],
+          sessionMem?.knownIngredients ?? [],
+        );
+        sendJson(res, 200, preload, { traceparent: trace.traceparent });
+        store.recordRequestMetric({
+          route: "/api/v1/kitchen/preload",
           method,
           statusCode: 200,
           durationMs: Date.now() - reqStart,

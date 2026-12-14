@@ -6,7 +6,7 @@
  * fresh herbs, pepitas, specialty cheeses) are sitting in an uninspected kitchen.
  */
 
-import type { KitchenPantryItem } from "./models.js";
+import type { Allergen, KitchenPantryItem } from "./models.js";
 
 export const PANTRY_LIKELIHOOD_TIERS = [
   "universal_staple",
@@ -1047,5 +1047,396 @@ export function computeJointAvailability(
     ),
     jointAvailabilityPct,
     violatesJointThreshold,
+  };
+}
+
+export const KITCHEN_STORAGE_ZONES = ["fridge", "pantry", "freezer"] as const;
+
+export type KitchenStorageZone = (typeof KITCHEN_STORAGE_ZONES)[number];
+
+export const SUPPORTED_KITCHEN_REGIONS = ["US"] as const;
+
+export type KitchenRegionCode = (typeof SUPPORTED_KITCHEN_REGIONS)[number];
+
+export interface PreloadedKitchenItem {
+  readonly key: string;
+  readonly displayName: string;
+  readonly storageZone: KitchenStorageZone;
+  readonly subZone: string;
+  readonly tier: PantryLikelihoodTier;
+  readonly likelihoodPct: number;
+  readonly researchBasis: string;
+  readonly allergens?: readonly Allergen[];
+  readonly matchAliases?: readonly string[];
+}
+
+export interface RegionalKitchenPreload {
+  readonly regionCode: KitchenRegionCode;
+  readonly regionLabel: string;
+  readonly researchSummary: string;
+  readonly items: readonly PreloadedKitchenItem[];
+  readonly filteredForAllergensCount: number;
+  readonly dismissedKeys: readonly string[];
+}
+
+export const US_KITCHEN_LIKELIHOOD_PRELOAD: readonly PreloadedKitchenItem[] = [
+  // Fridge: Fridge Door, Dairy & Eggs, Produce Drawer (ordered by likelihoodPct desc)
+  {
+    key: "ketchup",
+    displayName: "Ketchup",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "universal_staple",
+    likelihoodPct: 92,
+    researchBasis: "YouGov / US consumer condiment surveys cite ketchup as the #1 chilled door item (>90%).",
+    matchAliases: ["ketchup", "tomato ketchup"],
+  },
+  {
+    key: "eggs",
+    displayName: "Eggs",
+    storageZone: "fridge",
+    subZone: "Dairy & Eggs",
+    tier: "universal_staple",
+    likelihoodPct: 86,
+    researchBasis: "USDA ERS disappearance (~280-300 eggs/yr); USDA commercial washing removes cuticle so US homes refrigerate eggs.",
+    allergens: ["EGG"],
+    matchAliases: ["egg", "eggs"],
+  },
+  {
+    key: "butter",
+    displayName: "Butter",
+    storageZone: "fridge",
+    subZone: "Dairy & Eggs",
+    tier: "universal_staple",
+    likelihoodPct: 84,
+    researchBasis: "BLS weekly purchase staple; majority of US households refrigerate butter sticks or tubs.",
+    allergens: ["DAIRY"],
+    matchAliases: ["butter", "salted butter", "unsalted butter"],
+  },
+  {
+    key: "milk",
+    displayName: "Milk / Plant Milk",
+    storageZone: "fridge",
+    subZone: "Dairy & Eggs",
+    tier: "universal_staple",
+    likelihoodPct: 82,
+    researchBasis: "USDA ERS / BLS weekly fluid milk & plant-milk refrigerator core staple (~80-85% of US homes).",
+    allergens: ["DAIRY"],
+    matchAliases: ["milk", "whole milk", "skim milk", "oat milk", "almond milk", "plant milk"],
+  },
+  {
+    key: "cheese",
+    displayName: "Cheddar / Shredded Cheese",
+    storageZone: "fridge",
+    subZone: "Dairy & Eggs",
+    tier: "common_conditional",
+    likelihoodPct: 78,
+    researchBasis: "Consumer fridge audits place packaged sliced/shredded cheese in ~3 out of 4 US refrigerators.",
+    allergens: ["DAIRY"],
+    matchAliases: ["cheese", "cheddar", "mozzarella", "shredded cheese", "swiss cheese"],
+  },
+  {
+    key: "mayonnaise",
+    displayName: "Mayonnaise",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 76,
+    researchBasis: "Core US fridge-door sandwich and dressing condiment (~75%+ penetration).",
+    allergens: ["EGG"],
+    matchAliases: ["mayo", "mayonnaise"],
+  },
+  {
+    key: "salad_dressing",
+    displayName: "Salad Dressing",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 76,
+    researchBasis: "Bottled dressings (ranch/vinaigrette/Italian) consistently rank top-3 in US fridge-door surveys.",
+    matchAliases: ["salad dressing", "ranch", "vinaigrette", "italian dressing"],
+  },
+  {
+    key: "mustard",
+    displayName: "Mustard",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 74,
+    researchBasis: "Long-shelf-life US condiment staple with high cold-door persistence across grocery cycles.",
+    matchAliases: ["mustard", "dijon mustard", "yellow mustard", "whole grain mustard"],
+  },
+  {
+    key: "jam_or_jelly",
+    displayName: "Jam / Jelly",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 72,
+    researchBasis: "Breakfast spread staple with multi-month refrigerated shelf life.",
+    matchAliases: ["jam", "jelly", "strawberry jam", "preserves"],
+  },
+  {
+    key: "soy_sauce",
+    displayName: "Soy Sauce",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 72,
+    researchBasis: "High-persistence savory pantry/fridge condiment after opening.",
+    allergens: ["SOY", "GLUTEN"],
+    matchAliases: ["soy sauce", "tamari"],
+  },
+  {
+    key: "hot_sauce",
+    displayName: "Hot Sauce",
+    storageZone: "fridge",
+    subZone: "Fridge Door",
+    tier: "common_conditional",
+    likelihoodPct: 70,
+    researchBasis: "Durable US condiment bottle kept cold or shelf-stable for months.",
+    matchAliases: ["hot sauce", "sriracha", "tabasco"],
+  },
+  {
+    key: "apples",
+    displayName: "Apples",
+    storageZone: "fridge",
+    subZone: "Produce Drawer",
+    tier: "common_conditional",
+    likelihoodPct: 65,
+    researchBasis: "Top US crisper-drawer fruit with a 2-4 week cold usability window.",
+    matchAliases: ["apple", "apples"],
+  },
+  {
+    key: "yogurt",
+    displayName: "Plain / Greek Yogurt",
+    storageZone: "fridge",
+    subZone: "Dairy & Eggs",
+    tier: "common_conditional",
+    likelihoodPct: 64,
+    researchBasis: "High weekday breakfast penetration (~60-65%); confirm or offer swap before anchoring.",
+    allergens: ["DAIRY"],
+    matchAliases: ["yogurt", "greek yogurt", "plain yogurt"],
+  },
+  {
+    key: "carrots",
+    displayName: "Carrots",
+    storageZone: "fridge",
+    subZone: "Produce Drawer",
+    tier: "common_conditional",
+    likelihoodPct: 62,
+    researchBasis: "High-durability US crisper vegetable (2-4 week cold shelf life).",
+    matchAliases: ["carrot", "carrots"],
+  },
+  {
+    key: "leafy_greens",
+    displayName: "Spinach / Salad Greens",
+    storageZone: "fridge",
+    subZone: "Produce Drawer",
+    tier: "common_conditional",
+    likelihoodPct: 58,
+    researchBasis: "Common US weekday greens (~58%), kept conditional due to 4-6 day spoilage window.",
+    matchAliases: ["spinach", "baby spinach", "bagged spinach", "salad greens", "mixed greens", "leafy greens"],
+  },
+
+  // Dry Pantry
+  {
+    key: "salt",
+    displayName: "Salt",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 98,
+    researchBasis: "Near-universal US seasoning baseline across grocery panels.",
+    matchAliases: ["salt", "kosher salt", "table salt", "sea salt"],
+  },
+  {
+    key: "black_pepper",
+    displayName: "Black Pepper",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 96,
+    researchBasis: "Near-universal US spice-rack staple.",
+    matchAliases: ["black pepper", "pepper", "cracked pepper"],
+  },
+  {
+    key: "cooking_oil",
+    displayName: "Olive / Cooking Oil",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 95,
+    researchBasis: "Baseline US cooking fat alongside butter.",
+    matchAliases: ["olive oil", "cooking oil", "vegetable oil", "canola oil", "neutral oil"],
+  },
+  {
+    key: "pasta",
+    displayName: "Dried Pasta",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 87,
+    researchBasis: "Long-shelf-life US cupboard staple (~87% penetration).",
+    allergens: ["GLUTEN"],
+    matchAliases: ["pasta", "spaghetti", "penne", "macaroni", "dried pasta"],
+  },
+  {
+    key: "garlic_powder",
+    displayName: "Garlic Powder",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 86,
+    researchBasis: "Top shelf-stable aromatic seasoning in US home kitchens.",
+    matchAliases: ["garlic powder", "granulated garlic"],
+  },
+  {
+    key: "bread",
+    displayName: "Bread / Toast",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 85,
+    researchBasis: "BLS weekly bakery purchase staple across US households.",
+    allergens: ["GLUTEN"],
+    matchAliases: ["bread", "toast", "sliced bread", "sandwich bread", "whole wheat bread"],
+  },
+  {
+    key: "rice",
+    displayName: "Rice",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 85,
+    researchBasis: "Core shelf-stable grain across ~85% of US households.",
+    matchAliases: ["rice", "white rice", "brown rice", "jasmine rice"],
+  },
+  {
+    key: "peanut_butter",
+    displayName: "Peanut Butter",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 83,
+    researchBasis: "High-penetration shelf-stable US protein & breakfast staple.",
+    allergens: ["PEANUT"],
+    matchAliases: ["peanut butter", "nut butter"],
+  },
+  {
+    key: "oats",
+    displayName: "Rolled / Instant Oats",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 82,
+    researchBasis: "Shelf-stable breakfast anchor (~82% US penetration).",
+    matchAliases: ["oats", "oatmeal", "rolled oats", "instant oats", "quick oats"],
+  },
+  {
+    key: "canned_beans",
+    displayName: "Canned Beans",
+    storageZone: "pantry",
+    subZone: "Dry Pantry",
+    tier: "universal_staple",
+    likelihoodPct: 81,
+    researchBasis: "Long-horizon US pantry protein/fiber staple.",
+    matchAliases: ["canned beans", "black beans", "beans", "chickpeas"],
+  },
+
+  // Freezer
+  {
+    key: "frozen_vegetables",
+    displayName: "Frozen Vegetables",
+    storageZone: "freezer",
+    subZone: "Freezer",
+    tier: "common_conditional",
+    likelihoodPct: 72,
+    researchBasis: "Primary low-spoilage backup vegetable in US home freezers.",
+    matchAliases: ["frozen vegetables", "frozen veggies", "frozen broccoli", "frozen peas"],
+  },
+  {
+    key: "frozen_berries",
+    displayName: "Frozen Berries",
+    storageZone: "freezer",
+    subZone: "Freezer",
+    tier: "common_conditional",
+    likelihoodPct: 58,
+    researchBasis: "Popular long-shelf-life breakfast/smoothie fruit without 3-day berry spoilage.",
+    matchAliases: ["frozen berries", "frozen blueberries", "frozen fruit"],
+  },
+];
+
+function isPreloadItemConfirmed(
+  item: PreloadedKitchenItem,
+  knownSet: ReadonlySet<string>,
+): boolean {
+  if (knownSet.size === 0) return false;
+  const keyWords = normalizeToken(item.key.replace(/_/g, " "));
+  const displayNorm = normalizeToken(item.displayName);
+  const candidates = [
+    item.key,
+    keyWords,
+    displayNorm,
+    ...(item.matchAliases ?? []).map((a) => normalizeToken(a)),
+  ].filter(Boolean);
+  for (const known of knownSet) {
+    if (candidates.includes(known)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure regional kitchen preload resolver (`ADR-007`).
+ *
+ * Defaults unsupported/empty regions to `"US"`, filters out items unsafe under `hardAllergens`,
+ * hides user-dismissed keys (`dismissedKeys`), and omits items already promoted into
+ * `confirmedIngredients` (`knownIngredients`).
+ */
+export function getRegionalKitchenPreload(
+  regionCode?: string | null,
+  hardAllergens: readonly Allergen[] = [],
+  dismissedKeys: readonly string[] = [],
+  confirmedIngredients: readonly (string | KitchenPantryItem)[] = [],
+): RegionalKitchenPreload {
+  const normalizedRegion = (regionCode ?? "").trim().toUpperCase();
+  const resolvedRegion: KitchenRegionCode =
+    normalizedRegion === "US" ? "US" : "US";
+  const allergenSet = new Set<Allergen>(hardAllergens);
+  const dismissedSet = new Set(
+    dismissedKeys.map((k) => k.trim().toLowerCase()).filter(Boolean),
+  );
+  const knownSet = buildKnownIngredientSet(confirmedIngredients);
+
+  let filteredForAllergensCount = 0;
+  const items: PreloadedKitchenItem[] = [];
+
+  for (const entry of US_KITCHEN_LIKELIHOOD_PRELOAD) {
+    if (
+      entry.allergens &&
+      entry.allergens.some((allergen) => allergenSet.has(allergen))
+    ) {
+      filteredForAllergensCount += 1;
+      continue;
+    }
+    if (dismissedSet.has(entry.key.toLowerCase())) {
+      continue;
+    }
+    if (isPreloadItemConfirmed(entry, knownSet)) {
+      continue;
+    }
+    items.push(entry);
+  }
+
+  items.sort((a, b) => b.likelihoodPct - a.likelihoodPct || a.key.localeCompare(b.key));
+
+  return {
+    regionCode: resolvedRegion,
+    regionLabel: "United States (US)",
+    researchSummary:
+      "Ordered by estimated US household fridge & pantry penetration (USDA ERS, BLS, YouGov/Statista) — tap to confirm on hand, or × if you don't stock it.",
+    items,
+    filteredForAllergensCount,
+    dismissedKeys: Array.from(dismissedSet),
   };
 }
