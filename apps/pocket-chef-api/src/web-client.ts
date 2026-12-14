@@ -2004,6 +2004,8 @@ export function renderPocketChefWebClientHtml(
         activeTab: "chef",
         kbView: "whiteboard",
         lastBoardSignature: "",
+        fridgeVisibleLimit: 12,
+        pantryVisibleLimit: 12,
         voiceFocusOpen: false,
         voiceTheme: "linen",
         ttsEnabled: false,
@@ -2556,18 +2558,23 @@ export function renderPocketChefWebClientHtml(
         return node;
       }
 
-      function sendAction(surfaceId, sourceComponentId, name, context, label) {
+      function sendAction(surfaceId, sourceComponentId, name, context, label, opts) {
         if (name === "nav.openChef") {
           setTab("chef");
           return;
         }
+        const autoSilent =
+          name === "food_picture.kitchen_item" || name === "food_picture.update_supply";
+        const effectiveOpts = opts && typeof opts === "object"
+          ? { silent: autoSilent, ...opts }
+          : { silent: autoSilent };
         void streamTurn({
           inputType: "action",
           action: {
             version: "1.0",
             action: { name, surfaceId, sourceComponentId, context: context || {} },
           },
-        }, label || null);
+        }, label || null, effectiveOpts);
       }
 
       function buildRadialDial(label, pct, subText, colorHex) {
@@ -3279,19 +3286,20 @@ export function renderPocketChefWebClientHtml(
           }
           elWhiteboardStage.appendChild(confirmedCard);
 
-          // 2. Likely in a US Fridge (Preloaded)
+          // 2. Likely in a US Fridge (Preloaded — rolling momentum window auto-refills as you tap!)
           const fridgeCard = el("div", "wb-card wide");
           const fh = el("div", "wb-card-head");
-          fh.appendChild(el("span", "wb-card-kicker cyan", "Likely in a US Fridge · Preloaded"));
-          fh.appendChild(el("span", "kb-util-mono", activePreload.fridgeItems.length + " items · region: " + activePreload.regionCode));
+          fh.appendChild(el("span", "wb-card-kicker cyan", "Likely in a US Fridge · Auto-Refilling"));
+          fh.appendChild(el("span", "kb-util-mono", activePreload.fridgeItems.length + " remaining · region: " + activePreload.regionCode));
           fridgeCard.appendChild(fh);
           fridgeCard.appendChild(el("h3", "wb-card-title", "US Refrigerator Penetration Baseline"));
           if (activePreload.filteredForAllergensCount > 0) {
             fridgeCard.appendChild(el("p", "wb-card-copy", activePreload.filteredForAllergensCount + " item(s) hidden automatically for your allergen safety profile."));
           }
-          const fridgeSubZones = ["Fridge Door", "Dairy & Eggs", "Produce Drawer"];
+          const visibleFridge = activePreload.fridgeItems.slice(0, state.fridgeVisibleLimit);
+          const fridgeSubZones = ["Fridge Door", "Dairy & Eggs", "Proteins & Deli", "Produce Drawer"];
           for (const sz of fridgeSubZones) {
-            const zoneItems = activePreload.fridgeItems.filter((i) => i.subZone === sz);
+            const zoneItems = visibleFridge.filter((i) => i.subZone === sz);
             if (!zoneItems.length) continue;
             const grp = el("div", "wb-zone-group");
             grp.appendChild(el("div", "wb-zone-label", sz));
@@ -3300,17 +3308,29 @@ export function renderPocketChefWebClientHtml(
             grp.appendChild(zWrap);
             fridgeCard.appendChild(grp);
           }
+          if (activePreload.fridgeItems.length > visibleFridge.length) {
+            const moreFridgeRow = el("div", "btn-row");
+            const moreFridgeBtn = el("button", "wb-link-btn", "Load more likely US fridge items (+" + (activePreload.fridgeItems.length - visibleFridge.length) + " more) →");
+            moreFridgeBtn.type = "button";
+            moreFridgeBtn.addEventListener("click", () => {
+              state.fridgeVisibleLimit += 12;
+              renderWhiteboardStage();
+            });
+            moreFridgeRow.appendChild(moreFridgeBtn);
+            fridgeCard.appendChild(moreFridgeRow);
+          }
           elWhiteboardStage.appendChild(fridgeCard);
 
-          // 3. Likely US Dry Pantry & Freezer
+          // 3. Likely US Dry Pantry & Freezer (Auto-refilling momentum window)
           const pfCard = el("div", "wb-card wide");
           const pfh = el("div", "wb-card-head");
           pfh.appendChild(el("span", "wb-card-kicker sage", "Likely US Dry Pantry & Freezer"));
-          pfh.appendChild(el("span", "kb-util-mono", activePreload.pantryFreezerItems.length + " staples"));
+          pfh.appendChild(el("span", "kb-util-mono", activePreload.pantryFreezerItems.length + " remaining"));
           pfCard.appendChild(pfh);
           pfCard.appendChild(el("h3", "wb-card-title", "Dry Cupboard & Freezer Baseline"));
+          const visiblePf = activePreload.pantryFreezerItems.slice(0, state.pantryVisibleLimit);
           for (const sz of ["Dry Pantry", "Freezer"]) {
-            const zoneItems = activePreload.pantryFreezerItems.filter((i) => i.subZone === sz);
+            const zoneItems = visiblePf.filter((i) => i.subZone === sz);
             if (!zoneItems.length) continue;
             const grp = el("div", "wb-zone-group");
             grp.appendChild(el("div", "wb-zone-label", sz));
@@ -3318,6 +3338,17 @@ export function renderPocketChefWebClientHtml(
             for (const item of zoneItems) zWrap.appendChild(buildPreloadPill(item));
             grp.appendChild(zWrap);
             pfCard.appendChild(grp);
+          }
+          if (activePreload.pantryFreezerItems.length > visiblePf.length) {
+            const morePfRow = el("div", "btn-row");
+            const morePfBtn = el("button", "wb-link-btn", "Load more pantry & freezer staples (+" + (activePreload.pantryFreezerItems.length - visiblePf.length) + " more) →");
+            morePfBtn.type = "button";
+            morePfBtn.addEventListener("click", () => {
+              state.pantryVisibleLimit += 12;
+              renderWhiteboardStage();
+            });
+            morePfRow.appendChild(morePfBtn);
+            pfCard.appendChild(morePfRow);
           }
           elWhiteboardStage.appendChild(pfCard);
 
@@ -4764,10 +4795,11 @@ export function renderPocketChefWebClientHtml(
         }
       }
 
-      async function streamTurn(payload, userLabel) {
+      async function streamTurn(payload, userLabel, opts) {
         if (state.busy) return;
         state.busy = true;
-        const isConversationTurn = payload.inputType === "message" || payload.inputType === "action";
+        const isSilent = Boolean(opts && opts.silent);
+        const isConversationTurn = !isSilent && (payload.inputType === "message" || payload.inputType === "action");
         if (isConversationTurn) setVoiceVisualState("thinking");
         const traceparent = makeTraceparent();
         const turnFrames = [];
@@ -4826,7 +4858,7 @@ export function renderPocketChefWebClientHtml(
                 if (Array.isArray(parsed.activeDirectives)) state.activeDirectives = parsed.activeDirectives;
               } else if (eventName === "a2ui") {
                 turnFrames.push(parsed);
-                applyA2UiEnvelope(parsed);
+                if (!isSilent) applyA2UiEnvelope(parsed);
               } else if (eventName === "memory") {
                 state.memory = parsed;
                 if (parsed && parsed.deviceContext) {
