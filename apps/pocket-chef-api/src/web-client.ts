@@ -1,6 +1,8 @@
 /**
- * Self-contained Pocket Chef A2UI v1.0 Web Client with Live Observability & Loop Inspector
- * and optional Datadog Browser RUM integration (`REQ-PC-10`, `REQ-PC-13`, `REQ-PC-16`).
+ * Self-contained Pocket Chef A2UI v1.0 Web Client with the "Personal Chef's Whiteboard"
+ * architecture (Her × Muse × taste-skill), Ultra-Minimal Voice/TTS Focus Mode,
+ * Stealth ⌘. Observability Drawer, and Datadog Browser RUM integration
+ * (`REQ-PC-10`, `REQ-PC-13`, `REQ-PC-16`).
  */
 
 import {
@@ -145,398 +147,1315 @@ export function renderPocketChefWebClientHtml(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Pocket Chef — Web Companion &amp; Observability Studio</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23B45309'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' font-family='system-ui,sans-serif' font-weight='700' fill='%23FFFFFF'%3EP%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23F6F2EA' stroke='%23DDD4C6' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23D64D34' opacity='0.22'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%23D64D34'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..600;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&display=swap" rel="stylesheet" />
   ${rumSnippet}
   <style>
     :root {
-      --bg: #FAF8F5;
-      --surface: #FFFFFF;
-      --surface-alt: #F3EFEA;
-      --border: #E2DBD1;
-      --ink: #1C1917;
-      --muted: #57534E;
-      --accent: #B45309;
-      --accent-dark: #92400E;
-      --accent-soft: #FEF3C7;
-      --ok-bg: #DCFCE7;
-      --ok-ink: #166534;
-      --warn-bg: #FEF3C7;
-      --warn-ink: #92400E;
-      --err-bg: #FEE2E2;
-      --err-ink: #991B1B;
-      --radius: 12px;
+      --bg: #F6F2EA;
+      --surface: #FBF9F5;
+      --surface-alt: #EDE6D9;
+      --dusk: #181412;
+      --border: #DDD4C6;
+      --ink: #1E1A17;
+      --muted: #6F665D;
+      --faint: #9B9186;
+      --accent: #D64D34;
+      --accent-dark: #B53B25;
+      --accent-soft: #F3DFD8;
+      --sage: #46614E;
+      --sage-soft: #E4ECE6;
+      --cyan: #6B9AA6;
+      --cyan-soft: #E5EFF2;
+      --ok-bg: #E4ECE6;
+      --ok-ink: #2D4A36;
+      --warn-bg: #F5EBD7;
+      --warn-ink: #8C5319;
+      --err-bg: #F8DFDB;
+      --err-ink: #992B1B;
+      --radius: 14px;
+      --font-serif: "Newsreader", "Georgia", serif;
+      --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--font-sans);
       background: var(--bg);
       color: var(--ink);
       height: 100vh;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
+      -webkit-font-smoothing: antialiased;
     }
-    header {
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      padding: 0.75rem 1.25rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 1rem;
-      flex-wrap: wrap;
+    .hidden { display: none !important; }
+
+    /* Minimal accessible button baseline */
+    button.ghost, a.ghost {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--ink);
+      padding: 0.36rem 0.72rem;
+      border-radius: 8px;
+      font-family: var(--font-sans);
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
-    .brand { display: flex; align-items: center; gap: 0.65rem; }
-    .brand h1 { font-size: 1.1rem; margin: 0; letter-spacing: -0.01em; }
+    button.ghost:hover, a.ghost:hover { background: var(--surface-alt); }
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+      border: none;
+      padding: 0.44rem 0.9rem;
+      border-radius: 9px;
+      font-family: var(--font-sans);
+      font-weight: 600;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+    .btn-primary:hover { background: var(--accent-dark); }
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
-      font-size: 0.75rem;
-      font-weight: 600;
-      padding: 0.22rem 0.6rem;
+      gap: 0.32rem;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      padding: 0.18rem 0.52rem;
       border-radius: 999px;
       background: var(--surface-alt);
       color: var(--muted);
       border: 1px solid var(--border);
     }
-    .pill.live { background: var(--ok-bg); color: var(--ok-ink); border-color: #BBF7D0; }
-    .pill.fallback { background: var(--warn-bg); color: var(--warn-ink); border-color: #FDE68A; }
-    .header-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-    .tab-group { display: inline-flex; background: var(--surface-alt); padding: 0.2rem; border-radius: 999px; border: 1px solid var(--border); }
-    .tab-btn {
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      padding: 0.35rem 0.85rem;
-      border-radius: 999px;
-      font-weight: 600;
-      font-size: 0.85rem;
-      cursor: pointer;
-    }
-    .tab-btn.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-    button.ghost, a.ghost {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--ink);
-      padding: 0.38rem 0.75rem;
-      border-radius: 8px;
-      font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
-      text-decoration: none;
-    }
-    button.ghost:hover, a.ghost:hover { background: var(--surface-alt); }
+    .pill.live { background: var(--ok-bg); color: var(--ok-ink); border-color: #C7D8CB; }
+    .pill.fallback { background: var(--warn-bg); color: var(--warn-ink); border-color: #E7CFA0; }
+
+    /* 3-Zone Workspace: Knowledge Base Nav | Chef's Whiteboard | Approachable Chat */
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 390px;
+      grid-template-columns: 224px minmax(0, 1fr) 440px;
       min-height: 0;
-    }
-    .workspace.inspector-hidden { grid-template-columns: minmax(0, 1fr); }
-    .workspace.inspector-hidden aside.inspector { display: none; }
-    @media (max-width: 960px) {
-      .workspace { grid-template-columns: minmax(0, 1fr); }
-      aside.inspector { border-left: none; border-top: 1px solid var(--border); max-height: 45vh; }
-    }
-    main.app-pane {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
+      position: relative;
       background: var(--bg);
     }
-    .scroll-area {
-      flex: 1;
-      overflow-y: auto;
-      padding: 1.25rem;
+    @media (max-width: 1120px) {
+      .workspace {
+        grid-template-columns: 200px minmax(0, 1fr) 390px;
+      }
+    }
+    @media (max-width: 900px) {
+      body { height: auto; overflow: auto; }
+      .workspace {
+        grid-template-columns: minmax(0, 1fr);
+        min-height: 100vh;
+      }
+      aside.kb-nav {
+        border-right: none !important;
+        border-bottom: 1px solid var(--border);
+      }
+      section.whiteboard-pane {
+        border-bottom: 1px solid var(--border);
+      }
+    }
+
+    /* 1. Left Knowledge Base Navigation */
+    aside.kb-nav {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 1.25rem 0.9rem 1rem 0.9rem;
       display: flex;
       flex-direction: column;
-      gap: 1rem;
-      max-width: 780px;
-      width: 100%;
-      margin: 0 auto;
+      gap: 0.35rem;
+      min-height: 0;
+      overflow-y: auto;
     }
-    .turn-block { display: flex; flex-direction: column; gap: 0.65rem; }
-    .user-bubble {
-      align-self: flex-end;
-      background: var(--ink);
-      color: #FFFFFF;
-      padding: 0.65rem 0.95rem;
-      border-radius: 16px 16px 4px 16px;
-      max-width: 82%;
-      font-size: 0.95rem;
-      line-height: 1.45;
+    .kb-brand {
+      padding: 0 0.45rem 0.85rem 0.45rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
     }
-    .chef-bubble {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      padding: 0.85rem 1.05rem;
-      border-radius: 4px 16px 16px 16px;
-      line-height: 1.55;
-      font-size: 0.96rem;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+    .kb-brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
     }
-    .chef-bubble .role-tag {
-      font-size: 0.72rem;
-      font-weight: 700;
+    .kb-brand h1 {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-weight: 500;
+      font-size: 1.32rem;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+    .kb-sub {
+      font-size: 0.74rem;
+      color: var(--faint);
+    }
+    .kb-section-label {
+      margin: 0.9rem 0.5rem 0.25rem 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--accent-dark);
+      color: var(--faint);
+    }
+    .kb-nav-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.52rem 0.65rem;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .kb-nav-btn:hover { background: var(--bg); color: var(--ink); }
+    .kb-nav-btn.active {
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .kb-nav-lead {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.48rem;
+      min-width: 0;
+    }
+    .kb-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--faint);
+      flex-shrink: 0;
+      opacity: 0.45;
+    }
+    .kb-nav-btn.active .kb-dot {
+      background: var(--accent);
+      opacity: 1;
+    }
+    .kb-count {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--faint);
+    }
+    .kb-count.warn { color: var(--accent-dark); font-weight: 600; }
+    .kb-snap-btn {
+      margin-top: 0.45rem;
+      width: 100%;
+      padding: 0.52rem 0.68rem;
+      border-radius: 9px;
+      border: 1px dashed var(--border);
+      background: transparent;
+      color: var(--sage);
+      font-family: var(--font-sans);
+      font-size: 0.81rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+    }
+    .kb-snap-btn:hover { background: var(--sage-soft); border-color: var(--sage); }
+    .kb-spacer { flex: 1; min-height: 0.75rem; }
+    .kb-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.32rem;
+    }
+    .kb-util-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.42rem 0.55rem;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .kb-util-btn:hover { background: var(--bg); color: var(--ink); }
+    .kb-util-mono {
+      font-family: var(--font-mono);
+      font-size: 0.69rem;
+      color: var(--faint);
+    }
+
+    /* 2. Center Personal Chef's Whiteboard */
+    section.whiteboard-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 1.55rem 2rem 1.4rem 2rem;
+      background: var(--bg);
+      gap: 1.2rem;
+    }
+    .wb-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.9rem;
+    }
+    .wb-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--cyan);
       margin-bottom: 0.25rem;
     }
-    .chef-insights {
-      margin-top: 0.65rem;
+    .wb-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-weight: 500;
+      font-size: 1.85rem;
+      line-height: 1.18;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+    .wb-subtitle {
+      margin: 0.28rem 0 0 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .wb-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+    .wb-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 1rem;
+      align-items: start;
+    }
+    .wb-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+    .wb-card:hover { border-color: #CBC0AF; transform: translateY(-1px); }
+    .wb-card.dashed {
+      background: transparent;
+      border-style: dashed;
+    }
+    .wb-card.wash { background: var(--surface-alt); }
+    .wb-card.wide { grid-column: 1 / -1; }
+    .wb-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .wb-card-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    .wb-card-kicker.sage { color: var(--sage); }
+    .wb-card-kicker.cyan { color: var(--cyan); }
+    .wb-card-kicker.muted { color: var(--faint); }
+    .wb-card-title {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-weight: 500;
+      font-size: 1.18rem;
+      line-height: 1.28;
+      color: var(--ink);
+    }
+    .wb-card-copy {
+      margin: 0;
+      font-size: 0.84rem;
+      line-height: 1.48;
+      color: var(--muted);
+    }
+    .wb-chip-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.42rem;
+    }
+    .wb-pill-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      padding: 0.34rem 0.72rem;
+      border-radius: 999px;
+      font-family: var(--font-sans);
+      font-size: 0.79rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .wb-pill-btn:hover { background: var(--surface-alt); border-color: var(--muted); }
+    .wb-pill-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+      font-weight: 600;
+    }
+    .wb-prompt-list {
       display: flex;
       flex-direction: column;
       gap: 0.42rem;
     }
-    details.chef-insight {
-      --insight-accent: var(--accent);
-      --insight-badge-bg: var(--accent-soft);
-      --insight-badge-ink: var(--accent-dark);
+    .wb-prompt-row {
+      width: 100%;
       background: var(--bg);
       border: 1px solid var(--border);
-      border-left: 3px solid var(--insight-accent);
       border-radius: 10px;
-      overflow: hidden;
-      transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      padding: 0.52rem 0.72rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem;
+      font-family: var(--font-sans);
+      font-size: 0.82rem;
+      color: var(--ink);
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
-    details.chef-insight:hover {
-      border-color: var(--insight-accent);
+    .wb-prompt-row:hover {
+      background: var(--surface-alt);
+      border-color: var(--accent);
+    }
+    .wb-prompt-arrow {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+    .wb-dials-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+    .wb-dial-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.75rem 0.6rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 0.35rem;
+    }
+    .wb-dial-svg { width: 62px; height: 62px; }
+    .wb-dial-label {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink);
+    }
+    .wb-dial-sub {
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .wb-seg-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      padding: 0.35rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .wb-seg-row:last-of-type { border-bottom: none; }
+    .wb-seg-bars { display: inline-flex; gap: 3px; align-items: center; flex-shrink: 0; }
+    .wb-seg {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      background: var(--surface-alt);
+    }
+    .wb-seg.on.sage { background: var(--sage); }
+    .wb-seg.on.cyan { background: var(--cyan); }
+    .wb-seg.on.accent { background: var(--accent); }
+    .wb-inline-form {
+      display: flex;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+      margin-top: 0.25rem;
+    }
+    .wb-inline-form input {
+      flex: 1;
+      min-width: 150px;
+      padding: 0.45rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 0.82rem;
+    }
+    .wb-inline-form input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+
+    /* Food Picture Ledger + Entry actions inside Whiteboard/KB views */
+    .fp-entry {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.55rem 0.7rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.82rem;
+      line-height: 1.42;
+    }
+    .fp-entry-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.15rem;
+    }
+    .fp-mini-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      padding: 0.16rem 0.5rem;
+      border-radius: 6px;
+      font-family: var(--font-sans);
+      font-size: 0.72rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fp-mini-btn:hover { background: var(--surface-alt); }
+    .fp-mini-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+    }
+    .fp-mini-btn.danger { color: var(--err-ink); border-color: #E7C3BD; }
+
+    /* Legacy FP shell kept ultra-clean inside My Kitchen or collapsed when unused */
+    .fp-shell {
+      border-top: 1px solid var(--border);
+      padding-top: 0.75rem;
+      margin-top: auto;
+    }
+    .fp-shell[data-earned="false"] { opacity: 0.8; }
+    .fp-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .fp-strip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      background: transparent;
+      border: none;
+      padding: 0.15rem 0;
+      font-family: var(--font-mono);
+      font-size: 0.71rem;
+      color: var(--muted);
+      cursor: pointer;
+      text-align: left;
+    }
+    .fp-strip-btn:hover { color: var(--ink); }
+    .fp-pillars { display: inline-flex; gap: 0.35rem; flex-wrap: wrap; }
+    .fp-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.08rem 0.42rem;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .fp-pill.lit { border-color: var(--sage); color: var(--sage); background: var(--sage-soft); }
+    .fp-pill.warn { border-color: var(--accent); color: var(--accent-dark); background: var(--accent-soft); }
+    .fp-drawer {
+      margin-top: 0.65rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.65rem;
+    }
+    .fp-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+    .fp-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    /* 3. Right Approachable Chat & Voice Column */
+    main.app-pane {
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .chat-header {
+      padding: 0.9rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+    .voice-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: var(--ink);
+    }
+    .mini-orb {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .mini-orb::after {
+      content: "";
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: transform 0.2s ease;
+    }
+    .mini-orb.active {
+      animation: herPulse 1.8s ease-in-out infinite;
+    }
+    .chat-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1.15rem 1.35rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+    .turn-block { display: flex; flex-direction: column; gap: 0.55rem; }
+    .user-bubble {
+      align-self: flex-end;
+      background: var(--surface-alt);
+      color: var(--ink);
+      padding: 0.58rem 0.9rem;
+      border-radius: 16px 16px 4px 16px;
+      max-width: 84%;
+      font-size: 0.89rem;
+      line-height: 1.45;
+    }
+    /* Unboxed Editorial Chef Voice */
+    .chef-bubble {
+      background: transparent;
+      border: none;
+      padding: 0.1rem 0;
+      font-family: var(--font-serif);
+      font-size: 1.07rem;
+      line-height: 1.6;
+      color: var(--ink);
+    }
+    .chef-bubble .role-tag {
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 0.22rem;
+    }
+
+    /* Whisper-Quiet Left-Margin Insights (Zero Colored Accordion Boxes) */
+    .chef-insights {
+      margin-top: 0.55rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    details.chef-insight {
+      --insight-accent: var(--accent);
+      border-left: 2px solid var(--border);
+      padding-left: 0.72rem;
+      background: transparent;
+      transition: border-color 0.14s ease;
     }
     details.chef-insight[open] {
-      background: var(--surface);
-      border-color: var(--border);
       border-left-color: var(--insight-accent);
-      box-shadow: 0 1px 3px rgba(28, 25, 23, 0.05);
+      padding-bottom: 0.25rem;
     }
-    details.chef-insight[data-kind="why_it_fits"] {
-      --insight-accent: #B45309;
-      --insight-badge-bg: #FEF3C7;
-      --insight-badge-ink: #92400E;
-    }
-    details.chef-insight[data-kind="nutrition_goal"] {
-      --insight-accent: #15803D;
-      --insight-badge-bg: #DCFCE7;
-      --insight-badge-ink: #166534;
-    }
-    details.chef-insight[data-kind="pantry_swaps"] {
-      --insight-accent: #0369A1;
-      --insight-badge-bg: #E0F2FE;
-      --insight-badge-ink: #075985;
-    }
-    details.chef-insight[data-kind="technique_edge"] {
-      --insight-accent: #7C3AED;
-      --insight-badge-bg: #F3E8FF;
-      --insight-badge-ink: #5B21B6;
-    }
-    details.chef-insight[data-kind="habit_routine"] {
-      --insight-accent: #BE185D;
-      --insight-badge-bg: #FCE7F3;
-      --insight-badge-ink: #9D174D;
-    }
+    details.chef-insight[data-kind="why_it_fits"] { --insight-accent: var(--accent); }
+    details.chef-insight[data-kind="nutrition_goal"] { --insight-accent: var(--sage); }
+    details.chef-insight[data-kind="pantry_swaps"] { --insight-accent: var(--cyan); }
+    details.chef-insight[data-kind="technique_edge"] { --insight-accent: var(--ink); }
+    details.chef-insight[data-kind="habit_routine"] { --insight-accent: var(--muted); }
     details.chef-insight > summary.chef-insight-summary {
       list-style: none;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.5rem;
-      padding: 0.48rem 0.7rem;
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: var(--ink);
+      gap: 0.4rem;
+      padding: 0.22rem 0;
+      font-family: var(--font-sans);
+      font-size: 0.79rem;
+      font-weight: 500;
+      color: var(--muted);
       user-select: none;
     }
-    details.chef-insight > summary.chef-insight-summary::-webkit-details-marker {
-      display: none;
-    }
-    .chef-insight-lead {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-      min-width: 0;
-    }
-    .chef-insight-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 1.35rem;
-      height: 1.35rem;
-      border-radius: 6px;
-      background: var(--insight-badge-bg);
-      color: var(--insight-badge-ink);
-      font-size: 0.76rem;
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-    .chef-insight-title {
-      color: var(--ink);
-      line-height: 1.3;
-    }
-    .chef-insight-trail {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4rem;
-      flex-shrink: 0;
-    }
+    details.chef-insight > summary.chef-insight-summary:hover,
+    details.chef-insight[open] > summary.chef-insight-summary { color: var(--ink); }
+    details.chef-insight > summary.chef-insight-summary::-webkit-details-marker { display: none; }
+    .chef-insight-lead { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 0; }
+    .chef-insight-icon { font-size: 0.72rem; color: var(--insight-accent); }
+    .chef-insight-trail { display: inline-flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
     .chef-insight-badge {
-      font-size: 0.68rem;
-      font-weight: 700;
-      letter-spacing: 0.03em;
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      letter-spacing: 0.06em;
       text-transform: uppercase;
-      padding: 0.1rem 0.42rem;
-      border-radius: 999px;
-      background: var(--insight-badge-bg);
-      color: var(--insight-badge-ink);
+      color: var(--faint);
     }
     .chef-insight-chevron {
-      font-size: 0.72rem;
-      color: var(--muted);
-      transition: transform 0.16s ease;
-      display: inline-block;
+      font-size: 0.68rem;
+      color: var(--faint);
+      transition: transform 0.14s ease;
     }
-    details.chef-insight[open] .chef-insight-chevron {
-      transform: rotate(90deg);
-      color: var(--insight-badge-ink);
-    }
+    details.chef-insight[open] .chef-insight-chevron { transform: rotate(90deg); color: var(--insight-accent); }
     .chef-insight-content {
-      padding: 0.48rem 0.75rem 0.65rem 0.75rem;
-      border-top: 1px solid var(--border);
+      padding: 0.2rem 0 0.15rem 0;
       display: flex;
       flex-direction: column;
-      gap: 0.35rem;
+      gap: 0.25rem;
     }
     .chef-insight-body {
-      font-size: 0.85rem;
-      line-height: 1.5;
+      font-family: var(--font-sans);
+      font-size: 0.8rem;
+      line-height: 1.48;
       color: var(--muted);
     }
     .chef-insight-bullets {
-      margin: 0.1rem 0 0 1.15rem;
+      margin: 0.1rem 0 0 1rem;
       padding: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.22rem;
-      font-size: 0.82rem;
+      font-family: var(--font-sans);
+      font-size: 0.78rem;
       line-height: 1.45;
       color: var(--ink);
     }
-    .quick-replies { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+
+    /* Clean Text-Link Quick Nudges */
+    .quick-replies {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem 0.9rem;
+      padding-top: 0.1rem;
+    }
     .chip {
-      background: var(--surface);
-      border: 1px solid var(--accent);
-      color: var(--accent-dark);
-      padding: 0.45rem 0.85rem;
-      border-radius: 999px;
-      font-size: 0.86rem;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: normal;
-      text-align: left;
-      line-height: 1.3;
-    }
-    .chip:hover { background: var(--accent-soft); }
-    .chip.nudge {
-      border-style: dashed;
-      background: var(--bg);
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
       color: var(--ink);
-      border-color: var(--border);
+      padding: 0.16rem 0;
+      font-family: var(--font-sans);
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: color 0.14s ease, border-color 0.14s ease;
     }
-    .chip.nudge:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
+    .chip:hover { color: var(--accent); border-bottom-color: var(--accent); }
+    .chip.nudge { color: var(--muted); }
+    .chip.nudge:hover { color: var(--accent); }
+
+    /* Hook Save Bar & A2UI cards inside thread */
+    .hook-save-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
     .card {
-      background: var(--surface);
+      background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 0.95rem 1.05rem;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-      overflow: visible;
+      border-radius: 12px;
+      padding: 0.85rem 0.95rem;
+      font-family: var(--font-sans);
       overflow-wrap: break-word;
-      word-break: normal;
     }
-    .card h3 { margin: 0 0 0.35rem 0; font-size: 1rem; line-height: 1.35; }
-    .card .subtitle { color: var(--muted); font-size: 0.86rem; line-height: 1.45; margin-bottom: 0.65rem; white-space: normal; overflow: visible; }
-    .card-list { display: flex; flex-direction: column; gap: 0.55rem; }
+    .card h3 { margin: 0 0 0.28rem 0; font-family: var(--font-serif); font-size: 1.05rem; font-weight: 500; }
+    .card .subtitle { color: var(--muted); font-size: 0.82rem; line-height: 1.42; margin-bottom: 0.5rem; }
+    .card-list { display: flex; flex-direction: column; gap: 0.45rem; }
     .list-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 0.6rem;
-      padding: 0.55rem 0.7rem;
+      gap: 0.5rem;
+      padding: 0.48rem 0.65rem;
       border-radius: 8px;
-      background: var(--bg);
+      background: var(--surface);
       border: 1px solid var(--border);
-      font-size: 0.9rem;
-      line-height: 1.45;
-      overflow: visible;
-      overflow-wrap: break-word;
+      font-size: 0.84rem;
     }
-    .list-row.spot-row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 0.4rem;
-    }
-    .list-row.done { opacity: 0.65; text-decoration: line-through; }
-    .choice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.65rem; }
+    .list-row.spot-row { flex-direction: column; align-items: stretch; gap: 0.35rem; }
+    .list-row.done { opacity: 0.6; text-decoration: line-through; }
+    .choice-grid { display: grid; grid-template-columns: 1fr; gap: 0.5rem; }
     .choice-item {
-      background: var(--bg);
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 0.8rem;
+      padding: 0.7rem;
       display: flex;
       flex-direction: column;
-      gap: 0.42rem;
-      overflow: visible;
-      overflow-wrap: break-word;
+      gap: 0.32rem;
     }
-    .choice-item .meta { font-size: 0.82rem; color: var(--muted); line-height: 1.45; white-space: normal; overflow: visible; }
-    .spot-order { font-size: 0.88rem; color: var(--ink); line-height: 1.45; margin-top: 0.25rem; white-space: normal; overflow: visible; }
-    .spot-why { font-size: 0.83rem; color: var(--muted); line-height: 1.45; margin-top: 0.2rem; white-space: normal; overflow: visible; }
-    .btn-primary {
-      background: var(--accent);
-      color: #FFFFFF;
-      border: none;
-      padding: 0.48rem 0.85rem;
-      border-radius: 8px;
-      font-weight: 600;
-      font-size: 0.85rem;
-      cursor: pointer;
-    }
-    .btn-primary:hover { background: var(--accent-dark); }
-    .btn-row { display: flex; gap: 0.45rem; flex-wrap: wrap; margin-top: 0.55rem; }
+    .choice-item .meta, .spot-why { font-size: 0.79rem; color: var(--muted); line-height: 1.4; }
+    .spot-order { font-size: 0.83rem; color: var(--ink); line-height: 1.4; }
+    .btn-row { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.3rem; }
+
+    /* Whisper-Quiet Turn Resonance (Fades back unless hovered) */
     .feedback-bar {
       display: flex;
       align-items: center;
-      gap: 0.45rem;
+      gap: 0.42rem;
       flex-wrap: wrap;
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin-top: 0.2rem;
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      color: var(--faint);
+      opacity: 0.52;
+      transition: opacity 0.16s ease;
+      margin-top: 0.05rem;
     }
+    .turn-block:hover .feedback-bar,
+    .feedback-bar:focus-within { opacity: 1; }
     .fb-btn {
       background: transparent;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      padding: 0.22rem 0.55rem;
-      border-radius: 999px;
-      font-size: 0.76rem;
-      font-weight: 600;
+      border: none;
+      color: var(--faint);
+      padding: 0.12rem 0.25rem;
+      font-family: var(--font-sans);
+      font-size: 0.71rem;
+      font-weight: 500;
       cursor: pointer;
     }
-    .fb-btn:hover { background: var(--surface); color: var(--ink); }
-    .fb-btn.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
-    .fb-btn.detailed {
-      border-style: dashed;
+    .fb-btn:hover { color: var(--ink); text-decoration: underline; }
+    .fb-btn.selected { color: var(--accent-dark); font-weight: 600; }
+    .fb-btn.detailed { color: var(--muted); }
+
+    /* Simultaneous Voice + Text Composer */
+    .composer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 0.75rem 1.2rem 0.9rem 1.2rem;
+    }
+    .deferred-nudge-bar {
+      margin-bottom: 0.55rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--sage);
+      border-radius: 10px;
+      padding: 0.5rem 0.7rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      font-size: 0.78rem;
+    }
+    .deferred-nudge-copy { display: flex; flex-direction: column; gap: 0.1rem; flex: 1; min-width: 150px; }
+    .deferred-nudge-title { font-weight: 600; color: var(--ink); }
+    .deferred-nudge-reason { color: var(--muted); font-size: 0.74rem; }
+    .deferred-nudge-actions { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+    .pantry-helper-drawer {
+      margin-bottom: 0.6rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.72rem 0.8rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .pantry-helper-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .staple-grid { display: flex; flex-wrap: wrap; gap: 0.32rem; }
+    .staple-chip {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      padding: 0.24rem 0.58rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    .staple-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); font-weight: 600; }
+    .pantry-helper-row { display: flex; gap: 0.38rem; flex-wrap: wrap; align-items: center; }
+    .pantry-helper-row input {
+      flex: 1;
+      min-width: 150px;
+      padding: 0.4rem 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.8rem;
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .composer-inner {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.28rem 0.35rem 0.28rem 0.75rem;
+    }
+    .composer-inner:focus-within { border-color: var(--accent); }
+    .composer-inner input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: 0.96rem;
+      padding: 0.36rem 0;
+    }
+    .composer-inner input:focus { outline: none; font-style: normal; }
+    .mic-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 0.32rem 0.55rem;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .mic-toggle.listening {
+      background: var(--accent-soft);
       border-color: var(--accent);
       color: var(--accent-dark);
-      background: var(--surface);
     }
-    .fb-btn.detailed:hover { background: var(--accent-soft); }
-    .fb-btn.detailed.selected { border-style: solid; background: var(--accent-soft); color: var(--accent-dark); }
+
+    /* Ultra-Minimal Voice & TTS Focus Overlay (S1 Linen / S2 Dusk) */
+    .voice-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 900;
+      background: var(--bg);
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 1.5rem 2.5rem 2rem 2.5rem;
+      transition: background 0.28s ease, color 0.28s ease;
+    }
+    .voice-overlay[data-theme="dusk"] {
+      background: var(--dusk);
+      color: #F4EFE6;
+    }
+    .voice-overlay-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .voice-overlay-brand {
+      font-family: var(--font-serif);
+      font-size: 1.25rem;
+      font-weight: 500;
+    }
+    .voice-overlay-controls { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .voice-overlay[data-theme="dusk"] button.ghost {
+      color: #F4EFE6;
+      border-color: rgba(244, 239, 230, 0.22);
+    }
+    .voice-overlay[data-theme="dusk"] button.ghost:hover {
+      background: rgba(244, 239, 230, 0.08);
+    }
+    .voice-center {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.35rem;
+      max-width: 640px;
+      width: 100%;
+      margin: 0 auto;
+      text-align: center;
+    }
+    .her-glow-stage {
+      width: 196px;
+      height: 196px;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .her-halo-blur {
+      position: absolute;
+      width: 146px;
+      height: 146px;
+      border-radius: 999px;
+      background: radial-gradient(circle, rgba(214,77,52,0.48) 0%, rgba(214,77,52,0.12) 60%, transparent 75%);
+      filter: blur(18px);
+      animation: herPulse 3.2s ease-in-out infinite;
+    }
+    .her-ring-dashed {
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      border: 1px dashed rgba(107, 154, 166, 0.55);
+      animation: slowSpin 26s linear infinite;
+    }
+    .her-ring-arc {
+      position: absolute;
+      width: 148px;
+      height: 148px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      border-top-color: var(--accent);
+      border-right-color: rgba(214, 77, 52, 0.45);
+      animation: slowSpin 8s linear infinite;
+    }
+    .her-core-orb {
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 28px rgba(214, 77, 52, 0.45);
+      transition: transform 0.25s ease;
+    }
+    .her-glow-stage[data-voice-state="listening"] .her-halo-blur,
+    .her-glow-stage[data-voice-state="speaking"] .her-halo-blur {
+      animation-duration: 1.3s;
+      transform: scale(1.14);
+    }
+    .her-glow-stage[data-voice-state="speaking"] .her-core-orb { transform: scale(1.12); }
+    .wave-strip {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 28px;
+    }
+    .wave-bar {
+      width: 3px;
+      border-radius: 3px;
+      background: var(--accent);
+      opacity: 0.72;
+      transition: height 0.18s ease;
+    }
+    .voice-overlay[data-theme="dusk"] .wave-bar { background: var(--cyan); }
+    .her-glow-stage[data-voice-state="speaking"] + .wave-strip .wave-bar,
+    .her-glow-stage[data-voice-state="listening"] + .wave-strip .wave-bar {
+      animation: waveBeat 1.1s ease-in-out infinite alternate;
+    }
+    .voice-state-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 500;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    .voice-spoken-quote {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: 1.48rem;
+      line-height: 1.45;
+      max-width: 580px;
+    }
+    .voice-bottom-form {
+      max-width: 600px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .voice-input-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 0.5rem 0.75rem 0.5rem 1.05rem;
+    }
+    .voice-overlay[data-theme="dusk"] .voice-input-row {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(244, 239, 230, 0.22);
+    }
+    .voice-input-row input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-size: 1rem;
+    }
+    .voice-input-row input:focus { outline: none; font-style: normal; }
+    @keyframes herPulse {
+      0%, 100% { transform: scale(0.95); opacity: 0.72; }
+      50% { transform: scale(1.12); opacity: 1; }
+    }
+    @keyframes slowSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes waveBeat {
+      0% { transform: scaleY(0.45); opacity: 0.45; }
+      100% { transform: scaleY(1.25); opacity: 1; }
+    }
+
+    /* Stealth Slide-Over Observability Drawer (⌘.) */
+    aside.inspector {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(410px, 95vw);
+      z-index: 800;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      box-shadow: -12px 0 36px rgba(30, 26, 23, 0.14);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      transform: translateX(0);
+      transition: transform 0.22s ease;
+    }
+    .workspace.inspector-hidden aside.inspector {
+      transform: translateX(104%);
+      pointer-events: none;
+    }
+    .inspector-head {
+      padding: 0.85rem 1rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .inspector-head h2 {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0.85rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      font-size: 0.8rem;
+    }
+    .obs-section {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.7rem;
+      background: var(--bg);
+    }
+    .obs-section h3 {
+      margin: 0 0 0.45rem 0;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .kv { display: flex; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem; }
+    .kv code { font-family: var(--font-mono); font-size: 0.72rem; background: var(--surface); padding: 0.1rem 0.35rem; border-radius: 4px; border: 1px solid var(--border); }
+    .trace-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.55rem 0.65rem;
+      margin-bottom: 0.5rem;
+    }
+    .trace-item summary { cursor: pointer; font-weight: 600; font-size: 0.76rem; color: var(--muted); margin-top: 0.3rem; }
+    .trace-item pre {
+      margin: 0.4rem 0 0 0;
+      padding: 0.5rem;
+      background: var(--dusk);
+      color: #F4EFE6;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      max-height: 220px;
+    }
+    .fact-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 0.2rem 0.5rem;
+      border-radius: 999px;
+      margin: 0.15rem;
+      font-size: 0.74rem;
+    }
+    .fact-chip button {
+      border: none;
+      background: transparent;
+      color: var(--err-ink);
+      cursor: pointer;
+      font-weight: 700;
+      padding: 0;
+    }
+    .dd-pipeline-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem; margin: 0.45rem 0 0.55rem 0; }
+    .dd-pipe-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.4rem 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+    .dd-pipe-label { font-family: var(--font-mono); font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .dd-badge { display: inline-flex; width: fit-content; font-family: var(--font-mono); font-size: 0.68rem; font-weight: 500; padding: 0.12rem 0.45rem; border-radius: 999px; background: var(--surface-alt); color: var(--muted); }
+    .dd-badge.ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .dd-badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .dd-badge.err { background: var(--err-bg); color: var(--err-ink); }
+    .dd-links-row { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem; }
+    a.dd-link {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.73rem;
+      font-weight: 600;
+      color: var(--accent-dark);
+      background: var(--accent-soft);
+      border: 1px solid #E8C5B9;
+      padding: 0.22rem 0.52rem;
+      border-radius: 6px;
+      text-decoration: none;
+    }
+    a.dd-link:hover { background: #EED0C6; }
+    .waterfall-box { margin: 0.45rem 0 0.35rem 0; display: flex; flex-direction: column; gap: 0.28rem; }
+    .waterfall-bar { display: flex; height: 8px; width: 100%; border-radius: 999px; overflow: hidden; background: var(--surface-alt); }
+    .wf-seg { height: 100%; min-width: 3px; }
+    .wf-parse { background: var(--sage); }
+    .wf-llm { background: var(--accent); }
+    .wf-firewall { background: var(--cyan); }
+    .wf-compile { background: var(--muted); }
+    .waterfall-legend { display: flex; flex-wrap: wrap; gap: 0.45rem; font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); }
+    .wf-key { display: inline-flex; align-items: center; gap: 0.22rem; white-space: nowrap; }
+    .wf-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+
+    .sync-controls { display: flex; flex-direction: column; gap: 0.45rem; }
+    .sync-controls select, .sync-controls input[type="text"] {
+      width: 100%;
+      padding: 0.38rem 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.78rem;
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .sync-row { display: flex; gap: 0.35rem; align-items: center; }
+    .sync-row input { flex: 1; min-width: 0; }
+    .health-toggle { display: flex; align-items: center; gap: 0.45rem; font-size: 0.76rem; color: var(--ink); }
+    .score-banner { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.45rem; }
+    .score-big { font-family: var(--font-serif); font-size: 1.5rem; font-weight: 500; }
+    .score-pill { display: inline-flex; padding: 0.16rem 0.55rem; border-radius: 999px; font-family: var(--font-mono); font-size: 0.7rem; font-weight: 500; }
+    .score-pill.ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .score-pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .score-pill.err { background: var(--err-bg); color: var(--err-ink); }
+    .dq-list, .warn-list { margin: 0.35rem 0; padding: 0.45rem 0.6rem 0.45rem 1.35rem; border-radius: 6px; font-size: 0.74rem; line-height: 1.4; }
+    .dq-list { background: var(--err-bg); color: var(--err-ink); }
+    .warn-list { background: var(--warn-bg); color: var(--warn-ink); }
+    .dim-row { display: flex; justify-content: space-between; gap: 0.4rem; padding: 0.22rem 0; border-bottom: 1px solid var(--border); font-size: 0.74rem; }
+    .dim-row:last-child { border-bottom: none; }
+
+    /* Feedback Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(28, 25, 23, 0.56);
+      background: rgba(24, 20, 18, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -552,659 +1471,135 @@ export function renderPocketChefWebClientHtml(
       color: var(--ink);
       border: 1px solid var(--border);
       border-radius: 16px;
-      box-shadow: 0 20px 50px rgba(28, 25, 23, 0.24);
+      box-shadow: 0 20px 50px rgba(24, 20, 18, 0.24);
       padding: 1.15rem 1.25rem;
       display: flex;
       flex-direction: column;
       gap: 0.9rem;
     }
-    .fb-modal-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 0.65rem;
-    }
-    .fb-modal-header h2 {
-      margin: 0;
-      font-size: 1.05rem;
-      color: var(--ink);
-    }
-    .fb-modal-context {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.6rem 0.75rem;
-      font-size: 0.84rem;
-      line-height: 1.45;
-      color: var(--muted);
-    }
-    .fb-modal-context strong {
-      color: var(--accent-dark);
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-      margin-right: 0.4rem;
-    }
-    .fb-modal-section-label {
-      font-size: 0.78rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-      margin-bottom: 0.35rem;
-    }
-    .fb-rating-toggle {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.5rem;
-    }
-    .fb-rate-btn {
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--ink);
-      padding: 0.55rem 0.75rem;
-      border-radius: 10px;
-      font-size: 0.88rem;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .fb-rate-btn:hover { background: var(--surface-alt); }
-    .fb-rate-btn.active-up {
-      background: var(--ok-bg);
-      border-color: var(--ok-ink);
-      color: var(--ok-ink);
-    }
-    .fb-rate-btn.active-down {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent-dark);
-    }
-    .fb-tag-groups {
-      display: flex;
-      flex-direction: column;
-      gap: 0.6rem;
-    }
-    .fb-tag-group-title {
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 0.3rem;
-    }
-    .fb-tag-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-    }
-    .fb-tag-chip {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      color: var(--ink);
-      padding: 0.32rem 0.68rem;
-      border-radius: 999px;
-      font-size: 0.8rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .fb-tag-chip:hover { background: var(--surface-alt); border-color: var(--accent); }
-    .fb-tag-chip.selected {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent-dark);
-    }
-    .fb-tag-chip.positive.selected {
-      background: var(--ok-bg);
-      border-color: var(--ok-ink);
-      color: var(--ok-ink);
-    }
-    .fb-modal-textarea {
-      width: 100%;
-      min-height: 92px;
-      resize: vertical;
-      padding: 0.65rem 0.75rem;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: inherit;
-      font-size: 0.9rem;
-      line-height: 1.45;
-    }
-    .fb-modal-textarea:focus {
-      outline: 2px solid var(--accent);
-      border-color: transparent;
-      background: var(--surface);
-    }
-    .fb-modal-meta-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-      font-size: 0.76rem;
-      color: var(--muted);
-      margin-top: 0.3rem;
-    }
-    .fb-modal-status {
-      font-size: 0.8rem;
-      color: var(--err-ink);
-      min-height: 1rem;
-    }
-    .fb-modal-footer {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 0.5rem;
-      border-top: 1px solid var(--border);
-      padding-top: 0.75rem;
-    }
-    .composer {
-      border-top: 1px solid var(--border);
-      background: var(--surface);
-      padding: 0.8rem 1.25rem;
-    }
-    .composer-inner {
-      max-width: 780px;
-      margin: 0 auto;
-      display: flex;
-      gap: 0.5rem;
-      align-items: center;
-    }
-    .pantry-helper-drawer {
-      max-width: 780px;
-      margin: 0 auto 0.65rem auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.75rem 0.85rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.55rem;
-    }
-    .pantry-helper-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      font-size: 0.82rem;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .staple-grid { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-    .staple-chip {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--ink);
-      padding: 0.28rem 0.65rem;
-      border-radius: 999px;
-      font-size: 0.8rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .staple-chip.active {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent-dark);
-    }
-    .pantry-helper-row {
-      display: flex;
-      gap: 0.45rem;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    .pantry-helper-row input {
-      flex: 1;
-      min-width: 180px;
-      padding: 0.45rem 0.65rem;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 0.84rem;
-      background: var(--surface);
-      color: var(--ink);
-    }
-    .sync-controls { display: flex; flex-direction: column; gap: 0.45rem; }
-    .sync-controls select, .sync-controls input[type="text"] {
-      width: 100%;
-      padding: 0.38rem 0.55rem;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      font-size: 0.8rem;
-      background: var(--surface);
-      color: var(--ink);
-    }
-    .sync-row { display: flex; gap: 0.35rem; align-items: center; }
-    .sync-row input { flex: 1; min-width: 0; }
-    .score-banner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      margin-bottom: 0.45rem;
-    }
-    .score-big { font-size: 1.25rem; font-weight: 800; }
-    .score-pill {
-      display: inline-flex;
-      padding: 0.16rem 0.55rem;
-      border-radius: 999px;
-      font-size: 0.74rem;
-      font-weight: 700;
-    }
-    .score-pill.ok { background: var(--ok-bg); color: var(--ok-ink); }
-    .score-pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
-    .score-pill.err { background: var(--err-bg); color: var(--err-ink); }
-    .dq-list {
-      margin: 0.35rem 0;
-      padding: 0.45rem 0.6rem 0.45rem 1.35rem;
-      background: var(--err-bg);
-      color: var(--err-ink);
-      border-radius: 6px;
-      font-size: 0.76rem;
-      line-height: 1.4;
-    }
-    .warn-list {
-      margin: 0.35rem 0;
-      padding: 0.45rem 0.6rem 0.45rem 1.35rem;
-      background: var(--warn-bg);
-      color: var(--warn-ink);
-      border-radius: 6px;
-      font-size: 0.76rem;
-      line-height: 1.4;
-    }
-    .dim-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 0.4rem;
-      padding: 0.22rem 0;
-      border-bottom: 1px solid var(--border);
-      font-size: 0.76rem;
-    }
-    .dim-row:last-child { border-bottom: none; }
-    .health-toggle {
-      display: flex;
-      align-items: center;
-      gap: 0.45rem;
-      font-size: 0.78rem;
-      color: var(--ink);
-    }
-    .composer input {
-      flex: 1;
-      padding: 0.7rem 0.9rem;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      font-size: 0.95rem;
-      background: var(--bg);
-      color: var(--ink);
-    }
-    .composer input:focus { outline: 2px solid var(--accent); border-color: transparent; }
-    aside.inspector {
-      background: var(--surface);
-      border-left: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-    .inspector-head {
-      padding: 0.75rem 1rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .inspector-head h2 { margin: 0; font-size: 0.92rem; }
-    .inspector-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 0.85rem 1rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.85rem;
-      font-size: 0.82rem;
-    }
-    .obs-section {
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.7rem;
-      background: var(--bg);
-    }
-    .obs-section h3 { margin: 0 0 0.45rem 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-    .kv { display: flex; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.25rem; }
-    .kv code { font-size: 0.78rem; background: var(--surface); padding: 0.1rem 0.35rem; border-radius: 4px; border: 1px solid var(--border); }
-    .trace-item {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.55rem 0.65rem;
-      margin-bottom: 0.5rem;
-    }
-    .trace-item summary { cursor: pointer; font-weight: 600; font-size: 0.78rem; color: var(--muted); margin-top: 0.3rem; }
-    .trace-item pre {
-      margin: 0.4rem 0 0 0;
-      padding: 0.5rem;
-      background: #1C1917;
-      color: #F5F5F4;
-      border-radius: 6px;
-      overflow-x: auto;
-      font-size: 0.72rem;
-      max-height: 220px;
-    }
-    .fact-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      padding: 0.2rem 0.5rem;
-      border-radius: 999px;
-      margin: 0.15rem;
-      font-size: 0.76rem;
-    }
-    .fact-chip button {
-      border: none;
-      background: transparent;
-      color: var(--err-ink);
-      cursor: pointer;
-      font-weight: 700;
-      padding: 0;
-    }
-    .dd-pipeline-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.4rem;
-      margin: 0.45rem 0 0.55rem 0;
-    }
-    .dd-pipe-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.4rem 0.5rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.2rem;
-    }
-    .dd-pipe-label {
-      font-size: 0.7rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-    }
-    .dd-badge {
-      display: inline-flex;
-      align-items: center;
-      width: fit-content;
-      font-size: 0.72rem;
-      font-weight: 700;
-      padding: 0.12rem 0.45rem;
-      border-radius: 999px;
-      background: var(--surface-alt);
-      color: var(--muted);
-    }
-    .dd-badge.ok { background: var(--ok-bg); color: var(--ok-ink); }
-    .dd-badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
-    .dd-badge.err { background: var(--err-bg); color: var(--err-ink); }
-    .dd-links-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.35rem;
-      margin-top: 0.4rem;
-    }
-    a.dd-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      font-size: 0.74rem;
-      font-weight: 700;
-      color: #5B21B6;
-      background: #F5F3FF;
-      border: 1px solid #DDD6FE;
-      padding: 0.22rem 0.52rem;
-      border-radius: 6px;
-      text-decoration: none;
-    }
-    a.dd-link:hover { background: #EDE9FE; }
-    .waterfall-box {
-      margin: 0.45rem 0 0.35rem 0;
-      display: flex;
-      flex-direction: column;
-      gap: 0.28rem;
-    }
-    .waterfall-bar {
-      display: flex;
-      height: 10px;
-      width: 100%;
-      border-radius: 999px;
-      overflow: hidden;
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-    }
-    .wf-seg { height: 100%; min-width: 3px; }
-    .wf-parse { background: #3B82F6; }
-    .wf-llm { background: #D97706; }
-    .wf-firewall { background: #10B981; }
-    .wf-compile { background: #8B5CF6; }
-    .waterfall-legend {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-      font-size: 0.71rem;
-      color: var(--muted);
-    }
-    .wf-key {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.22rem;
-      white-space: nowrap;
-    }
-    .wf-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 999px;
-      display: inline-block;
-    }
-    .fp-shell {
-      border-bottom: 1px solid var(--border);
-      background: var(--surface);
-      padding: 0.35rem 1.25rem;
-    }
-    .fp-shell[data-earned="false"] {
-      background: var(--bg);
-      padding: 0.24rem 1.25rem;
-    }
-    .fp-strip {
-      max-width: 780px;
-      margin: 0 auto;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-    }
-    .fp-strip-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-      flex-wrap: wrap;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 999px;
-      padding: 0.22rem 0.55rem;
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--muted);
-      cursor: pointer;
-      text-align: left;
-    }
-    .fp-strip-btn:hover {
-      background: var(--surface-alt);
-      color: var(--ink);
-    }
-    .fp-shell[data-earned="true"] .fp-strip-btn {
-      color: var(--ink);
-      border-color: var(--border);
-      background: var(--bg);
-    }
-    .fp-pillars {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.35rem;
-      flex-wrap: wrap;
-    }
-    .fp-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.22rem;
-      padding: 0.1rem 0.48rem;
-      border-radius: 999px;
-      font-size: 0.72rem;
-      font-weight: 700;
-      background: var(--surface-alt);
-      color: var(--muted);
-      border: 1px solid var(--border);
-    }
-    .fp-pill.lit {
-      background: var(--accent-soft);
-      color: var(--accent-dark);
-      border-color: #F59E0B;
-    }
-    .fp-pill.warn {
-      background: var(--warn-bg);
-      color: var(--warn-ink);
-      border-color: #F59E0B;
-    }
-    .fp-drawer {
-      max-width: 780px;
-      margin: 0.45rem auto 0.2rem auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 0.75rem 0.85rem;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 0.65rem;
-    }
-    .fp-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.6rem 0.7rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.4rem;
-    }
-    .fp-card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.4rem;
-      font-size: 0.78rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--accent-dark);
-    }
-    .fp-entry {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.42rem 0.55rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      font-size: 0.8rem;
-      line-height: 1.38;
-    }
-    .fp-entry-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.3rem;
-      margin-top: 0.15rem;
-    }
-    .fp-mini-btn {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--ink);
-      padding: 0.14rem 0.45rem;
-      border-radius: 6px;
-      font-size: 0.72rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .fp-mini-btn:hover { background: var(--surface-alt); }
-    .fp-mini-btn.active {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent-dark);
-    }
-    .fp-mini-btn.danger {
-      color: var(--err-ink);
-      border-color: #FECACA;
-    }
-    .hook-save-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-      margin-top: 0.15rem;
-    }
-    .deferred-nudge-bar {
-      max-width: 780px;
-      margin: 0 auto 0.55rem auto;
-      background: #FFFBEB;
-      border: 1px solid #FDE68A;
-      border-radius: 10px;
-      padding: 0.5rem 0.75rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.65rem;
-      flex-wrap: wrap;
-      font-size: 0.82rem;
-    }
-    .deferred-nudge-copy {
-      display: flex;
-      flex-direction: column;
-      gap: 0.12rem;
-      min-width: 180px;
-      flex: 1;
-    }
-    .deferred-nudge-title { font-weight: 700; color: var(--accent-dark); }
-    .deferred-nudge-reason { color: var(--muted); font-size: 0.78rem; }
-    .deferred-nudge-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
-    .hidden { display: none !important; }
+    .fb-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-bottom: 1px solid var(--border); padding-bottom: 0.65rem; }
+    .fb-modal-header h2 { margin: 0; font-family: var(--font-serif); font-size: 1.2rem; font-weight: 500; }
+    .fb-modal-context { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 0.75rem; font-size: 0.82rem; color: var(--muted); }
+    .fb-modal-context strong { color: var(--accent-dark); font-family: var(--font-mono); font-size: 0.72rem; margin-right: 0.4rem; }
+    .fb-modal-section-label { font-family: var(--font-mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 0.35rem; }
+    .fb-rating-toggle { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+    .fb-rate-btn { border: 1px solid var(--border); background: var(--bg); color: var(--ink); padding: 0.55rem 0.75rem; border-radius: 10px; font-size: 0.86rem; font-weight: 600; cursor: pointer; }
+    .fb-rate-btn.active-up { background: var(--ok-bg); border-color: var(--ok-ink); color: var(--ok-ink); }
+    .fb-rate-btn.active-down { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); }
+    .fb-tag-groups { display: flex; flex-direction: column; gap: 0.6rem; }
+    .fb-tag-group-title { font-size: 0.75rem; font-weight: 600; color: var(--muted); margin-bottom: 0.3rem; }
+    .fb-tag-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+    .fb-tag-chip { background: var(--bg); border: 1px solid var(--border); color: var(--ink); padding: 0.3rem 0.66rem; border-radius: 999px; font-size: 0.78rem; cursor: pointer; }
+    .fb-tag-chip.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); font-weight: 600; }
+    .fb-tag-chip.positive.selected { background: var(--ok-bg); border-color: var(--ok-ink); color: var(--ok-ink); font-weight: 600; }
+    .fb-modal-textarea { width: 100%; min-height: 92px; resize: vertical; padding: 0.65rem 0.75rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--ink); font-family: inherit; font-size: 0.88rem; }
+    .fb-modal-meta-row { display: flex; justify-content: space-between; font-size: 0.74rem; color: var(--muted); margin-top: 0.3rem; }
+    .fb-modal-status { font-size: 0.78rem; color: var(--err-ink); min-height: 1rem; }
+    .fb-modal-footer { display: flex; justify-content: flex-end; gap: 0.5rem; border-top: 1px solid var(--border); padding-top: 0.75rem; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <h1>Pocket Chef</h1>
-      <span id="provider-pill" class="pill ${options.activeProvider === "local-fallback" ? "fallback" : "live"}">Provider: ${escapeHtmlAttr(options.activeProvider)}</span>
-      <span id="otlp-pill" class="pill ${options.otlp.enabled ? "live" : ""}">${escapeHtmlAttr(otlpBadge)}</span>
-    </div>
-    <div class="header-actions">
-      <div class="tab-group" role="tablist">
-        <button id="tab-chef" class="tab-btn active" role="tab" aria-selected="true">Chef</button>
-        <button id="tab-kitchen" class="tab-btn" role="tab" aria-selected="false">My Kitchen</button>
+  <div id="workspace" class="workspace inspector-hidden">
+    <!-- 1. Left Knowledge Base Navigation Bar -->
+    <aside class="kb-nav" aria-label="Knowledge Base Navigation">
+      <div class="kb-brand">
+        <div class="kb-brand-row">
+          <h1>Pocket Chef</h1>
+          <span id="provider-pill" class="pill ${options.activeProvider === "local-fallback" ? "fallback" : "live"}">Provider: ${escapeHtmlAttr(options.activeProvider)}</span>
+        </div>
+        <span class="kb-sub">Personal chef &amp; whiteboard</span>
       </div>
-      <button id="btn-new-session" class="ghost">New Session</button>
-      <button id="btn-toggle-inspector" class="ghost">Hide Inspector</button>
-      <a href="/evals" class="ghost" target="_blank" rel="noopener">Eval Replay</a>
-    </div>
-  </header>
 
-  <div id="workspace" class="workspace">
-    <main class="app-pane">
+      <button id="nav-whiteboard" type="button" class="kb-nav-btn active" data-kb-view="whiteboard">
+        <span class="kb-nav-lead"><span class="kb-dot"></span><span>Chef's Whiteboard</span></span>
+        <span id="kb-wb-badge" class="kb-count">live</span>
+      </button>
+
+      <div class="kb-section-label">Knowledge Base</div>
+      <button id="nav-kitchen" type="button" class="kb-nav-btn" data-kb-view="kitchen">
+        <span class="kb-nav-lead"><span class="kb-dot"></span><span>Kitchen (On Hand)</span></span>
+        <span id="kb-count-kitchen" class="kb-count">0</span>
+      </button>
+      <button id="nav-cookbook" type="button" class="kb-nav-btn" data-kb-view="cookbook">
+        <span class="kb-nav-lead"><span class="kb-dot"></span><span>Cookbook</span></span>
+        <span id="kb-count-cookbook" class="kb-count">0</span>
+      </button>
+      <button id="nav-black-book" type="button" class="kb-nav-btn" data-kb-view="black_book">
+        <span class="kb-nav-lead"><span class="kb-dot"></span><span>Black Book</span></span>
+        <span id="kb-count-blackbook" class="kb-count">0</span>
+      </button>
+      <button id="nav-supply" type="button" class="kb-nav-btn" data-kb-view="supply_chain">
+        <span class="kb-nav-lead"><span class="kb-dot"></span><span>Supply Chain</span></span>
+        <span id="kb-count-supply" class="kb-count">0</span>
+      </button>
+
+      <button id="btn-share-pantry" type="button" class="kb-snap-btn" title="Tell Pocket Chef what you actually have on hand">Share Fridge / Pantry</button>
+
+      <div class="kb-spacer"></div>
+
+      <div class="kb-footer">
+        <button id="btn-voice-focus" type="button" class="kb-util-btn">
+          <span>Voice Focus</span>
+          <span class="kb-util-mono">TTS · glow</span>
+        </button>
+        <button id="btn-toggle-inspector" type="button" class="kb-util-btn">
+          <span>⌘. Inspector</span>
+          <span id="score-quick-chip" class="kb-util-mono">score —</span>
+        </button>
+        <a href="/evals" class="kb-util-btn" target="_blank" rel="noopener">
+          <span>Eval Replay</span>
+          <span class="kb-util-mono">↗</span>
+        </a>
+        <div class="hidden" role="tablist">
+          <button id="tab-chef" class="tab-btn active" role="tab" aria-selected="true">Chef</button>
+          <button id="tab-kitchen" class="tab-btn" role="tab" aria-selected="false">My Kitchen</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 2. Center Personal Chef's Whiteboard -->
+    <section class="whiteboard-pane" aria-label="Chef's Whiteboard and Knowledge Base Canvas">
+      <div class="wb-header">
+        <div>
+          <div id="wb-kicker" class="wb-kicker">CHEF'S WHITEBOARD · CREATIVE DISCOVERY &amp; FOOD PICTURE</div>
+          <h2 id="wb-title" class="wb-title">Your Kitchen Notebook</h2>
+          <p id="wb-subtitle" class="wb-subtitle">Approachable cards, habits to shake, things to buy, and dishes worth keeping — sketched quietly alongside chat.</p>
+        </div>
+        <div class="wb-header-actions">
+          <span id="otlp-pill" class="pill ${options.otlp.enabled ? "live" : ""}">${escapeHtmlAttr(otlpBadge)}</span>
+        </div>
+      </div>
+
+      <div id="whiteboard-stage" class="wb-grid"></div>
+      <div id="kitchen-view" class="wb-grid hidden"></div>
+
       <section id="food-picture-shell" class="fp-shell" data-earned="false" aria-label="Food Picture Summary">
         <div class="fp-strip">
           <button id="btn-toggle-food-picture" type="button" class="fp-strip-btn" aria-expanded="false" aria-controls="food-picture-drawer">
             <span id="fp-strip-label">Food Picture · builds as we chat</span>
             <span id="fp-pillar-pills" class="fp-pillars"></span>
           </button>
-          <span id="fp-strip-chevron" class="subtitle" style="margin:0;font-size:0.75rem;"></span>
+          <span id="fp-strip-chevron" class="kb-util-mono"></span>
         </div>
         <div id="food-picture-drawer" class="fp-drawer hidden"></div>
       </section>
+    </section>
+
+    <!-- 3. Right Approachable Chef Chat + Voice -->
+    <main class="app-pane">
+      <div class="chat-header">
+        <div class="voice-status-pill">
+          <span id="mini-orb" class="mini-orb" aria-hidden="true"></span>
+          <span id="chat-voice-label">Chef · Ready</span>
+        </div>
+        <div class="chat-header-actions">
+          <button id="btn-tts-toggle" type="button" class="ghost" title="Read Chef replies aloud">TTS: Off</button>
+          <button id="btn-new-session" type="button" class="ghost">New Session</button>
+        </div>
+      </div>
+
       <div id="chef-view" class="scroll-area" aria-live="polite"></div>
-      <div id="kitchen-view" class="scroll-area hidden"></div>
+
       <form id="composer-form" class="composer">
         <div id="deferred-nudge-bar" class="deferred-nudge-bar hidden" role="status" aria-live="polite"></div>
         <div id="pantry-helper-drawer" class="pantry-helper-drawer hidden" aria-label="Share Fridge and Pantry">
@@ -1213,7 +1608,7 @@ export function renderPocketChefWebClientHtml(
             <button id="btn-close-pantry" type="button" class="ghost">Close</button>
           </div>
           <div id="staple-grid" class="staple-grid"></div>
-          <div class="pantry-helper-row" style="flex-wrap:wrap;">
+          <div class="pantry-helper-row">
             <input id="pantry-custom-input" type="text" placeholder="Add anything else on hand (e.g. leftover rice, spinach, eggs)..." autocomplete="off" />
             <input id="pantry-photo-input" type="file" accept="image/*" class="hidden" aria-label="Upload fridge photo" />
             <button id="btn-upload-fridge-photo" type="button" class="ghost" title="Upload or drop a fridge photo (analyzed locally, 0 raw bytes sent)">Upload Fridge Photo</button>
@@ -1221,26 +1616,30 @@ export function renderPocketChefWebClientHtml(
             <button id="btn-simulate-camera-scan" type="button" class="ghost hidden">Simulate Fridge Photo Scan</button>
             <button id="btn-send-pantry" type="button" class="btn-primary">Share with Chef</button>
           </div>
-          <div id="pantry-photo-status" class="subtitle" style="margin:0.25rem 0 0 0;"></div>
+          <div id="pantry-photo-status" class="subtitle" style="margin:0.2rem 0 0 0;font-size:0.74rem;color:var(--muted);"></div>
         </div>
         <div class="composer-inner">
-          <button id="btn-share-pantry" type="button" class="ghost" title="Tell Pocket Chef what you actually have on hand">Share Fridge / Pantry</button>
-          <input id="composer-input" type="text" placeholder="Tell Pocket Chef what you're craving, your budget, allergies, or ask a cooking question..." autocomplete="off" />
+          <input id="composer-input" type="text" placeholder="Speak, drop a fridge note, or write anything..." autocomplete="off" />
+          <button id="btn-main-mic" type="button" class="mic-toggle" title="Toggle voice dictation while typing">MIC</button>
           <button type="submit" class="btn-primary">Send</button>
         </div>
       </form>
     </main>
 
+    <!-- 4. Stealth Slide-Over Observability Drawer (⌘.) -->
     <aside class="inspector" aria-label="Live Observability and Loop Inspector">
       <div class="inspector-head">
         <h2>Observability &amp; Loop Inspector</h2>
-        <span id="policy-pill" class="pill">Policy rev 0</span>
+        <div style="display:flex;align-items:center;gap:0.4rem;">
+          <span id="policy-pill" class="pill">Policy rev 0</span>
+          <button id="btn-close-inspector" type="button" class="ghost">Close</button>
+        </div>
       </div>
       <div class="inspector-body">
         <div class="obs-section">
           <h3>Device / Sync Surface</h3>
           <div class="sync-controls">
-            <label for="surface-select" class="subtitle" style="margin:0;">Active Surface &amp; Capabilities</label>
+            <label for="surface-select" style="font-size:0.75rem;color:var(--muted);">Active Surface &amp; Capabilities</label>
             <select id="surface-select" aria-label="Device surface preset">
               <option value="web">Web Desktop (No Camera · Manual Health)</option>
               <option value="android">Android (Camera + Health Connect)</option>
@@ -1253,19 +1652,19 @@ export function renderPocketChefWebClientHtml(
               </label>
               <input id="health-goal-input" type="text" placeholder="Optional health goal summary (e.g. steady energy, high protein)" style="margin-top:0.35rem;" />
             </div>
-            <div id="web-synced-health-note" class="subtitle hidden" style="margin:0.15rem 0 0 0;"></div>
-            <label for="sync-session-input" class="subtitle" style="margin:0.2rem 0 0 0;">Sync Session ID (Web ↔ Mobile 1:1)</label>
+            <div id="web-synced-health-note" class="hidden" style="font-size:0.75rem;color:var(--muted);"></div>
+            <label for="sync-session-input" style="font-size:0.75rem;color:var(--muted);">Sync Session ID (Web ↔ Mobile 1:1)</label>
             <div class="sync-row">
               <input id="sync-session-input" type="text" aria-label="Sync Session ID" />
               <button id="btn-copy-session" type="button" class="ghost">Copy</button>
               <button id="btn-load-session" type="button" class="ghost">Sync</button>
             </div>
-            <label for="mobile-endpoint-input" class="subtitle" style="margin:0.25rem 0 0 0;">Mobile API Endpoint (Tailscale HTTPS)</label>
+            <label for="mobile-endpoint-input" style="font-size:0.75rem;color:var(--muted);">Mobile API Endpoint (Tailscale HTTPS)</label>
             <div class="sync-row">
               <input id="mobile-endpoint-input" type="text" readonly aria-label="Mobile API Endpoint" />
               <button id="btn-copy-endpoint" type="button" class="ghost">Copy URL</button>
             </div>
-            <div id="sync-status" class="subtitle" style="margin:0;"></div>
+            <div id="sync-status" style="font-size:0.74rem;color:var(--muted);"></div>
           </div>
         </div>
         <div class="obs-section">
@@ -1312,6 +1711,36 @@ export function renderPocketChefWebClientHtml(
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- 5. Ultra-Minimal Voice & TTS Focus Overlay (S1 Day / S2 Dusk) -->
+  <div id="voice-focus-overlay" class="voice-overlay hidden" data-theme="linen" role="region" aria-label="Voice Focus Mode">
+    <div class="voice-overlay-top">
+      <div class="voice-overlay-brand">Pocket Chef</div>
+      <div class="voice-overlay-controls">
+        <button id="btn-voice-theme" type="button" class="ghost">Theme: Linen</button>
+        <button id="btn-voice-tts" type="button" class="ghost">TTS: Off</button>
+        <button id="btn-exit-voice" type="button" class="ghost">← Whiteboard</button>
+      </div>
+    </div>
+    <div class="voice-center">
+      <div id="her-glow-stage" class="her-glow-stage" data-voice-state="idle">
+        <div class="her-halo-blur"></div>
+        <div class="her-ring-dashed"></div>
+        <div class="her-ring-arc"></div>
+        <div class="her-core-orb"></div>
+      </div>
+      <div id="voice-wave-strip" class="wave-strip" aria-hidden="true"></div>
+      <div id="voice-state-kicker" class="voice-state-kicker">READY · SPEAK OR TYPE ANYTIME</div>
+      <p id="voice-spoken-quote" class="voice-spoken-quote">Tell me how you want to eat today — or type right below while listening.</p>
+    </div>
+    <form id="voice-focus-form" class="voice-bottom-form">
+      <div class="voice-input-row">
+        <input id="voice-text-input" type="text" placeholder="Type alongside voice or correct Chef anytime..." autocomplete="off" />
+        <button id="btn-voice-mic-overlay" type="button" class="mic-toggle">MIC</button>
+        <button type="submit" class="btn-primary">Send</button>
+      </div>
+    </form>
   </div>
 
   <div id="feedback-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fb-modal-title" aria-describedby="fb-modal-context">
@@ -1372,6 +1801,21 @@ export function renderPocketChefWebClientHtml(
         "Cheese",
         "Spinach",
         "Chicken",
+        "Turkey Bacon",
+      ];
+
+      const BAD_HABITS_CARDS = [
+        { label: "Skipping breakfast → 3 PM crash", prompt: "I keep skipping breakfast or grabbing random snacks, then crashing at 3 PM. Help me build an effortless anchor." },
+        { label: "Heavy takeout when exhausted", prompt: "When I get tired at night I default to heavy takeout and regret it. Give me better Black Book moves or 5-min backups." },
+        { label: "Letting fresh produce go bad", prompt: "Fresh vegetables keep spoiling before I use them. Stick to likely staples unless I confirm what's in my fridge." },
+        { label: "Late-night sugar snacks", prompt: "Help me swap late-night sweet cravings for something light that still helps recovery and sleep." },
+      ];
+
+      const LEARN_GOALS_CARDS = [
+        { label: "High-protein breakfasts I won't quit", prompt: "Teach me two 5-minute high-protein breakfasts I can actually stick with on lazy mornings." },
+        { label: "Crisp eggs & low-heat control", prompt: "Show me the technique behind crisp edges and tender yolks without dirtying three pans." },
+        { label: "5-min pan sauces from staples", prompt: "Teach me a fast pantry pan sauce formula using olive oil, garlic, and acid." },
+        { label: "Balanced lean-bulk routine", prompt: "Help me dial in protein, fiber, and steady energy across busy weekdays without macro tracking obsession." },
       ];
 
       const POSITIVE_FEEDBACK_TAGS = [
@@ -1424,6 +1868,11 @@ export function renderPocketChefWebClientHtml(
       const state = {
         sessionId: localStorage.getItem("pocket_chef_session_id") || crypto.randomUUID(),
         activeTab: "chef",
+        kbView: "whiteboard",
+        voiceFocusOpen: false,
+        voiceTheme: "linen",
+        ttsEnabled: false,
+        voiceState: "idle",
         surfaces: {},
         turnOrder: [],
         turnUserLabels: {},
@@ -1451,6 +1900,31 @@ export function renderPocketChefWebClientHtml(
         busy: false,
       };
       localStorage.setItem("pocket_chef_session_id", state.sessionId);
+
+      const elWhiteboardStage = document.getElementById("whiteboard-stage");
+      const elWbKicker = document.getElementById("wb-kicker");
+      const elWbTitle = document.getElementById("wb-title");
+      const elWbSubtitle = document.getElementById("wb-subtitle");
+      const elKbCountKitchen = document.getElementById("kb-count-kitchen");
+      const elKbCountCookbook = document.getElementById("kb-count-cookbook");
+      const elKbCountBlackbook = document.getElementById("kb-count-blackbook");
+      const elKbCountSupply = document.getElementById("kb-count-supply");
+      const elKbWbBadge = document.getElementById("kb-wb-badge");
+      const elScoreQuickChip = document.getElementById("score-quick-chip");
+      const elMiniOrb = document.getElementById("mini-orb");
+      const elChatVoiceLabel = document.getElementById("chat-voice-label");
+      const elBtnTtsToggle = document.getElementById("btn-tts-toggle");
+      const elBtnMainMic = document.getElementById("btn-main-mic");
+
+      const elVoiceOverlay = document.getElementById("voice-focus-overlay");
+      const elHerGlowStage = document.getElementById("her-glow-stage");
+      const elVoiceWaveStrip = document.getElementById("voice-wave-strip");
+      const elVoiceStateKicker = document.getElementById("voice-state-kicker");
+      const elVoiceSpokenQuote = document.getElementById("voice-spoken-quote");
+      const elVoiceTextInput = document.getElementById("voice-text-input");
+      const elBtnVoiceTheme = document.getElementById("btn-voice-theme");
+      const elBtnVoiceTts = document.getElementById("btn-voice-tts");
+      const elBtnVoiceMicOverlay = document.getElementById("btn-voice-mic-overlay");
 
       const elFoodPictureShell = document.getElementById("food-picture-shell");
       const elBtnToggleFoodPicture = document.getElementById("btn-toggle-food-picture");
@@ -1510,6 +1984,7 @@ export function renderPocketChefWebClientHtml(
       const elBtnFbModalCancel = document.getElementById("btn-fb-modal-cancel");
       const elBtnFbModalSubmit = document.getElementById("btn-fb-modal-submit");
       let lastPantryShareMode = "drawer";
+      let activeVoiceRec = null;
       const feedbackModalState = {
         open: false,
         turnId: null,
@@ -1518,6 +1993,113 @@ export function renderPocketChefWebClientHtml(
         submitting: false,
         triggerEl: null,
       };
+
+      function initWaveBars() {
+        if (!elVoiceWaveStrip) return;
+        const heights = [6, 11, 18, 24, 14, 26, 18, 10, 22, 15, 8, 17, 24, 13, 8, 5];
+        elVoiceWaveStrip.innerHTML = "";
+        heights.forEach((h, i) => {
+          const b = document.createElement("span");
+          b.className = "wave-bar";
+          b.style.height = h + "px";
+          b.style.animationDelay = (i * 0.06) + "s";
+          elVoiceWaveStrip.appendChild(b);
+        });
+      }
+
+      function setVoiceVisualState(nextState, statusLabel) {
+        state.voiceState = nextState;
+        if (elHerGlowStage) elHerGlowStage.dataset.voiceState = nextState;
+        const active = nextState !== "idle";
+        if (elMiniOrb) elMiniOrb.classList.toggle("active", active);
+        if (elBtnMainMic) elBtnMainMic.classList.toggle("listening", nextState === "listening");
+        if (elBtnVoiceMicOverlay) elBtnVoiceMicOverlay.classList.toggle("listening", nextState === "listening");
+        if (elChatVoiceLabel) {
+          elChatVoiceLabel.textContent =
+            statusLabel ||
+            (nextState === "listening"
+              ? "Listening…"
+              : nextState === "thinking"
+                ? "Thinking…"
+                : nextState === "speaking"
+                  ? "Speaking · TTS"
+                  : "Chef · Ready");
+        }
+        if (elVoiceStateKicker) {
+          elVoiceStateKicker.textContent =
+            nextState === "listening"
+              ? "LISTENING · UNDERSTANDING"
+              : nextState === "thinking"
+                ? "COMPOSING RESPONSE"
+                : nextState === "speaking"
+                  ? "SPEAKING · LIVE TTS"
+                  : "READY · SPEAK OR TYPE ANYTIME";
+        }
+      }
+
+      function speakChefLine(text) {
+        if (!state.ttsEnabled || !text || typeof window.speechSynthesis === "undefined") return;
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.rate = 1.02;
+          utter.onstart = () => setVoiceVisualState("speaking");
+          utter.onend = () => setVoiceVisualState("idle");
+          utter.onerror = () => setVoiceVisualState("idle");
+          window.speechSynthesis.speak(utter);
+        } catch {
+          setVoiceVisualState("idle");
+        }
+      }
+
+      function toggleSpeechDictation(targetInput) {
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) {
+          setVoiceVisualState("idle", "Chef · Type below (mic unsupported)");
+          if (targetInput) targetInput.focus();
+          return;
+        }
+        if (activeVoiceRec) {
+          try { activeVoiceRec.stop(); } catch {}
+          activeVoiceRec = null;
+          setVoiceVisualState("idle");
+          return;
+        }
+        try {
+          const rec = new SpeechRec();
+          rec.lang = "en-US";
+          rec.interimResults = true;
+          rec.maxAlternatives = 1;
+          activeVoiceRec = rec;
+          setVoiceVisualState("listening");
+          rec.onresult = (event) => {
+            const res = event.results && event.results[event.results.length - 1];
+            const transcript = res && res[0] ? String(res[0].transcript || "").trim() : "";
+            if (transcript && targetInput) {
+              targetInput.value = transcript;
+            }
+            if (res && res.isFinal && transcript) {
+              activeVoiceRec = null;
+              setVoiceVisualState("thinking");
+              targetInput.value = "";
+              void streamTurn({ inputType: "message", text: transcript }, transcript);
+            }
+          };
+          rec.onend = () => {
+            activeVoiceRec = null;
+            if (state.voiceState === "listening") setVoiceVisualState("idle");
+          };
+          rec.onerror = () => {
+            activeVoiceRec = null;
+            setVoiceVisualState("idle");
+            if (targetInput) targetInput.focus();
+          };
+          rec.start();
+        } catch {
+          activeVoiceRec = null;
+          setVoiceVisualState("idle");
+        }
+      }
 
       function persistDeviceContext() {
         localStorage.setItem("pocket_chef_device_context", JSON.stringify(state.deviceContext));
@@ -1545,7 +2127,7 @@ export function renderPocketChefWebClientHtml(
             }
           }
         } catch {
-          // Best-effort sync; also sent on next stream turn
+          // Best-effort sync
         }
       }
 
@@ -1656,7 +2238,7 @@ export function renderPocketChefWebClientHtml(
             window.DD_RUM.setGlobalContextProperty("pocket_chef.health_platform", state.deviceContext.healthPlatform || "none");
           }
         } catch {
-          // Non-fatal if RUM not loaded
+          // Non-fatal
         }
       }
 
@@ -1671,7 +2253,7 @@ export function renderPocketChefWebClientHtml(
             });
           }
         } catch {
-          // Non-fatal if RUM not loaded
+          // Non-fatal
         }
       }
 
@@ -1727,7 +2309,7 @@ export function renderPocketChefWebClientHtml(
             renderDatadogStatus();
           }
         } catch {
-          // Non-fatal in inspector
+          // Non-fatal
         }
       }
 
@@ -1765,7 +2347,7 @@ export function renderPocketChefWebClientHtml(
             setTimeout(() => void refreshTelemetryStatus(), 120);
           })
           .catch(() => {
-            // Non-fatal UI telemetry
+            // Non-fatal
           });
       }
 
@@ -1851,6 +2433,431 @@ export function renderPocketChefWebClientHtml(
             action: { name, surfaceId, sourceComponentId, context: context || {} },
           },
         }, label || null);
+      }
+
+      function buildRadialDial(label, pct, subText, colorHex) {
+        const card = el("div", "wb-dial-card");
+        const r = 24;
+        const c = 2 * Math.PI * r;
+        const offset = c * (1 - Math.max(0, Math.min(1, pct)));
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 60 60");
+        svg.setAttribute("class", "wb-dial-svg");
+        svg.innerHTML =
+          '<circle cx="30" cy="30" r="24" fill="none" stroke="#EDE6D9" stroke-width="5" />' +
+          '<circle cx="30" cy="30" r="24" fill="none" stroke="' + colorHex + '" stroke-width="5" stroke-linecap="round" stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '" transform="rotate(-90 30 30)" />' +
+          '<text x="30" y="34" text-anchor="middle" font-size="12" font-family="IBM Plex Mono, monospace" font-weight="500" fill="#1E1A17">' + Math.round(pct * 100) + '%</text>';
+        card.appendChild(svg);
+        card.appendChild(el("div", "wb-dial-label", label));
+        card.appendChild(el("div", "wb-dial-sub", subText));
+        return card;
+      }
+
+      function renderSupplySegmentedRow(entry) {
+        const row = el("div", "wb-seg-row");
+        const left = el("div", "");
+        left.appendChild(el("strong", "", entry.itemName + (entry.store ? " · " + entry.store : "")));
+        const st = String(entry.status || "running_low");
+        left.appendChild(el("div", "wb-card-copy", st.replace(/_/g, " ")));
+        row.appendChild(left);
+
+        const bars = el("div", "wb-seg-bars");
+        const filled = st === "on_hand" ? 7 : st === "running_low" ? 3 : 0;
+        const cls = st === "on_hand" ? "sage" : st === "running_low" ? "accent" : "accent";
+        for (let i = 0; i < 8; i += 1) {
+          const seg = el("span", "wb-seg" + (i < filled ? " on " + cls : ""));
+          bars.appendChild(seg);
+        }
+        row.appendChild(bars);
+        return row;
+      }
+
+      function renderWhiteboardStage() {
+        if (!elWhiteboardStage) return;
+        const m = state.memory || {};
+        const pantry = (Array.isArray(m.knownIngredients) ? m.knownIngredients : []).filter((p) => !p.used);
+        const notes = Array.isArray(m.culinaryNotes) ? m.culinaryNotes : [];
+        const cookbook = Array.isArray(m.cookbookEntries) ? m.cookbookEntries : [];
+        const blackBook = Array.isArray(m.blackBookEntries) ? m.blackBookEntries : [];
+        const supply = Array.isArray(m.supplyChainEntries) ? m.supplyChainEntries : [];
+        const facts = Array.isArray(m.learnedFacts) ? m.learnedFacts : [];
+        const nudges = Array.isArray(m.pendingNudges) ? m.pendingNudges : [];
+        const kitchenCount = pantry.length + notes.length;
+        const lowSupplyCount = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed").length;
+
+        elKbCountKitchen.textContent = String(kitchenCount);
+        elKbCountCookbook.textContent = String(cookbook.length);
+        elKbCountBlackbook.textContent = String(blackBook.length);
+        elKbCountSupply.textContent = lowSupplyCount > 0 ? lowSupplyCount + " low" : String(supply.length);
+        elKbCountSupply.className = "kb-count" + (lowSupplyCount > 0 ? " warn" : "");
+
+        const buttons = document.querySelectorAll("[data-kb-view]");
+        buttons.forEach((b) => {
+          b.classList.toggle("active", b.dataset.kbView === state.kbView);
+        });
+
+        elWhiteboardStage.innerHTML = "";
+        const view = state.kbView;
+
+        if (view === "whiteboard") {
+          elWbKicker.textContent = "CHEF'S WHITEBOARD · CREATIVE DISCOVERY & LIVING FOOD PICTURE";
+          const hasGoal = Boolean(m.focusStyle || (m.deviceContext && m.deviceContext.healthGoalSummary) || facts.length > 0);
+          elWbTitle.textContent = hasGoal && m.focusStyle ? m.focusStyle : "Your Kitchen Notebook";
+          elWbSubtitle.textContent = hasGoal
+            ? "Sketched live around what we know — tweak anything here or tell Chef in chat."
+            : "Creative prompts, habits to leave behind, and what to grab — empty spaces fill naturally as we talk.";
+          elKbWbBadge.textContent = hasGoal ? "tailored" : "live";
+
+          // If health / lean-bulk / protein goal surfaced, show 3 approachable radial sketch dials
+          const macroSignal = facts.some((f) => /protein|lean|bulk|macro|energy|breakfast|healthy/i.test(String(f.summary || ""))) ||
+            /protein|lean|bulk|macro|energy/i.test(String((m.deviceContext && m.deviceContext.healthGoalSummary) || ""));
+          if (macroSignal) {
+            const dialWrap = el("div", "wb-card wide");
+            const dh = el("div", "wb-card-head");
+            dh.appendChild(el("span", "wb-card-kicker cyan", "Whiteboard Sketch · Goal Pulse"));
+            dh.appendChild(el("span", "kb-util-mono", m.deviceContext && m.deviceContext.healthGoalSummary ? m.deviceContext.healthGoalSummary : "Focus active"));
+            dialWrap.appendChild(dh);
+            const dials = el("div", "wb-dials-row");
+            dials.appendChild(buildRadialDial("Protein Focus", cookbook.length > 0 ? 0.89 : 0.72, cookbook.length > 0 ? "~40g target anchor" : "Dialing in breakfast", "#D64D34"));
+            dials.appendChild(buildRadialDial("Fiber & Greens", pantry.length > 1 ? 0.78 : 0.55, "Pair berries, greens, oats", "#6B9AA6"));
+            dials.appendChild(buildRadialDial("Pantry Grounded", pantry.length > 0 ? 0.94 : 0.45, pantry.length > 0 ? pantry.length + " confirmed on hand" : "Staples + quick fridge note", "#46614E"));
+            dialWrap.appendChild(dials);
+            elWhiteboardStage.appendChild(dialWrap);
+          }
+
+          // Widget 1: What's Usually Around? (Zero-friction staple flipper)
+          const aroundCard = el("div", "wb-card");
+          const ah = el("div", "wb-card-head");
+          ah.appendChild(el("span", "wb-card-kicker sage", "01 · What's Usually Around?"));
+          ah.appendChild(el("span", "kb-util-mono", pantry.length > 0 ? pantry.length + " on hand" : "tap any"));
+          aroundCard.appendChild(ah);
+          aroundCard.appendChild(el("h3", "wb-card-title", "Quick Fridge & Staple Pulse"));
+          aroundCard.appendChild(el("p", "wb-card-copy", "Tap what's actually in your kitchen right now — keeps suggestions 100% realistic."));
+          const quickWrap = el("div", "wb-chip-wrap");
+          const onHandLower = new Set(pantry.map((p) => String(p.name || "").toLowerCase()));
+          for (const st of COMMON_STAPLES.slice(0, 10)) {
+            const active = state.selectedStaples.has(st) || onHandLower.has(st.toLowerCase());
+            const b = el("button", "wb-pill-btn" + (active ? " active" : ""), st);
+            b.type = "button";
+            b.addEventListener("click", () => {
+              if (state.selectedStaples.has(st)) state.selectedStaples.delete(st);
+              else state.selectedStaples.add(st);
+              renderWhiteboardStage();
+            });
+            quickWrap.appendChild(b);
+          }
+          aroundCard.appendChild(quickWrap);
+          if (state.selectedStaples.size > 0) {
+            const sendRow = el("div", "btn-row");
+            const applyBtn = el("button", "btn-primary", "Tell Chef (" + state.selectedStaples.size + " picked)");
+            applyBtn.type = "button";
+            applyBtn.addEventListener("click", () => {
+              const chosen = Array.from(state.selectedStaples);
+              state.selectedStaples.clear();
+              const msg = "Here's what I actually have in my fridge and pantry right now: " + chosen.join(", ") + ".";
+              void streamTurn({ inputType: "message", text: msg }, msg);
+            });
+            sendRow.appendChild(applyBtn);
+            aroundCard.appendChild(sendRow);
+          }
+          elWhiteboardStage.appendChild(aroundCard);
+
+          // Widget 2: Bad Habits of the Past (Zero-guilt discovery)
+          const habitCard = el("div", "wb-card");
+          const hh = el("div", "wb-card-head");
+          hh.appendChild(el("span", "wb-card-kicker", "02 · Bad Habits to Leave Behind"));
+          hh.appendChild(el("span", "kb-util-mono", "tap to work on"));
+          habitCard.appendChild(hh);
+          habitCard.appendChild(el("h3", "wb-card-title", "Patterns You Want to Fix"));
+          const hList = el("div", "wb-prompt-list");
+          for (const item of BAD_HABITS_CARDS) {
+            const row = el("button", "wb-prompt-row");
+            row.type = "button";
+            row.appendChild(el("span", "", item.label));
+            row.appendChild(el("span", "wb-prompt-arrow", "→"));
+            row.addEventListener("click", () => {
+              void streamTurn({ inputType: "message", text: item.prompt }, item.label);
+            });
+            hList.appendChild(row);
+          }
+          habitCard.appendChild(hList);
+          elWhiteboardStage.appendChild(habitCard);
+
+          // Widget 3: What to Learn (Curiosity & Skill Hooks)
+          const learnCard = el("div", "wb-card");
+          const lh = el("div", "wb-card-head");
+          lh.appendChild(el("span", "wb-card-kicker cyan", "03 · What I Want to Learn"));
+          lh.appendChild(el("span", "kb-util-mono", "chef craft"));
+          learnCard.appendChild(lh);
+          learnCard.appendChild(el("h3", "wb-card-title", "Skills & Breakfast Dial-In"));
+          const lList = el("div", "wb-prompt-list");
+          for (const item of LEARN_GOALS_CARDS) {
+            const row = el("button", "wb-prompt-row");
+            row.type = "button";
+            row.appendChild(el("span", "", item.label));
+            row.appendChild(el("span", "wb-prompt-arrow", "→"));
+            row.addEventListener("click", () => {
+              void streamTurn({ inputType: "message", text: item.prompt }, item.label);
+            });
+            lList.appendChild(row);
+          }
+          learnCard.appendChild(lList);
+          elWhiteboardStage.appendChild(learnCard);
+
+          // Widget 4: What to Buy (Supply Chain Slip — dashed when empty)
+          const buyCard = el("div", "wb-card" + (supply.length === 0 ? " dashed" : " wash"));
+          const bh = el("div", "wb-card-head");
+          bh.appendChild(el("span", "wb-card-kicker" + (supply.length === 0 ? " muted" : ""), "04 · What to Buy & Supply Pulse"));
+          bh.appendChild(el("span", "kb-util-mono", supply.length > 0 ? supply.length + " tracked" : "0 yet"));
+          buyCard.appendChild(bh);
+          buyCard.appendChild(el("h3", "wb-card-title", supply.length > 0 ? "Running Low & Next Store Run" : "Quiet Until Something Runs Out"));
+          if (supply.length === 0) {
+            buyCard.appendChild(el("p", "wb-card-copy", "Mention “out of butter” or “low on oats at Trader Joe's” in chat — or jot an item below."));
+          } else {
+            for (const entry of supply.slice(0, 5)) {
+              buyCard.appendChild(renderSupplySegmentedRow(entry));
+            }
+          }
+          const buyForm = el("form", "wb-inline-form");
+          const buyInput = document.createElement("input");
+          buyInput.type = "text";
+          buyInput.placeholder = "Quick add (e.g. Oats @ Trader Joe's)...";
+          const buyBtn = el("button", "ghost", "+ Buy");
+          buyBtn.type = "submit";
+          buyForm.appendChild(buyInput);
+          buyForm.appendChild(buyBtn);
+          buyForm.addEventListener("submit", (e) => {
+            e.preventDefault();
+            const raw = buyInput.value.trim();
+            if (!raw) return;
+            const parts = raw.split("@").map((s) => s.trim());
+            sendAction(
+              currentTurnId(),
+              "whiteboard_supply",
+              "food_picture.update_supply",
+              { itemName: parts[0], status: "running_low", store: parts[1] || undefined },
+              null,
+            );
+            buyInput.value = "";
+          });
+          buyCard.appendChild(buyForm);
+          elWhiteboardStage.appendChild(buyCard);
+
+          // Earned Cookbook & Black Book highlights if present
+          if (cookbook.length > 0 || blackBook.length > 0) {
+            const earnedCard = el("div", "wb-card wide");
+            const eh = el("div", "wb-card-head");
+            eh.appendChild(el("span", "wb-card-kicker sage", "Earned Repertoire · Cookbook & Black Book"));
+            eh.appendChild(el("span", "kb-util-mono", cookbook.length + " recipes · " + blackBook.length + " spots"));
+            earnedCard.appendChild(eh);
+            for (const cb of cookbook.slice(0, 3)) {
+              const row = el("div", "fp-entry");
+              row.appendChild(el("strong", "", "Cookbook: " + cb.title + (cb.cookedCount > 1 ? " (" + cb.cookedCount + "×)" : "")));
+              if (cb.macroNote || cb.craftTip) {
+                row.appendChild(el("div", "wb-card-copy", [cb.macroNote, cb.craftTip].filter(Boolean).join(" · ")));
+              }
+              earnedCard.appendChild(row);
+            }
+            for (const bb of blackBook.slice(0, 3)) {
+              const row = el("div", "fp-entry");
+              row.appendChild(el("strong", "", "Black Book: " + bb.restaurantName));
+              if (Array.isArray(bb.bestDishes) && bb.bestDishes.length > 0) {
+                row.appendChild(el("div", "wb-card-copy", "Order: " + bb.bestDishes.join(", ")));
+              }
+              earnedCard.appendChild(row);
+            }
+            elWhiteboardStage.appendChild(earnedCard);
+          }
+
+          // Calm Pending Nudge Card
+          const pendingNudge = nudges.find((n) => n.status === "pending");
+          if (pendingNudge) {
+            const nCard = el("div", "wb-card wide dashed");
+            nCard.appendChild(el("span", "wb-card-kicker sage", "Queued Calm Nudge"));
+            nCard.appendChild(el("h3", "wb-card-title", pendingNudge.title || "Got 10 seconds by the fridge later?"));
+            nCard.appendChild(el("p", "wb-card-copy", pendingNudge.reason || "No interruption right now — drop a quick fridge photo whenever you're near the kitchen."));
+            const nActs = el("div", "btn-row");
+            const bSnap = el("button", "btn-primary", "Snap / Share Fridge Now");
+            bSnap.type = "button";
+            bSnap.addEventListener("click", () => {
+              elPantryDrawer.classList.remove("hidden");
+              renderStapleChips();
+            });
+            const bLater = el("button", "ghost", "Remind Later");
+            bLater.type = "button";
+            bLater.addEventListener("click", () => sendAction(currentTurnId(), "wb_nudge", "nudge.snooze", { nudgeId: pendingNudge.id, kind: pendingNudge.kind, snoozeHours: 6 }, null));
+            nActs.appendChild(bSnap);
+            nActs.appendChild(bLater);
+            nCard.appendChild(nActs);
+            elWhiteboardStage.appendChild(nCard);
+          }
+          return;
+        }
+
+        // Focused Knowledge Base Views
+        if (view === "kitchen") {
+          elWbKicker.textContent = "KNOWLEDGE BASE · 01 KITCHEN";
+          elWbTitle.textContent = "Kitchen (On Hand & Chef's Notes)";
+          elWbSubtitle.textContent = "Confirmed fridge/pantry ingredients and saved stove technique notes.";
+          const kCard = el("div", "wb-card wide");
+          kCard.appendChild(el("h3", "wb-card-title", pantry.length > 0 ? "Confirmed On Hand (" + pantry.length + ")" : "Nothing Pinned on Hand Yet"));
+          if (pantry.length === 0) {
+            kCard.appendChild(el("p", "wb-card-copy", "Use Share Fridge / Pantry in the left bar or mention what's in your fridge while chatting."));
+          } else {
+            const wrap = el("div", "wb-chip-wrap");
+            for (const p of pantry) wrap.appendChild(el("span", "wb-pill-btn active", p.name));
+            kCard.appendChild(wrap);
+          }
+          for (const n of notes) {
+            const row = el("div", "fp-entry");
+            row.appendChild(el("strong", "", n.title));
+            if (n.summary) row.appendChild(el("div", "wb-card-copy", n.summary));
+            kCard.appendChild(row);
+          }
+          elWhiteboardStage.appendChild(kCard);
+          return;
+        }
+
+        if (view === "cookbook") {
+          elWbKicker.textContent = "KNOWLEDGE BASE · 02 COOKBOOK";
+          elWbTitle.textContent = "Your Personal Cookbook";
+          elWbSubtitle.textContent = "Dishes, macro anchors, and personal tweaks you actually liked.";
+          const cbCard = el("div", "wb-card wide");
+          cbCard.appendChild(el("h3", "wb-card-title", cookbook.length > 0 ? cookbook.length + " Saved Builds" : "Cookbook Starts Empty"));
+          if (cookbook.length === 0) {
+            cbCard.appendChild(el("p", "wb-card-copy", "When Chef nails a recipe or breakfast build, save it straight from the turn hook or add one below."));
+          } else {
+            for (const entry of cookbook) {
+              const row = el("div", "fp-entry");
+              row.appendChild(el("strong", "", entry.title + (entry.cookedCount > 1 ? " (" + entry.cookedCount + "×)" : "")));
+              const meta = [entry.mealSlot, entry.macroNote, entry.craftTip].filter(Boolean);
+              if (meta.length) row.appendChild(el("div", "wb-card-copy", meta.join(" · ")));
+              const acts = el("div", "fp-entry-actions");
+              const cookBtn = el("button", "fp-mini-btn", "+1 Cooked");
+              cookBtn.type = "button";
+              cookBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, incrementCooked: true }, null));
+              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+              rmBtn.type = "button";
+              rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_cookbook", "food_picture.save_cookbook", { id: entry.id, title: entry.title, remove: true }, null));
+              acts.appendChild(cookBtn);
+              acts.appendChild(rmBtn);
+              row.appendChild(acts);
+              cbCard.appendChild(row);
+            }
+          }
+          const addForm = el("form", "wb-inline-form");
+          const titleIn = document.createElement("input");
+          titleIn.type = "text";
+          titleIn.placeholder = "Add a go-to build (e.g. Skillet Eggs & Turkey Bacon)...";
+          const addBtn = el("button", "btn-primary", "+ Save to Cookbook");
+          addBtn.type = "submit";
+          addForm.appendChild(titleIn);
+          addForm.appendChild(addBtn);
+          addForm.addEventListener("submit", (e) => {
+            e.preventDefault();
+            if (!titleIn.value.trim()) return;
+            sendAction(currentTurnId(), "kb_cookbook_add", "food_picture.save_cookbook", { title: titleIn.value.trim() }, null);
+            titleIn.value = "";
+          });
+          cbCard.appendChild(addForm);
+          elWhiteboardStage.appendChild(cbCard);
+          return;
+        }
+
+        if (view === "black_book") {
+          elWbKicker.textContent = "KNOWLEDGE BASE · 03 RESTAURANT BLACK BOOK";
+          elWbTitle.textContent = "Restaurant & Takeout Black Book";
+          elWbSubtitle.textContent = "Trusted neighborhood spots, exact orders, and dishes to skip.";
+          const bbCard = el("div", "wb-card wide");
+          bbCard.appendChild(el("h3", "wb-card-title", blackBook.length > 0 ? blackBook.length + " Tracked Spots" : "No Spots Logged Yet"));
+          if (blackBook.length === 0) {
+            bbCard.appendChild(el("p", "wb-card-copy", "Mention any great meal or bad takeout experience in chat, or add a trusted spot below."));
+          } else {
+            for (const entry of blackBook) {
+              const row = el("div", "fp-entry");
+              row.appendChild(el("strong", "", [entry.restaurantName, entry.cuisine, entry.priceTier].filter(Boolean).join(" · ")));
+              if (Array.isArray(entry.bestDishes) && entry.bestDishes.length > 0) {
+                row.appendChild(el("div", "", "Order: " + entry.bestDishes.join(", ")));
+              }
+              if (Array.isArray(entry.vetoedDishes) && entry.vetoedDishes.length > 0) {
+                row.appendChild(el("div", "wb-card-copy", "Skip: " + entry.vetoedDishes.join(", ")));
+              }
+              const acts = el("div", "fp-entry-actions");
+              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+              rmBtn.type = "button";
+              rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "kb_bb", "food_picture.save_black_book", { id: entry.id, restaurantName: entry.restaurantName, remove: true }, null));
+              acts.appendChild(rmBtn);
+              row.appendChild(acts);
+              bbCard.appendChild(row);
+            }
+          }
+          const addForm = el("form", "wb-inline-form");
+          const spotIn = document.createElement("input");
+          spotIn.type = "text";
+          spotIn.placeholder = "Spot & order (e.g. Saigon Street - Chicken Pho)...";
+          const addBtn = el("button", "btn-primary", "+ Add to Black Book");
+          addBtn.type = "submit";
+          addForm.appendChild(spotIn);
+          addForm.appendChild(addBtn);
+          addForm.addEventListener("submit", (e) => {
+            e.preventDefault();
+            if (!spotIn.value.trim()) return;
+            const parts = spotIn.value.split("-").map((s) => s.trim());
+            sendAction(
+              currentTurnId(),
+              "kb_bb_add",
+              "food_picture.save_black_book",
+              { restaurantName: parts[0], bestDishes: parts[1] ? [parts[1]] : undefined },
+              null,
+            );
+            spotIn.value = "";
+          });
+          bbCard.appendChild(addForm);
+          elWhiteboardStage.appendChild(bbCard);
+          return;
+        }
+
+        if (view === "supply_chain") {
+          elWbKicker.textContent = "KNOWLEDGE BASE · 04 SUPPLY CHAIN";
+          elWbTitle.textContent = "Supply Chain & Restock Pulse";
+          elWbSubtitle.textContent = "Quietly tracks what is running low, what is out, and where you pick it up.";
+          const scCard = el("div", "wb-card wide");
+          scCard.appendChild(el("h3", "wb-card-title", supply.length > 0 ? supply.length + " Tracked Items" : "Nothing Low Yet"));
+          for (const entry of supply) {
+            const row = el("div", "fp-entry");
+            row.appendChild(renderSupplySegmentedRow(entry));
+            const acts = el("div", "fp-entry-actions");
+            for (const st of [{ key: "running_low", label: "Low" }, { key: "out", label: "Out" }, { key: "on_hand", label: "Restocked" }]) {
+              const b = el("button", "fp-mini-btn" + (entry.status === st.key ? " active" : ""), st.label);
+              b.type = "button";
+              b.addEventListener("click", () => sendAction(currentTurnId(), "kb_sc", "food_picture.update_supply", { id: entry.id, itemName: entry.itemName, status: st.key, store: entry.store || undefined }, null));
+              acts.appendChild(b);
+            }
+            const rm = el("button", "fp-mini-btn danger", "Remove");
+            rm.type = "button";
+            rm.addEventListener("click", () => sendAction(currentTurnId(), "kb_sc", "food_picture.update_supply", { id: entry.id, itemName: entry.itemName, remove: true }, null));
+            acts.appendChild(rm);
+            row.appendChild(acts);
+            scCard.appendChild(row);
+          }
+          const addForm = el("form", "wb-inline-form");
+          const itemIn = document.createElement("input");
+          itemIn.type = "text";
+          itemIn.placeholder = "Item & store (e.g. Turkey Bacon @ Trader Joe's)...";
+          const addBtn = el("button", "btn-primary", "+ Track Item");
+          addBtn.type = "submit";
+          addForm.appendChild(itemIn);
+          addForm.appendChild(addBtn);
+          addForm.addEventListener("submit", (e) => {
+            e.preventDefault();
+            if (!itemIn.value.trim()) return;
+            const parts = itemIn.value.split("@").map((s) => s.trim());
+            sendAction(currentTurnId(), "kb_sc_add", "food_picture.update_supply", { itemName: parts[0], status: "running_low", store: parts[1] || undefined }, null);
+            itemIn.value = "";
+          });
+          scCard.appendChild(addForm);
+          elWhiteboardStage.appendChild(scCard);
+        }
       }
 
       function renderComponent(surface, compId) {
@@ -2120,9 +3127,7 @@ export function renderPocketChefWebClientHtml(
             const btn = el("button", "ghost", step.done ? "Done" : "Mark Done");
             btn.type = "button";
             btn.addEventListener("click", () => {
-              emitUiSignal("step_toggled", surface.surfaceId, step.id || "", {
-                done: !step.done,
-              });
+              emitUiSignal("step_toggled", surface.surfaceId, step.id || "", { done: !step.done });
               sendAction(surface.surfaceId, comp.id, "plan.toggleStep", { stepId: step.id });
             });
             row.appendChild(btn);
@@ -2244,17 +3249,13 @@ export function renderPocketChefWebClientHtml(
           const acc = el("button", "btn-primary", "Keep in My Kitchen");
           acc.type = "button";
           acc.addEventListener("click", () => {
-            emitUiSignal("graduation_accepted", surface.surfaceId, String(modId || ""), {
-              moduleId: String(modId || ""),
-            });
+            emitUiSignal("graduation_accepted", surface.surfaceId, String(modId || ""), { moduleId: String(modId || "") });
             sendAction(surface.surfaceId, comp.id, "surface.graduate", { moduleId: modId }, "Graduate module: " + modId);
           });
           const dec = el("button", "ghost", "Not now");
           dec.type = "button";
           dec.addEventListener("click", () => {
-            emitUiSignal("graduation_declined", surface.surfaceId, String(modId || ""), {
-              moduleId: String(modId || ""),
-            });
+            emitUiSignal("graduation_declined", surface.surfaceId, String(modId || ""), { moduleId: String(modId || "") });
             sendAction(surface.surfaceId, comp.id, "surface.declineGraduate", { moduleId: modId }, "Decline module: " + modId);
           });
           row.appendChild(acc);
@@ -2347,6 +3348,20 @@ export function renderPocketChefWebClientHtml(
           }
         }
         return "Chef response for " + turnId;
+      }
+
+      function extractLatestChefText() {
+        for (let i = state.turnOrder.length - 1; i >= 0; i -= 1) {
+          const surf = state.surfaces[state.turnOrder[i]];
+          if (!surf || !surf.componentsById) continue;
+          for (const comp of Object.values(surf.componentsById)) {
+            if (comp && comp.component === "ChefBubble") {
+              const txt = String(resolveProp(surf, comp.text) || "").trim();
+              if (txt) return txt;
+            }
+          }
+        }
+        return "Tell me how you want to eat today — or type below while listening.";
       }
 
       function updateFeedbackModalCharCount() {
@@ -2591,7 +3606,6 @@ export function renderPocketChefWebClientHtml(
         elFoodPictureDrawer.classList.toggle("hidden", !state.foodPictureDrawerOpen || !earned);
         elFoodPictureDrawer.innerHTML = "";
         if (state.foodPictureDrawerOpen && earned) {
-          // 1. Kitchen card
           const kCard = el("div", "fp-card");
           const kHead = el("div", "fp-card-head");
           kHead.appendChild(el("span", "", "Kitchen (" + kitchenCount + ")"));
@@ -2610,173 +3624,65 @@ export function renderPocketChefWebClientHtml(
           for (const n of notes.slice(0, 4)) {
             kCard.appendChild(el("div", "fp-entry", "Note: " + (n.title || n.summary || "Chef note")));
           }
-          if (kitchenCount === 0) {
-            kCard.appendChild(el("div", "subtitle", "No fridge items pinned yet."));
-          }
           elFoodPictureDrawer.appendChild(kCard);
 
-          // 2. Cookbook card
           const cbCard = el("div", "fp-card");
           cbCard.appendChild(el("div", "fp-card-head", "Cookbook (" + cookbook.length + ")"));
-          if (cookbook.length === 0) {
-            cbCard.appendChild(el("div", "subtitle", "Saved builds & tweaks appear here."));
-          } else {
-            for (const entry of cookbook) {
-              const row = el("div", "fp-entry");
-              row.appendChild(
-                el(
-                  "strong",
-                  "",
-                  entry.title + (entry.cookedCount > 1 ? " (" + entry.cookedCount + "x)" : ""),
-                ),
-              );
-              const metaParts = [entry.mealSlot, entry.macroNote, entry.craftTip].filter(Boolean);
-              if (metaParts.length > 0) {
-                row.appendChild(el("div", "subtitle", metaParts.join(" · ")));
-              }
-              if (Array.isArray(entry.userTweaks) && entry.userTweaks.length > 0) {
-                row.appendChild(el("div", "", "Tweaks: " + entry.userTweaks.join("; ")));
-              }
-              const acts = el("div", "fp-entry-actions");
-              const cookBtn = el("button", "fp-mini-btn", "+1 Cooked");
-              cookBtn.type = "button";
-              cookBtn.addEventListener("click", () => {
-                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "cookbook", action: "increment" });
-                sendAction(
-                  currentTurnId(),
-                  "food_picture_drawer",
-                  "food_picture.save_cookbook",
-                  { id: entry.id, title: entry.title, incrementCooked: true },
-                  null,
-                );
-              });
-              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
-              rmBtn.type = "button";
-              rmBtn.addEventListener("click", () => {
-                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "cookbook", action: "remove" });
-                sendAction(
-                  currentTurnId(),
-                  "food_picture_drawer",
-                  "food_picture.save_cookbook",
-                  { id: entry.id, title: entry.title, remove: true },
-                  null,
-                );
-              });
-              acts.appendChild(cookBtn);
-              acts.appendChild(rmBtn);
-              row.appendChild(acts);
-              cbCard.appendChild(row);
-            }
+          for (const entry of cookbook) {
+            const row = el("div", "fp-entry");
+            row.appendChild(el("strong", "", entry.title));
+            const acts = el("div", "fp-entry-actions");
+            const cookBtn = el("button", "fp-mini-btn", "+1 Cooked");
+            cookBtn.type = "button";
+            cookBtn.addEventListener("click", () => sendAction(currentTurnId(), "food_picture_drawer", "food_picture.save_cookbook", { id: entry.id, title: entry.title, incrementCooked: true }, null));
+            const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+            rmBtn.type = "button";
+            rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "food_picture_drawer", "food_picture.save_cookbook", { id: entry.id, title: entry.title, remove: true }, null));
+            acts.appendChild(cookBtn);
+            acts.appendChild(rmBtn);
+            row.appendChild(acts);
+            cbCard.appendChild(row);
           }
           elFoodPictureDrawer.appendChild(cbCard);
 
-          // 3. Black Book card
           const bbCard = el("div", "fp-card");
           bbCard.appendChild(el("div", "fp-card-head", "Black Book (" + blackBook.length + ")"));
-          if (blackBook.length === 0) {
-            bbCard.appendChild(el("div", "subtitle", "Spots, go-to orders, & vetoes appear here."));
-          } else {
-            for (const entry of blackBook) {
-              const row = el("div", "fp-entry");
-              const header = [entry.restaurantName, entry.cuisine, entry.priceTier].filter(Boolean).join(" · ");
-              row.appendChild(el("strong", "", header));
-              if (Array.isArray(entry.bestDishes) && entry.bestDishes.length > 0) {
-                row.appendChild(el("div", "", "Order: " + entry.bestDishes.join(", ")));
-              }
-              if (Array.isArray(entry.vetoedDishes) && entry.vetoedDishes.length > 0) {
-                row.appendChild(el("div", "subtitle", "Skip: " + entry.vetoedDishes.join(", ")));
-              }
-              if (entry.craftNote) {
-                row.appendChild(el("div", "subtitle", entry.craftNote));
-              }
-              const acts = el("div", "fp-entry-actions");
-              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
-              rmBtn.type = "button";
-              rmBtn.addEventListener("click", () => {
-                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "black_book", action: "remove" });
-                sendAction(
-                  currentTurnId(),
-                  "food_picture_drawer",
-                  "food_picture.save_black_book",
-                  { id: entry.id, restaurantName: entry.restaurantName, remove: true },
-                  null,
-                );
-              });
-              acts.appendChild(rmBtn);
-              row.appendChild(acts);
-              bbCard.appendChild(row);
-            }
+          for (const entry of blackBook) {
+            const row = el("div", "fp-entry");
+            row.appendChild(el("strong", "", entry.restaurantName));
+            const acts = el("div", "fp-entry-actions");
+            const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+            rmBtn.type = "button";
+            rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "food_picture_drawer", "food_picture.save_black_book", { id: entry.id, restaurantName: entry.restaurantName, remove: true }, null));
+            acts.appendChild(rmBtn);
+            row.appendChild(acts);
+            bbCard.appendChild(row);
           }
           elFoodPictureDrawer.appendChild(bbCard);
 
-          // 4. Supply Chain card
           const scCard = el("div", "fp-card");
           scCard.appendChild(el("div", "fp-card-head", "Supply Chain (" + supply.length + ")"));
-          if (supply.length === 0) {
-            scCard.appendChild(el("div", "subtitle", "Low / restock items appear here."));
-          } else {
-            for (const entry of supply) {
-              const row = el("div", "fp-entry");
-              row.appendChild(
-                el(
-                  "strong",
-                  "",
-                  entry.itemName + (entry.store ? " @ " + entry.store : ""),
-                ),
-              );
-              row.appendChild(
-                el("div", "subtitle", "Status: " + String(entry.status || "running_low").replace(/_/g, " ")),
-              );
-              const acts = el("div", "fp-entry-actions");
-              const statuses = [
-                { key: "running_low", label: "Low" },
-                { key: "out", label: "Out" },
-                { key: "on_hand", label: "Restocked" },
-              ];
-              for (const st of statuses) {
-                const sBtn = el(
-                  "button",
-                  "fp-mini-btn" + (entry.status === st.key ? " active" : ""),
-                  st.label,
-                );
-                sBtn.type = "button";
-                sBtn.addEventListener("click", () => {
-                  mirrorRumAction("pocket_chef.food_picture_saved", {
-                    pillar: "supply_chain",
-                    action: "save",
-                    status: st.key,
-                  });
-                  sendAction(
-                    currentTurnId(),
-                    "food_picture_drawer",
-                    "food_picture.update_supply",
-                    { id: entry.id, itemName: entry.itemName, status: st.key, store: entry.store || undefined },
-                    null,
-                  );
-                });
-                acts.appendChild(sBtn);
-              }
-              const rmBtn = el("button", "fp-mini-btn danger", "Remove");
-              rmBtn.type = "button";
-              rmBtn.addEventListener("click", () => {
-                mirrorRumAction("pocket_chef.food_picture_saved", { pillar: "supply_chain", action: "remove" });
-                sendAction(
-                  currentTurnId(),
-                  "food_picture_drawer",
-                  "food_picture.update_supply",
-                  { id: entry.id, itemName: entry.itemName, remove: true },
-                  null,
-                );
-              });
-              acts.appendChild(rmBtn);
-              row.appendChild(acts);
-              scCard.appendChild(row);
+          for (const entry of supply) {
+            const row = el("div", "fp-entry");
+            row.appendChild(el("strong", "", entry.itemName + (entry.store ? " @ " + entry.store : "")));
+            const acts = el("div", "fp-entry-actions");
+            for (const st of [{ key: "running_low", label: "Low" }, { key: "out", label: "Out" }, { key: "on_hand", label: "Restocked" }]) {
+              const sBtn = el("button", "fp-mini-btn" + (entry.status === st.key ? " active" : ""), st.label);
+              sBtn.type = "button";
+              sBtn.addEventListener("click", () => sendAction(currentTurnId(), "food_picture_drawer", "food_picture.update_supply", { id: entry.id, itemName: entry.itemName, status: st.key, store: entry.store || undefined }, null));
+              acts.appendChild(sBtn);
             }
+            const rmBtn = el("button", "fp-mini-btn danger", "Remove");
+            rmBtn.type = "button";
+            rmBtn.addEventListener("click", () => sendAction(currentTurnId(), "food_picture_drawer", "food_picture.update_supply", { id: entry.id, itemName: entry.itemName, remove: true }, null));
+            acts.appendChild(rmBtn);
+            row.appendChild(acts);
+            scCard.appendChild(row);
           }
           elFoodPictureDrawer.appendChild(scCard);
         }
 
-        // Quiet, dismissible Deferred Nudge bar
+        // Quiet, dismissible Deferred Nudge bar in chat
         const activeNudge = nudges.find((n) => n.status === "pending");
         elDeferredNudgeBar.innerHTML = "";
         if (!activeNudge) {
@@ -2944,7 +3850,11 @@ export function renderPocketChefWebClientHtml(
       }
 
       function renderAll() {
+        renderWhiteboardStage();
         renderFoodPictureAndNudgeBar();
+        if (elVoiceSpokenQuote) {
+          elVoiceSpokenQuote.textContent = extractLatestChefText();
+        }
         elChefView.innerHTML = "";
         for (const sid of state.turnOrder) {
           const s = state.surfaces[sid];
@@ -2977,13 +3887,15 @@ export function renderPocketChefWebClientHtml(
         syncSurfaceControlsFromState();
         renderDatadogStatus();
 
-        // Render live 100-point scorecard
         if (state.scorecard) {
           const sc = state.scorecard;
           elObsScorecard.innerHTML = "";
           const dqCount = (sc.hardDisqualifiers || []).length;
           const maxScore = sc.maxScore || 100;
           const totalScore = sc.totalScore ?? 0;
+          if (elScoreQuickChip) {
+            elScoreQuickChip.textContent = totalScore + "/" + maxScore + (dqCount > 0 ? " !" : "");
+          }
           const cls = dqCount > 0 || totalScore < 50 ? "err" : totalScore >= 80 ? "ok" : "warn";
           const banner = el("div", "score-banner");
           banner.appendChild(el("span", "score-big", totalScore + " / " + maxScore));
@@ -2992,16 +3904,12 @@ export function renderPocketChefWebClientHtml(
 
           if (dqCount > 0) {
             const ul = el("ul", "dq-list");
-            for (const dq of sc.hardDisqualifiers) {
-              ul.appendChild(el("li", "", dq));
-            }
+            for (const dq of sc.hardDisqualifiers) ul.appendChild(el("li", "", dq));
             elObsScorecard.appendChild(ul);
           }
           if (Array.isArray(sc.warnings) && sc.warnings.length > 0) {
             const wul = el("ul", "warn-list");
-            for (const w of sc.warnings.slice(0, 4)) {
-              wul.appendChild(el("li", "", w));
-            }
+            for (const w of sc.warnings.slice(0, 4)) wul.appendChild(el("li", "", w));
             elObsScorecard.appendChild(wul);
           }
           if (Array.isArray(sc.dimensions) && sc.dimensions.length > 0) {
@@ -3009,7 +3917,7 @@ export function renderPocketChefWebClientHtml(
             const sum = document.createElement("summary");
             sum.style.cursor = "pointer";
             sum.style.fontWeight = "600";
-            sum.style.fontSize = "0.78rem";
+            sum.style.fontSize = "0.76rem";
             sum.textContent = "10-Dimension Breakdown (" + sc.dimensions.length + ")";
             det.appendChild(sum);
             for (const dim of sc.dimensions) {
@@ -3021,6 +3929,7 @@ export function renderPocketChefWebClientHtml(
             elObsScorecard.appendChild(det);
           }
         } else {
+          if (elScoreQuickChip) elScoreQuickChip.textContent = "score —";
           elObsScorecard.textContent = "Send a turn to compute the live 100-point scorecard.";
         }
 
@@ -3033,13 +3942,11 @@ export function renderPocketChefWebClientHtml(
             const healthTxt = dc.healthPlatform && dc.healthPlatform !== "none"
               ? (dc.healthPlatform + (dc.healthConnected ? " (connected)" : " (opt-in available)"))
               : "manual";
-            elObsMemory.appendChild(el("div", "subtitle", "Surface: " + dc.surface + " · Camera: " + (dc.supportsCamera ? "yes" : "no") + " · Health: " + healthTxt));
+            elObsMemory.appendChild(el("div", "", "Surface: " + dc.surface + " · Camera: " + (dc.supportsCamera ? "yes" : "no") + " · Health: " + healthTxt));
           }
           const pantry = m.knownIngredients || [];
           if (pantry.length) {
-            const pBox = el("div", "subtitle");
-            pBox.textContent = "On hand: " + pantry.map((p) => p.name).join(", ");
-            elObsMemory.appendChild(pBox);
+            elObsMemory.appendChild(el("div", "", "On hand: " + pantry.map((p) => p.name).join(", ")));
           }
           const facts = m.learnedFacts || [];
           if (facts.length) {
@@ -3051,9 +3958,7 @@ export function renderPocketChefWebClientHtml(
               del.type = "button";
               del.title = "Forget fact";
               del.addEventListener("click", () => {
-                emitUiSignal("fact_forgotten", currentTurnId(), f.id || "", {
-                  category: f.category || "",
-                });
+                emitUiSignal("fact_forgotten", currentTurnId(), f.id || "", { category: f.category || "" });
                 void streamTurn({ inputType: "forget_fact", factId: f.id }, null);
               });
               chip.appendChild(del);
@@ -3061,7 +3966,7 @@ export function renderPocketChefWebClientHtml(
             }
             elObsMemory.appendChild(box);
           } else {
-            elObsMemory.appendChild(el("div", "subtitle", "No learned facts yet."));
+            elObsMemory.appendChild(el("div", "", "No learned facts yet."));
           }
         }
 
@@ -3077,19 +3982,19 @@ export function renderPocketChefWebClientHtml(
             if (tr.fallbackUsed) {
               head.appendChild(document.createTextNode(" · "));
               const fb = el("strong", "", "fallback");
-              fb.style.color = "#92400E";
+              fb.style.color = "#992B1B";
               head.appendChild(fb);
             }
             item.appendChild(head);
-            item.appendChild(el("div", "subtitle", "traceId: " + tr.traceId.slice(0, 16) + (tr.fallbackReason ? " · " + tr.fallbackReason : "")));
+            item.appendChild(el("div", "", "traceId: " + tr.traceId.slice(0, 16) + (tr.fallbackReason ? " · " + tr.fallbackReason : "")));
 
             if (tr.phaseTimings) {
               const pt = tr.phaseTimings;
               const stages = [
-                { key: "parse", ms: Number(pt.nlParseMs || 0), cls: "wf-parse", color: "#3B82F6" },
-                { key: "LLM", ms: Number(pt.llmMs || 0), cls: "wf-llm", color: "#D97706" },
-                { key: "firewall", ms: Number(pt.firewallMs || 0), cls: "wf-firewall", color: "#10B981" },
-                { key: "compile", ms: Number(pt.compileMs || 0), cls: "wf-compile", color: "#8B5CF6" },
+                { key: "parse", ms: Number(pt.nlParseMs || 0), cls: "wf-parse", color: "#46614E" },
+                { key: "LLM", ms: Number(pt.llmMs || 0), cls: "wf-llm", color: "#D64D34" },
+                { key: "firewall", ms: Number(pt.firewallMs || 0), cls: "wf-firewall", color: "#6B9AA6" },
+                { key: "compile", ms: Number(pt.compileMs || 0), cls: "wf-compile", color: "#6F665D" },
               ];
               const totalPhaseMs = stages.reduce((acc, s) => acc + Math.max(0, s.ms), 0);
               const wfBox = el("div", "waterfall-box");
@@ -3145,10 +4050,14 @@ export function renderPocketChefWebClientHtml(
         }
       }
 
+      function renderMemory() {
+        renderAll();
+      }
+
       function setTab(tab) {
         state.activeTab = tab;
         const isChef = tab === "chef";
-        elChefView.classList.toggle("hidden", !isChef);
+        elChefView.classList.toggle("hidden", false);
         elKitchenView.classList.toggle("hidden", isChef);
         document.getElementById("tab-chef").classList.toggle("active", isChef);
         document.getElementById("tab-kitchen").classList.toggle("active", !isChef);
@@ -3168,7 +4077,7 @@ export function renderPocketChefWebClientHtml(
             renderAll();
           }
         } catch {
-          // Non-fatal in inspector
+          // Non-fatal
         }
       }
 
@@ -3176,6 +4085,7 @@ export function renderPocketChefWebClientHtml(
         if (state.busy) return;
         state.busy = true;
         const isConversationTurn = payload.inputType === "message" || payload.inputType === "action";
+        if (isConversationTurn) setVoiceVisualState("thinking");
         const traceparent = makeTraceparent();
         const turnFrames = [];
         let turnMeta = null;
@@ -3266,19 +4176,83 @@ export function renderPocketChefWebClientHtml(
           }
           renderAll();
           if (isConversationTurn) {
+            if (state.ttsEnabled) {
+              speakChefLine(extractLatestChefText());
+            } else {
+              setVoiceVisualState("idle");
+            }
             void refreshScorecard();
+          } else {
+            setVoiceVisualState("idle");
           }
           setTimeout(() => void refreshTelemetryStatus(), 150);
         } catch (err) {
           console.error(err);
+          setVoiceVisualState("idle");
         } finally {
           state.busy = false;
         }
       }
 
+      // Nav & Voice Mode Listeners
+      document.querySelectorAll("[data-kb-view]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.kbView = btn.dataset.kbView || "whiteboard";
+          renderWhiteboardStage();
+        });
+      });
+
+      function openVoiceFocus() {
+        state.voiceFocusOpen = true;
+        elVoiceOverlay.classList.remove("hidden");
+        if (elVoiceSpokenQuote) elVoiceSpokenQuote.textContent = extractLatestChefText();
+        elVoiceTextInput.focus();
+      }
+      function closeVoiceFocus() {
+        state.voiceFocusOpen = false;
+        elVoiceOverlay.classList.add("hidden");
+      }
+      document.getElementById("btn-voice-focus").addEventListener("click", openVoiceFocus);
+      document.getElementById("btn-exit-voice").addEventListener("click", closeVoiceFocus);
+      elBtnVoiceTheme.addEventListener("click", () => {
+        state.voiceTheme = state.voiceTheme === "linen" ? "dusk" : "linen";
+        elVoiceOverlay.dataset.theme = state.voiceTheme;
+        elBtnVoiceTheme.textContent = state.voiceTheme === "dusk" ? "Theme: Dusk" : "Theme: Linen";
+      });
+
+      function toggleTts() {
+        state.ttsEnabled = !state.ttsEnabled;
+        elBtnTtsToggle.textContent = state.ttsEnabled ? "TTS: On" : "TTS: Off";
+        elBtnVoiceTts.textContent = state.ttsEnabled ? "TTS: On" : "TTS: Off";
+        if (!state.ttsEnabled && typeof window.speechSynthesis !== "undefined") {
+          window.speechSynthesis.cancel();
+          setVoiceVisualState("idle");
+        } else if (state.ttsEnabled) {
+          speakChefLine(extractLatestChefText());
+        }
+      }
+      elBtnTtsToggle.addEventListener("click", toggleTts);
+      elBtnVoiceTts.addEventListener("click", toggleTts);
+      elBtnMainMic.addEventListener("click", () => toggleSpeechDictation(elInput));
+      elBtnVoiceMicOverlay.addEventListener("click", () => toggleSpeechDictation(elVoiceTextInput));
+      document.getElementById("voice-focus-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const text = elVoiceTextInput.value.trim();
+        if (!text) return;
+        elVoiceTextInput.value = "";
+        void streamTurn({ inputType: "message", text }, text);
+      });
+
+      function toggleInspectorDrawer() {
+        elWorkspace.classList.toggle("inspector-hidden");
+      }
+      document.getElementById("btn-toggle-inspector").addEventListener("click", toggleInspectorDrawer);
+      document.getElementById("btn-close-inspector").addEventListener("click", () => {
+        elWorkspace.classList.add("inspector-hidden");
+      });
+
       elSurfaceSelect.addEventListener("change", () => {
         const preset = SURFACE_PRESETS[elSurfaceSelect.value] || SURFACE_PRESETS.web;
-        // Preserve synced healthGoalSummary & healthConnected across Web <-> Mobile hops (cleared only on explicit disconnect)
         state.deviceContext = {
           ...preset,
           healthConnected: Boolean(state.deviceContext.healthConnected),
@@ -3297,9 +4271,7 @@ export function renderPocketChefWebClientHtml(
 
       elHealthToggle.addEventListener("change", () => {
         const connected = elHealthToggle.checked;
-        if (!connected) {
-          elHealthGoalInput.value = "";
-        }
+        if (!connected) elHealthGoalInput.value = "";
         state.deviceContext = {
           ...state.deviceContext,
           healthConnected: connected,
@@ -3310,9 +4282,7 @@ export function renderPocketChefWebClientHtml(
         persistDeviceContext();
         syncSurfaceControlsFromState();
         syncRumSurfaceContext();
-        mirrorRumAction("pocket_chef.health_sync_toggled", {
-          health_connected: connected,
-        });
+        mirrorRumAction("pocket_chef.health_sync_toggled", { health_connected: connected });
         void syncDeviceContextToServer(!connected);
         elSyncStatus.textContent = connected
           ? "Health platform opted in (synced with Chef)."
@@ -3321,10 +4291,7 @@ export function renderPocketChefWebClientHtml(
 
       elHealthGoalInput.addEventListener("change", () => {
         const val = elHealthGoalInput.value.trim();
-        state.deviceContext = {
-          ...state.deviceContext,
-          healthGoalSummary: val || null,
-        };
+        state.deviceContext = { ...state.deviceContext, healthGoalSummary: val || null };
         persistDeviceContext();
         void syncDeviceContextToServer(false);
       });
@@ -3378,7 +4345,6 @@ export function renderPocketChefWebClientHtml(
           state.memory = data.memory || null;
           if (data.memory && data.memory.deviceContext) {
             const serverDc = data.memory.deviceContext;
-            // Preserve local active surface capabilities while adopting synced durable health state
             state.deviceContext = {
               ...state.deviceContext,
               healthConnected: Boolean(serverDc.healthConnected),
@@ -3499,14 +4465,12 @@ export function renderPocketChefWebClientHtml(
           mode: "camera_scan",
           itemCount: scanned.length,
         });
-        mirrorRumAction("pocket_chef.pantry_shared", {
-          mode: "camera_scan",
-          itemCount: scanned.length,
-        });
+        mirrorRumAction("pocket_chef.pantry_shared", { mode: "camera_scan", itemCount: scanned.length });
         elPantryDrawer.classList.add("hidden");
         setTab("chef");
         void streamTurn({ inputType: "message", text: msg }, "Fridge Photo Scan (" + surfaceName + ")");
       });
+
       document.getElementById("btn-send-pantry").addEventListener("click", () => {
         const chosen = Array.from(state.selectedStaples);
         const extra = elPantryCustomInput.value.trim();
@@ -3519,10 +4483,7 @@ export function renderPocketChefWebClientHtml(
           mode: shareMode,
           itemCount: parts.length,
         });
-        mirrorRumAction("pocket_chef.pantry_shared", {
-          mode: shareMode,
-          itemCount: parts.length,
-        });
+        mirrorRumAction("pocket_chef.pantry_shared", { mode: shareMode, itemCount: parts.length });
         state.selectedStaples.clear();
         lastPantryShareMode = "drawer";
         elPantryCustomInput.value = "";
@@ -3543,10 +4504,7 @@ export function renderPocketChefWebClientHtml(
 
       document.getElementById("tab-chef").addEventListener("click", () => setTab("chef"));
       document.getElementById("tab-kitchen").addEventListener("click", () => setTab("kitchen"));
-      document.getElementById("btn-toggle-inspector").addEventListener("click", (e) => {
-        const hidden = elWorkspace.classList.toggle("inspector-hidden");
-        e.target.textContent = hidden ? "Show Inspector" : "Hide Inspector";
-      });
+
       elFbRateUp.addEventListener("click", () => {
         feedbackModalState.rating = "up";
         renderFeedbackModalControls();
@@ -3555,18 +4513,29 @@ export function renderPocketChefWebClientHtml(
         feedbackModalState.rating = "down";
         renderFeedbackModalControls();
       });
-      elFbModalComment.addEventListener("input", () => {
-        updateFeedbackModalCharCount();
-      });
+      elFbModalComment.addEventListener("input", () => updateFeedbackModalCharCount());
       elBtnFbModalClose.addEventListener("click", () => closeFeedbackModal());
       elBtnFbModalCancel.addEventListener("click", () => closeFeedbackModal());
       elFeedbackModal.addEventListener("click", (e) => {
         if (e.target === elFeedbackModal) closeFeedbackModal();
       });
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && feedbackModalState.open) {
+        if ((e.metaKey || e.ctrlKey) && e.key === ".") {
           e.preventDefault();
-          closeFeedbackModal();
+          toggleInspectorDrawer();
+          return;
+        }
+        if (e.key === "Escape") {
+          if (feedbackModalState.open) {
+            e.preventDefault();
+            closeFeedbackModal();
+          } else if (state.voiceFocusOpen) {
+            e.preventDefault();
+            closeVoiceFocus();
+          } else if (!elWorkspace.classList.contains("inspector-hidden")) {
+            e.preventDefault();
+            elWorkspace.classList.add("inspector-hidden");
+          }
         }
       });
       elBtnFbModalSubmit.addEventListener("click", async () => {
@@ -3643,7 +4612,9 @@ export function renderPocketChefWebClientHtml(
         void streamTurn({ inputType: "start" }, null);
       });
 
+      initWaveBars();
       renderStapleChips();
+      renderWhiteboardStage();
       syncSurfaceControlsFromState();
       syncRumSurfaceContext();
       renderDatadogStatus();
