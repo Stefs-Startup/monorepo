@@ -247,14 +247,21 @@ export function renderPocketChefWebClientHtml(
     .workspace {
       flex: 1;
       display: grid;
-      grid-template-columns: 224px minmax(0, 1fr) 440px;
+      grid-template-columns: 210px minmax(330px, 430px) minmax(460px, 1fr);
       min-height: 0;
       position: relative;
       background: var(--bg);
+      transition: grid-template-columns 0.22s ease;
+    }
+    .workspace.deck-expanded {
+      grid-template-columns: 210px minmax(0, 1.15fr) minmax(420px, 0.85fr);
+    }
+    .workspace.deck-quiet {
+      grid-template-columns: 210px 260px minmax(520px, 1fr);
     }
     @media (max-width: 1120px) {
-      .workspace {
-        grid-template-columns: 200px minmax(0, 1fr) 390px;
+      .workspace, .workspace.deck-expanded, .workspace.deck-quiet {
+        grid-template-columns: 196px minmax(300px, 370px) minmax(380px, 1fr);
       }
     }
     @media (max-width: 900px) {
@@ -643,6 +650,63 @@ export function renderPocketChefWebClientHtml(
       border-color: var(--accent);
       background: linear-gradient(180deg, var(--surface) 0%, var(--bg) 100%);
       animation: wbPulseIn 0.24s ease-out;
+    }
+    .wb-deck-bar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      padding: 0.2rem 0.1rem;
+    }
+    .wb-deck-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .wb-deck-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 0.22rem 0.58rem;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+    .wb-deck-btn:hover { background: var(--surface); color: var(--ink); border-color: var(--muted); }
+    .wb-swipe-btn {
+      background: transparent;
+      border: none;
+      color: var(--faint);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      cursor: pointer;
+      padding: 0.12rem 0.38rem;
+      border-radius: 6px;
+    }
+    .wb-swipe-btn:hover { color: var(--ink); background: var(--surface-alt); }
+    .wb-card.swipeable {
+      touch-action: pan-y;
+      transition: transform 0.18s ease, opacity 0.18s ease;
+    }
+    .wb-card.swiping-out {
+      transform: translateX(-90px) rotate(-1.5deg);
+      opacity: 0;
+    }
+    .wb-quiet-card {
+      grid-column: 1 / -1;
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      padding: 1.15rem 1rem;
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      color: var(--muted);
     }
     .wb-fact-chip {
       display: inline-flex;
@@ -2012,6 +2076,9 @@ export function renderPocketChefWebClientHtml(
         activeTab: "chef",
         kbView: "whiteboard",
         lastBoardSignature: "",
+        swipedCards: new Set(),
+        wbExpanded: false,
+        deckCursor: 0,
         fridgeVisibleLimit: 12,
         pantryVisibleLimit: 12,
         voiceFocusOpen: false,
@@ -3149,6 +3216,66 @@ export function renderPocketChefWebClientHtml(
         elWhiteboardStage.innerHTML = "";
         const view = state.kbView;
 
+        function attachSwipeControls(cardEl, cardId, allowSwipe) {
+          if (!allowSwipe) return;
+          cardEl.classList.add("swipeable");
+          const head = cardEl.querySelector(".wb-card-head");
+          const swipeBtn = el("button", "wb-swipe-btn", "Swipe ×");
+          swipeBtn.type = "button";
+          swipeBtn.title = "Swipe away this card (or drag left)";
+          const dismissCard = () => {
+            cardEl.classList.add("swiping-out");
+            setTimeout(() => {
+              state.swipedCards.add(cardId);
+              renderWhiteboardStage();
+            }, 150);
+          };
+          swipeBtn.addEventListener("click", dismissCard);
+          if (head) {
+            head.appendChild(swipeBtn);
+          } else {
+            const topRow = el("div", "wb-card-head");
+            topRow.appendChild(el("span", "wb-card-kicker muted", "Contextual card"));
+            topRow.appendChild(swipeBtn);
+            cardEl.insertBefore(topRow, cardEl.firstChild);
+          }
+
+          let startX = null;
+          let deltaX = 0;
+          cardEl.addEventListener("pointerdown", (e) => {
+            if (e.target && e.target.closest && e.target.closest("button, input, textarea, summary, a")) return;
+            startX = e.clientX;
+            deltaX = 0;
+          });
+          cardEl.addEventListener("pointermove", (e) => {
+            if (startX === null) return;
+            deltaX = e.clientX - startX;
+            if (Math.abs(deltaX) > 10) {
+              cardEl.style.transform = "translateX(" + deltaX + "px)";
+              cardEl.style.opacity = String(Math.max(0.25, 1 - Math.abs(deltaX) / 220));
+            }
+          });
+          const endDrag = () => {
+            if (startX === null) return;
+            const moved = deltaX;
+            startX = null;
+            deltaX = 0;
+            if (Math.abs(moved) > 78) {
+              dismissCard();
+            } else {
+              cardEl.style.transform = "";
+              cardEl.style.opacity = "";
+            }
+          };
+          cardEl.addEventListener("pointerup", endDrag);
+          cardEl.addEventListener("pointercancel", endDrag);
+        }
+
+        if (view !== "whiteboard") {
+          elWorkspace.classList.add("deck-expanded");
+          elWorkspace.classList.remove("deck-quiet");
+        }
+
         if (view === "whiteboard") {
           const latestTurn = extractLatestTurnSnapshot();
           const hasChatActivity = (m.userTurnCount || 0) > 0 || facts.length > 0 || latestTurn.insights.length > 0;
@@ -3165,318 +3292,381 @@ export function renderPocketChefWebClientHtml(
           ].join("::");
           const substantiveChange = boardSignature !== state.lastBoardSignature;
           const shouldAnimateMorph = substantiveChange && (isEarlyMolding || Boolean(state.lastBoardSignature));
-          if (substantiveChange) state.lastBoardSignature = boardSignature;
+          if (substantiveChange) {
+            state.lastBoardSignature = boardSignature;
+            // Pop the fresh live brief back in when a new substantive turn arrives
+            if (hasChatActivity) state.swipedCards.delete("live_brief");
+          }
 
           elWbKicker.textContent = hasChatActivity
-            ? (isEarlyMolding ? "CHEF'S WHITEBOARD · MOLDING AROUND YOU" : "CHEF'S WHITEBOARD · TAILORED TO YOUR KITCHEN")
-            : "CHEF'S WHITEBOARD · ZERO SILENT ASSUMPTIONS";
-          elWbTitle.textContent = hasChatActivity ? liveTheme.title : "Your Personal Chef's Whiteboard";
-          elWbSubtitle.textContent = hasChatActivity
-            ? (isEarlyMolding
-                ? "Molding live around what you share — zero silent assumptions; tap × on any takeaway to steer Chef."
-                : "Calmly anchored to your profile — updates only when your goals, kitchen, or reasoning shift.")
-            : "Zero silent assumptions — pick a moment below or start talking and watch this board mold around you.";
-          elKbWbBadge.textContent = hasChatActivity ? (isEarlyMolding ? "molding" : "tailored") : "live";
+            ? (isEarlyMolding ? "CONTEXTUAL DECK · MOLDING AROUND YOU" : "CONTEXTUAL DECK · CALM & ON-DEMAND")
+            : "CONTEXTUAL DECK · ZERO SILENT ASSUMPTIONS";
+          elWbTitle.textContent = hasChatActivity ? liveTheme.title : "Chef's Ambient Deck";
+          elWbSubtitle.textContent = state.wbExpanded
+            ? "Expanded view — collapse anytime to keep chat front-and-center."
+            : "1–2 contextual cards at a time — swipe away anything you don't need right now.";
+          elKbWbBadge.textContent = state.wbExpanded ? "all" : (hasChatActivity ? "1–2" : "live");
 
+          const chatContextText = [latestTurn.replyText || "", m.focusStyle || "", ...facts.map((f) => String(f.summary || ""))].join(" ").toLowerCase();
+          const deckCandidates = [];
+
+          // Card A: Turn-0 Moment Lens OR Active Live Conversation Brief (Insights + 1-tap × forget)
           if (!hasChatActivity) {
-            // Initial Turn-0 Conversation Lens Card ("more initially", zero silent assumptions)
-            const lensCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
-            lensCard.id = "wb-live-brief";
-            const lh0 = el("div", "wb-card-head");
-            lh0.appendChild(el("span", "wb-card-kicker", "LIVE CANVAS · ZERO SILENT ASSUMPTIONS"));
-            lh0.appendChild(el("span", "kb-util-mono", "bridging via conversation"));
-            lensCard.appendChild(lh0);
-            lensCard.appendChild(el("h3", "wb-card-title", "What Are We Navigating Right Now?"));
-            lensCard.appendChild(el("p", "wb-card-copy", "Pocket Chef won't guess your fridge, goals, or mood behind your back. Pick a moment below (or just talk/type) and this board will mold live around your answer."));
-            const momentWrap = el("div", "wb-chip-wrap");
-            for (const mItem of INITIAL_MOMENT_LENSES) {
-              const mb = el("button", "wb-pill-btn", mItem.label + " →");
-              mb.type = "button";
-              mb.addEventListener("click", () => {
-                void streamTurn({ inputType: "message", text: mItem.prompt }, mItem.label);
-              });
-              momentWrap.appendChild(mb);
-            }
-            lensCard.appendChild(momentWrap);
-            elWhiteboardStage.appendChild(lensCard);
+            deckCandidates.push({
+              id: "moment_lens",
+              priority: 100,
+              build: () => {
+                const lensCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
+                lensCard.id = "wb-live-brief";
+                const lh0 = el("div", "wb-card-head");
+                lh0.appendChild(el("span", "wb-card-kicker", "LIVE CANVAS · ZERO SILENT ASSUMPTIONS"));
+                lensCard.appendChild(lh0);
+                lensCard.appendChild(el("h3", "wb-card-title", "What Are We Navigating Right Now?"));
+                lensCard.appendChild(el("p", "wb-card-copy", "Chat is home base. Pick a moment below or just start talking — cards pop in only when useful."));
+                const momentWrap = el("div", "wb-chip-wrap");
+                for (const mItem of INITIAL_MOMENT_LENSES) {
+                  const mb = el("button", "wb-pill-btn", mItem.label + " →");
+                  mb.type = "button";
+                  mb.addEventListener("click", () => {
+                    void streamTurn({ inputType: "message", text: mItem.prompt }, mItem.label);
+                  });
+                  momentWrap.appendChild(mb);
+                }
+                lensCard.appendChild(momentWrap);
+                return lensCard;
+              },
+            });
           } else {
-            // Active Turn 1+ Live Conversation Brief & Chef Insights (molds eagerly in turns 1-3, calmly on substantive shifts after)
-            const briefCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
-            briefCard.id = "wb-live-brief";
-            const bh0 = el("div", "wb-card-head");
-            bh0.appendChild(el("span", "wb-card-kicker", isEarlyMolding ? "LIVE CONVERSATION BRIEF · MOLDING TURN " + Math.max(1, m.userTurnCount || 1) : "CONVERSATION BRIEF · ANCHORED"));
-            bh0.appendChild(el("span", "kb-util-mono", "0 silent assumptions"));
-            briefCard.appendChild(bh0);
-            briefCard.appendChild(el("h3", "wb-card-title", "Why Chef Recommended This & How It Adapts"));
+            deckCandidates.push({
+              id: "live_brief",
+              priority: 100,
+              build: () => {
+                const briefCard = el("div", "wb-card wide" + (shouldAnimateMorph ? " wb-card-live" : ""));
+                briefCard.id = "wb-live-brief";
+                const bh0 = el("div", "wb-card-head");
+                bh0.appendChild(el("span", "wb-card-kicker", isEarlyMolding ? "LIVE BRIEF · MOLDING" : "CHEF'S REASONING"));
+                briefCard.appendChild(bh0);
+                briefCard.appendChild(el("h3", "wb-card-title", "Why Chef Picked This"));
 
-            if (latestTurn.insights.length > 0) {
-              briefCard.appendChild(buildWhiteboardInsightCards(latestTurn.insights, latestTurn.turnId));
-            } else if (latestTurn.replyText) {
-              briefCard.appendChild(el("p", "wb-card-copy", latestTurn.replyText.slice(0, 220)));
-            }
+                if (latestTurn.insights.length > 0) {
+                  briefCard.appendChild(buildWhiteboardInsightCards(latestTurn.insights, latestTurn.turnId));
+                } else if (latestTurn.replyText) {
+                  briefCard.appendChild(el("p", "wb-card-copy", latestTurn.replyText.slice(0, 200)));
+                }
 
-            // What Chef Heard (1-tap × forget_fact to prevent silent wrong assumptions)
-            const heardSec = el("div", "wb-sub-section");
-            heardSec.appendChild(el("div", "wb-zone-label", "What Chef Heard (tap × if off)"));
-            if (facts.length === 0) {
-              heardSec.appendChild(el("p", "wb-card-copy", "Listening — no permanent assumptions locked in yet."));
-            } else {
-              const fWrap = el("div", "wb-chip-wrap");
-              for (const f of facts.slice(-8)) {
-                const chip = el("span", "wb-fact-chip");
-                chip.appendChild(el("span", "", f.summary));
-                const fx = el("button", "wb-fact-x", "×");
-                fx.type = "button";
-                fx.title = "Forget this assumption";
-                fx.setAttribute("aria-label", "Forget " + f.summary);
-                fx.addEventListener("click", () => {
-                  void streamTurn({ inputType: "forget_fact", factId: f.id }, null);
-                });
-                chip.appendChild(fx);
-                fWrap.appendChild(chip);
-              }
-              heardSec.appendChild(fWrap);
-            }
-            briefCard.appendChild(heardSec);
-
-            // Bridging the Gap (transparent open uncertainties Chef will ask about, never silently assume)
-            const gaps = [];
-            if (pantry.length === 0) {
-              gaps.push({
-                label: "Share 2–3 fridge items (not assumed yet)",
-                onClick: () => {
-                  elPantryDrawer.classList.remove("hidden");
-                  renderStapleChips();
-                },
-              });
-            }
-            if (!m.focusStyle && !(m.deviceContext && m.deviceContext.healthGoalSummary)) {
-              gaps.push({
-                label: "Tell Chef what I'm optimizing for",
-                onClick: () => {
-                  void streamTurn({ inputType: "message", text: "Here's what I'm actually optimizing for right now — ask me one quick question to dial it in." }, "Clarify my goal");
-                },
-              });
-            }
-            if ((m.hardAllergens || []).length === 0) {
-              gaps.push({
-                label: "Note an allergy or food I avoid",
-                onClick: () => {
-                  if (elChatInput) {
-                    elChatInput.value = "Just so you know, I avoid ";
-                    elChatInput.focus();
+                if (facts.length > 0) {
+                  const heardSec = el("div", "wb-sub-section");
+                  heardSec.appendChild(el("div", "wb-zone-label", "What Chef Heard (tap × if off)"));
+                  const fWrap = el("div", "wb-chip-wrap");
+                  for (const f of facts.slice(-6)) {
+                    const chip = el("span", "wb-fact-chip");
+                    chip.appendChild(el("span", "", f.summary));
+                    const fx = el("button", "wb-fact-x", "×");
+                    fx.type = "button";
+                    fx.title = "Forget this assumption";
+                    fx.setAttribute("aria-label", "Forget " + f.summary);
+                    fx.addEventListener("click", () => {
+                      void streamTurn({ inputType: "forget_fact", factId: f.id }, null);
+                    });
+                    chip.appendChild(fx);
+                    fWrap.appendChild(chip);
                   }
-                },
-              });
-            }
-            if (gaps.length > 0) {
-              const gapSec = el("div", "wb-sub-section");
-              gapSec.appendChild(el("div", "wb-zone-label", "Bridging the Gap (Not Assumed Yet)"));
-              const gWrap = el("div", "wb-chip-wrap");
-              for (const g of gaps) {
-                const gb = el("button", "wb-pill-btn", "+ " + g.label);
-                gb.type = "button";
-                gb.addEventListener("click", g.onClick);
-                gWrap.appendChild(gb);
+                  heardSec.appendChild(fWrap);
+                  briefCard.appendChild(heardSec);
+                }
+
+                const gaps = [];
+                if (pantry.length === 0) {
+                  gaps.push({
+                    label: "Share 2–3 fridge items",
+                    onClick: () => { elPantryDrawer.classList.remove("hidden"); renderStapleChips(); },
+                  });
+                }
+                if (!m.focusStyle && !(m.deviceContext && m.deviceContext.healthGoalSummary)) {
+                  gaps.push({
+                    label: "Tell Chef my goal",
+                    onClick: () => { void streamTurn({ inputType: "message", text: "Here's what I'm optimizing for right now — ask me one quick question." }, "Clarify my goal"); },
+                  });
+                }
+                if (gaps.length > 0) {
+                  const gapSec = el("div", "wb-sub-section");
+                  gapSec.appendChild(el("div", "wb-zone-label", "Bridging the Gap (Not Assumed Yet)"));
+                  const gWrap = el("div", "wb-chip-wrap");
+                  for (const g of gaps) {
+                    const gb = el("button", "wb-pill-btn", "+ " + g.label);
+                    gb.type = "button";
+                    gb.addEventListener("click", g.onClick);
+                    gWrap.appendChild(gb);
+                  }
+                  gapSec.appendChild(gWrap);
+                  briefCard.appendChild(gapSec);
+                }
+                return briefCard;
+              },
+            });
+          }
+
+          // Card B: Context-Triggered Ready Cookbook Picks (pops in when user has staples or asks about cooking/meals)
+          if (generatedCookbook.recipes.length > 0 && (pantry.length >= 4 || /cook|recipe|breakfast|dinner|lunch|make|egg|chicken|oats/i.test(chatContextText))) {
+            deckCandidates.push({
+              id: "cookbook_ready",
+              priority: pantry.length >= 6 ? 88 : 74,
+              build: () => {
+                const recCard = el("div", "wb-card wide");
+                const rh = el("div", "wb-card-head");
+                rh.appendChild(el("span", "wb-card-kicker cyan", "READY FROM YOUR KITCHEN · " + generatedCookbook.masteryLabel));
+                recCard.appendChild(rh);
+                recCard.appendChild(el("h3", "wb-card-title", "Quick Moves You Can Cook Now"));
+                for (const rec of generatedCookbook.recipes.slice(0, 2)) {
+                  const row = el("div", "fp-entry");
+                  const rHead = el("div", "wb-lucky-bar");
+                  rHead.appendChild(el("strong", "", rec.title));
+                  rHead.appendChild(el("span", "kb-util-mono", rec.allConfirmedOnHand ? "100% On Hand · " + rec.prepMinutes + "m" : "~" + rec.availabilityPct + "% Likely"));
+                  row.appendChild(rHead);
+                  row.appendChild(el("div", "wb-card-copy", rec.macroNote + " — " + rec.craftTip));
+                  const acts = el("div", "fp-entry-actions");
+                  const cookBtn = el("button", "fp-mini-btn active", "Cook With Chef →");
+                  cookBtn.type = "button";
+                  cookBtn.addEventListener("click", () => {
+                    void streamTurn({ inputType: "message", text: "Let's make '" + rec.title + "' using what I have on hand." }, "Cook: " + rec.title);
+                  });
+                  acts.appendChild(cookBtn);
+                  row.appendChild(acts);
+                  recCard.appendChild(row);
+                }
+                const allCb = el("button", "wb-link-btn", "Open full Progressive Cookbook (" + generatedCookbook.recipes.length + ") →");
+                allCb.type = "button";
+                allCb.addEventListener("click", () => { state.kbView = "cookbook"; renderWhiteboardStage(); });
+                recCard.appendChild(allCb);
+                return recCard;
+              },
+            });
+          }
+
+          // Card C: Quick US Fridge Tap (only high-priority when kitchen is still light or user mentions fridge/pantry)
+          deckCandidates.push({
+            id: "fridge_quick",
+            priority: /fridge|pantry|ingredients|on hand/i.test(chatContextText) ? 86 : (pantry.length < 6 ? 80 : 40),
+            build: () => {
+              const aroundCard = el("div", "wb-card wide");
+              const ah = el("div", "wb-card-head");
+              ah.appendChild(el("span", "wb-card-kicker sage", "Likely in a US Fridge · Quick Tap"));
+              aroundCard.appendChild(ah);
+              aroundCard.appendChild(el("h3", "wb-card-title", "Tap What's Actually Around"));
+              aroundCard.appendChild(el("p", "wb-card-copy", "Never assumed silently — tap to confirm, × to rule out, or swipe this card away."));
+              const quickWrap = el("div", "wb-chip-wrap");
+              for (const item of activePreload.fridgeItems.slice(0, 8)) {
+                quickWrap.appendChild(buildPreloadPill(item));
               }
-              gapSec.appendChild(gWrap);
-              briefCard.appendChild(gapSec);
-            }
-
-            elWhiteboardStage.appendChild(briefCard);
-
-            // Dynamic Pulse Dials — morphs on EVERY active conversation theme
-            const dialWrap = el("div", "wb-card wide");
-            const dh = el("div", "wb-card-head");
-            dh.appendChild(el("span", "wb-card-kicker cyan", "Live Pulse · Reshapes as We Talk"));
-            dh.appendChild(el("span", "kb-util-mono", m.deviceContext && m.deviceContext.healthGoalSummary ? m.deviceContext.healthGoalSummary : liveTheme.title));
-            dialWrap.appendChild(dh);
-            const dials = el("div", "wb-dials-row");
-            dials.appendChild(buildRadialDial(liveTheme.dialLabel, liveTheme.dialPct, liveTheme.dialSub, "#D64D34"));
-            const kitchenPct = pantry.length > 0 ? Math.min(0.96, 0.55 + pantry.length * 0.08) : 0.28;
-            dials.appendChild(buildRadialDial("Kitchen Grounded", kitchenPct, pantry.length > 0 ? pantry.length + " confirmed on hand" : "Asking first — not assuming", "#46614E"));
-            const knowPct = Math.min(0.96, 0.25 + (facts.length + cookbook.length + blackBook.length) * 0.11);
-            dials.appendChild(buildRadialDial("Chef Understanding", knowPct, facts.length + " signals confirmed", "#6B9AA6"));
-            dialWrap.appendChild(dials);
-            elWhiteboardStage.appendChild(dialWrap);
-          }
-
-          // Widget 1: Likely in a US Fridge (Fallback reference — never silently assumed!)
-          const aroundCard = el("div", "wb-card");
-          const ah = el("div", "wb-card-head");
-          ah.appendChild(el("span", "wb-card-kicker sage", "01 · Likely in a US Fridge"));
-          ah.appendChild(el("span", "kb-util-mono", (pantry.length > 0 ? pantry.length + " confirmed · " : "") + "fallback only · " + activePreload.regionCode));
-          aroundCard.appendChild(ah);
-          aroundCard.appendChild(el("h3", "wb-card-title", "US Fridge Likelihood Reference"));
-          aroundCard.appendChild(el("p", "wb-card-copy", "Probabilistic US reference — Chef won't assume these silently. Tap to confirm on hand, or × to rule out."));
-          const quickWrap = el("div", "wb-chip-wrap");
-          for (const cp of pantry.slice(0, 6)) {
-            const cPill = el("span", "wb-preload-pill confirmed");
-            const cBtn = el("span", "wb-preload-main", cp.name + " ✓");
-            const cRm = el("button", "wb-preload-dismiss", "×");
-            cRm.type = "button";
-            cRm.setAttribute("aria-label", "Remove " + cp.name);
-            cRm.addEventListener("click", () => {
-              sendAction(currentTurnId(), "wb_kitchen_preload", "food_picture.kitchen_item", { action: "dismiss", itemName: cp.name }, null);
-            });
-            cPill.appendChild(cBtn);
-            cPill.appendChild(cRm);
-            quickWrap.appendChild(cPill);
-          }
-          for (const item of activePreload.fridgeItems.slice(0, 10)) {
-            quickWrap.appendChild(buildPreloadPill(item));
-          }
-          aroundCard.appendChild(quickWrap);
-          const navRow = el("div", "btn-row");
-          const fullKitchenLink = el("button", "wb-link-btn", "View full US Kitchen (" + activePreload.items.length + ") →");
-          fullKitchenLink.type = "button";
-          fullKitchenLink.addEventListener("click", () => {
-            state.kbView = "kitchen";
-            renderWhiteboardStage();
+              aroundCard.appendChild(quickWrap);
+              const fullKitchenLink = el("button", "wb-link-btn", "Open full US Kitchen (" + activePreload.items.length + ") →");
+              fullKitchenLink.type = "button";
+              fullKitchenLink.addEventListener("click", () => { state.kbView = "kitchen"; renderWhiteboardStage(); });
+              aroundCard.appendChild(fullKitchenLink);
+              return aroundCard;
+            },
           });
-          navRow.appendChild(fullKitchenLink);
-          aroundCard.appendChild(navRow);
-          elWhiteboardStage.appendChild(aroundCard);
 
-          // Widget 2: Bad Habits of the Past (Zero-guilt discovery)
-          const habitCard = el("div", "wb-card");
-          const hh = el("div", "wb-card-head");
-          hh.appendChild(el("span", "wb-card-kicker", "02 · Bad Habits to Leave Behind"));
-          hh.appendChild(el("span", "kb-util-mono", "tap to work on"));
-          habitCard.appendChild(hh);
-          habitCard.appendChild(el("h3", "wb-card-title", "Patterns You Want to Fix"));
-          const hList = el("div", "wb-prompt-list");
-          for (const item of BAD_HABITS_CARDS) {
-            const row = el("button", "wb-prompt-row");
-            row.type = "button";
-            row.appendChild(el("span", "", item.label));
-            row.appendChild(el("span", "wb-prompt-arrow", "→"));
-            row.addEventListener("click", () => {
-              void streamTurn({ inputType: "message", text: item.prompt }, item.label);
-            });
-            hList.appendChild(row);
-          }
-          habitCard.appendChild(hList);
-          elWhiteboardStage.appendChild(habitCard);
-
-          // Widget 3: What to Learn (Curiosity & Skill Hooks)
-          const learnCard = el("div", "wb-card");
-          const lh = el("div", "wb-card-head");
-          lh.appendChild(el("span", "wb-card-kicker cyan", "03 · What I Want to Learn"));
-          lh.appendChild(el("span", "kb-util-mono", "chef craft"));
-          learnCard.appendChild(lh);
-          learnCard.appendChild(el("h3", "wb-card-title", "Skills & Breakfast Dial-In"));
-          const lList = el("div", "wb-prompt-list");
-          for (const item of LEARN_GOALS_CARDS) {
-            const row = el("button", "wb-prompt-row");
-            row.type = "button";
-            row.appendChild(el("span", "", item.label));
-            row.appendChild(el("span", "wb-prompt-arrow", "→"));
-            row.addEventListener("click", () => {
-              void streamTurn({ inputType: "message", text: item.prompt }, item.label);
-            });
-            lList.appendChild(row);
-          }
-          learnCard.appendChild(lList);
-          elWhiteboardStage.appendChild(learnCard);
-
-          // Widget 4: What to Buy & Interactive One-Click Groceries (zero typing required; form demoted)
+          // Card D: One-Click Groceries (high-priority when running low / shopping mentioned)
           const activeGroceries = supply.filter((s) => s.status === "running_low" || s.status === "out" || s.status === "restock_needed");
-          const buyCard = el("div", "wb-card" + (activeGroceries.length === 0 ? " dashed" : " wash"));
-          const bh = el("div", "wb-card-head");
-          bh.appendChild(el("span", "wb-card-kicker" + (activeGroceries.length === 0 ? " muted" : ""), "04 · What to Buy & One-Click Groceries"));
-          bh.appendChild(el("span", "kb-util-mono", activeGroceries.length > 0 ? activeGroceries.length + " to buy" : "1-click add"));
-          buyCard.appendChild(bh);
-          buyCard.appendChild(el("h3", "wb-card-title", activeGroceries.length > 0 ? "Groceries & Restock Pulse" : "One-Click Groceries"));
-          if (activeGroceries.length === 0) {
-            buyCard.appendChild(el("p", "wb-card-copy", "Tap any staple below for instant 1-click add, or just tell Chef when something runs out."));
-          } else {
-            for (const entry of activeGroceries.slice(0, 5)) {
-              buyCard.appendChild(renderSupplySegmentedRow(entry));
-            }
-          }
-          buyCard.appendChild(buildOneClickGroceryChips(supply, m, 9));
-          const buyFootRow = el("div", "btn-row");
-          const openGroceriesBtn = el("button", "wb-link-btn", "Open full Groceries list →");
-          openGroceriesBtn.type = "button";
-          openGroceriesBtn.addEventListener("click", () => {
-            state.kbView = "supply_chain";
-            renderWhiteboardStage();
+          deckCandidates.push({
+            id: "groceries_quick",
+            priority: /out of|low on|buy|grocery|groceries|store|shop/i.test(chatContextText) || activeGroceries.length > 0 ? 84 : 52,
+            build: () => {
+              const buyCard = el("div", "wb-card wide" + (activeGroceries.length === 0 ? " dashed" : " wash"));
+              const bh = el("div", "wb-card-head");
+              bh.appendChild(el("span", "wb-card-kicker" + (activeGroceries.length === 0 ? " muted" : ""), "One-Click Groceries"));
+              buyCard.appendChild(bh);
+              buyCard.appendChild(el("h3", "wb-card-title", activeGroceries.length > 0 ? activeGroceries.length + " Items to Pick Up" : "Quick Restock Taps"));
+              for (const entry of activeGroceries.slice(0, 3)) buyCard.appendChild(renderSupplySegmentedRow(entry));
+              buyCard.appendChild(buildOneClickGroceryChips(supply, m, 8));
+              const openGroceriesBtn = el("button", "wb-link-btn", "Open full Groceries list →");
+              openGroceriesBtn.type = "button";
+              openGroceriesBtn.addEventListener("click", () => { state.kbView = "supply_chain"; renderWhiteboardStage(); });
+              buyCard.appendChild(openGroceriesBtn);
+              const buyForm = el("form", "wb-inline-form");
+              const buyInput = document.createElement("input");
+              buyInput.type = "text";
+              buyInput.placeholder = "Custom item (e.g. Oats @ Trader Joe's)...";
+              const buyBtn = el("button", "ghost", "+ Buy");
+              buyBtn.type = "submit";
+              buyForm.appendChild(buyInput);
+              buyForm.appendChild(buyBtn);
+              buyForm.addEventListener("submit", (e) => {
+                e.preventDefault();
+                const raw = buyInput.value.trim();
+                if (!raw) return;
+                const parts = raw.split("@").map((s) => s.trim());
+                sendAction(currentTurnId(), "whiteboard_supply", "food_picture.update_supply", { itemName: parts[0], status: "restock_needed", store: parts[1] || undefined }, null);
+                buyInput.value = "";
+              });
+              buyCard.appendChild(wrapManualFallback(buyForm, "+ Type a custom item instead"));
+              return buyCard;
+            },
           });
-          buyFootRow.appendChild(openGroceriesBtn);
-          buyCard.appendChild(buyFootRow);
-          const buyForm = el("form", "wb-inline-form");
-          const buyInput = document.createElement("input");
-          buyInput.type = "text";
-          buyInput.placeholder = "Custom item (e.g. Oats @ Trader Joe's)...";
-          const buyBtn = el("button", "ghost", "+ Buy");
-          buyBtn.type = "submit";
-          buyForm.appendChild(buyInput);
-          buyForm.appendChild(buyBtn);
-          buyForm.addEventListener("submit", (e) => {
-            e.preventDefault();
-            const raw = buyInput.value.trim();
-            if (!raw) return;
-            const parts = raw.split("@").map((s) => s.trim());
-            sendAction(
-              currentTurnId(),
-              "whiteboard_supply",
-              "food_picture.update_supply",
-              { itemName: parts[0], status: "restock_needed", store: parts[1] || undefined },
-              null,
-            );
-            buyInput.value = "";
-          });
-          buyCard.appendChild(wrapManualFallback(buyForm, "+ Type a custom item instead"));
-          elWhiteboardStage.appendChild(buyCard);
 
-          // Earned Cookbook & Black Book highlights if present
-          if (cookbook.length > 0 || blackBook.length > 0) {
-            const earnedCard = el("div", "wb-card wide");
-            const eh = el("div", "wb-card-head");
-            eh.appendChild(el("span", "wb-card-kicker sage", "Earned Repertoire · Cookbook & Black Book"));
-            eh.appendChild(el("span", "kb-util-mono", cookbook.length + " recipes · " + blackBook.length + " spots"));
-            earnedCard.appendChild(eh);
-            for (const cb of cookbook.slice(0, 3)) {
-              const row = el("div", "fp-entry");
-              row.appendChild(el("strong", "", "Cookbook: " + cb.title + (cb.cookedCount > 1 ? " (" + cb.cookedCount + "×)" : "")));
-              if (cb.macroNote || cb.craftTip) {
-                row.appendChild(el("div", "wb-card-copy", [cb.macroNote, cb.craftTip].filter(Boolean).join(" · ")));
+          // Card E: Bad Habits & What to Learn (Discovery cards — swipeable Information-TikTok cards!)
+          deckCandidates.push({
+            id: "bad_habits",
+            priority: !hasChatActivity ? 68 : 44,
+            build: () => {
+              const habitCard = el("div", "wb-card wide");
+              const hh = el("div", "wb-card-head");
+              hh.appendChild(el("span", "wb-card-kicker", "Bad Habits to Leave Behind"));
+              habitCard.appendChild(hh);
+              habitCard.appendChild(el("h3", "wb-card-title", "Patterns Worth Breaking"));
+              const hList = el("div", "wb-prompt-list");
+              for (const item of BAD_HABITS_CARDS) {
+                const row = el("button", "wb-prompt-row");
+                row.type = "button";
+                row.appendChild(el("span", "", item.label));
+                row.appendChild(el("span", "wb-prompt-arrow", "→"));
+                row.addEventListener("click", () => { void streamTurn({ inputType: "message", text: item.prompt }, item.label); });
+                hList.appendChild(row);
               }
-              earnedCard.appendChild(row);
-            }
-            for (const bb of blackBook.slice(0, 3)) {
-              const row = el("div", "fp-entry");
-              row.appendChild(el("strong", "", "Black Book: " + bb.restaurantName));
-              if (Array.isArray(bb.bestDishes) && bb.bestDishes.length > 0) {
-                row.appendChild(el("div", "wb-card-copy", "Order: " + bb.bestDishes.join(", ")));
+              habitCard.appendChild(hList);
+              return habitCard;
+            },
+          });
+
+          deckCandidates.push({
+            id: "what_to_learn",
+            priority: 42,
+            build: () => {
+              const learnCard = el("div", "wb-card wide");
+              const lh = el("div", "wb-card-head");
+              lh.appendChild(el("span", "wb-card-kicker cyan", "What I Want to Learn"));
+              learnCard.appendChild(lh);
+              learnCard.appendChild(el("h3", "wb-card-title", "Skills & Breakfast Dial-In"));
+              const lList = el("div", "wb-prompt-list");
+              for (const item of LEARN_GOALS_CARDS) {
+                const row = el("button", "wb-prompt-row");
+                row.type = "button";
+                row.appendChild(el("span", "", item.label));
+                row.appendChild(el("span", "wb-prompt-arrow", "→"));
+                row.addEventListener("click", () => { void streamTurn({ inputType: "message", text: item.prompt }, item.label); });
+                lList.appendChild(row);
               }
-              earnedCard.appendChild(row);
-            }
-            elWhiteboardStage.appendChild(earnedCard);
+              learnCard.appendChild(lList);
+              return learnCard;
+            },
+          });
+
+          // Card F: Optional Pulse Dials (ONLY in expanded view or if swiped to — never forced on screen!)
+          if (hasChatActivity) {
+            deckCandidates.push({
+              id: "pulse_dials",
+              priority: 25,
+              build: () => {
+                const dialWrap = el("div", "wb-card wide");
+                const dh = el("div", "wb-card-head");
+                dh.appendChild(el("span", "wb-card-kicker cyan", "Goal Pulse · Optional"));
+                dialWrap.appendChild(dh);
+                const dials = el("div", "wb-dials-row");
+                dials.appendChild(buildRadialDial(liveTheme.dialLabel, liveTheme.dialPct, liveTheme.dialSub, "#D64D34"));
+                const kitchenPct = pantry.length > 0 ? Math.min(0.96, 0.55 + pantry.length * 0.08) : 0.28;
+                dials.appendChild(buildRadialDial("Kitchen Grounded", kitchenPct, pantry.length > 0 ? pantry.length + " confirmed" : "Asking first", "#46614E"));
+                const knowPct = Math.min(0.96, 0.25 + (facts.length + cookbook.length + blackBook.length) * 0.11);
+                dials.appendChild(buildRadialDial("Chef Alignment", knowPct, facts.length + " signals", "#6B9AA6"));
+                dialWrap.appendChild(dials);
+                return dialWrap;
+              },
+            });
           }
 
-          // Calm Pending Nudge Card
+          // Calm Pending Nudge Card (if active)
           const pendingNudge = nudges.find((n) => n.status === "pending");
           if (pendingNudge) {
-            const nCard = el("div", "wb-card wide dashed");
-            nCard.appendChild(el("span", "wb-card-kicker sage", "Queued Calm Nudge"));
-            nCard.appendChild(el("h3", "wb-card-title", pendingNudge.title || "Got 10 seconds by the fridge later?"));
-            nCard.appendChild(el("p", "wb-card-copy", pendingNudge.reason || "No interruption right now — drop a quick fridge photo whenever you're near the kitchen."));
-            const nActs = el("div", "btn-row");
-            const bSnap = el("button", "btn-primary", "Snap / Share Fridge Now");
-            bSnap.type = "button";
-            bSnap.addEventListener("click", () => {
-              elPantryDrawer.classList.remove("hidden");
-              renderStapleChips();
+            deckCandidates.push({
+              id: "pending_nudge",
+              priority: 70,
+              build: () => {
+                const nCard = el("div", "wb-card wide dashed");
+                const nh = el("div", "wb-card-head");
+                nh.appendChild(el("span", "wb-card-kicker sage", "Calm Nudge"));
+                nCard.appendChild(nh);
+                nCard.appendChild(el("h3", "wb-card-title", pendingNudge.title || "Got 10 seconds by the fridge later?"));
+                nCard.appendChild(el("p", "wb-card-copy", pendingNudge.reason || "No rush — drop a quick fridge note whenever you're near the kitchen."));
+                const nActs = el("div", "btn-row");
+                const bSnap = el("button", "btn-primary", "Share Fridge");
+                bSnap.type = "button";
+                bSnap.addEventListener("click", () => { elPantryDrawer.classList.remove("hidden"); renderStapleChips(); });
+                const bLater = el("button", "ghost", "Later");
+                bLater.type = "button";
+                bLater.addEventListener("click", () => sendAction(currentTurnId(), "wb_nudge", "nudge.snooze", { nudgeId: pendingNudge.id, kind: pendingNudge.kind, snoozeHours: 6 }, null));
+                nActs.appendChild(bSnap);
+                nActs.appendChild(bLater);
+                nCard.appendChild(nActs);
+                return nCard;
+              },
             });
-            const bLater = el("button", "ghost", "Remind Later");
-            bLater.type = "button";
-            bLater.addEventListener("click", () => sendAction(currentTurnId(), "wb_nudge", "nudge.snooze", { nudgeId: pendingNudge.id, kind: pendingNudge.kind, snoozeHours: 6 }, null));
-            nActs.appendChild(bSnap);
-            nActs.appendChild(bLater);
-            nCard.appendChild(nActs);
-            elWhiteboardStage.appendChild(nCard);
+          }
+
+          deckCandidates.sort((a, b) => b.priority - a.priority);
+          const availableDeck = state.wbExpanded
+            ? deckCandidates
+            : deckCandidates.filter((c) => !state.swipedCards.has(c.id));
+
+          // Update workspace grid mode: chat-first by default, wider when expanded, extra-wide when quiet!
+          elWorkspace.classList.toggle("deck-expanded", state.wbExpanded);
+          elWorkspace.classList.toggle("deck-quiet", !state.wbExpanded && availableDeck.length === 0);
+
+          // Minimal Deck Controls (1–2 cards max unless user chooses Expand)
+          const deckBar = el("div", "wb-deck-bar");
+          const visibleCards = state.wbExpanded
+            ? availableDeck
+            : availableDeck.slice(state.deckCursor % Math.max(1, availableDeck.length), (state.deckCursor % Math.max(1, availableDeck.length)) + 2);
+          deckBar.appendChild(el("span", "kb-util-mono", availableDeck.length === 0 ? "Ambient quiet mode" : (state.wbExpanded ? "All " + availableDeck.length + " cards" : visibleCards.length + " of " + availableDeck.length + " contextual")));
+          const deckActs = el("div", "wb-deck-actions");
+          if (!state.wbExpanded && availableDeck.length > 2) {
+            const nextBtn = el("button", "wb-deck-btn", "Next card →");
+            nextBtn.type = "button";
+            nextBtn.addEventListener("click", () => {
+              state.deckCursor = (state.deckCursor + 1) % availableDeck.length;
+              renderWhiteboardStage();
+            });
+            deckActs.appendChild(nextBtn);
+          }
+          if (!state.wbExpanded && availableDeck.length > 0) {
+            const clearBtn = el("button", "wb-deck-btn", "Clear");
+            clearBtn.type = "button";
+            clearBtn.title = "Swipe all cards away so chat owns the room";
+            clearBtn.addEventListener("click", () => {
+              for (const c of availableDeck) state.swipedCards.add(c.id);
+              renderWhiteboardStage();
+            });
+            deckActs.appendChild(clearBtn);
+          }
+          const expandBtn = el("button", "wb-deck-btn", state.wbExpanded ? "Focus 1–2" : "Expand all");
+          expandBtn.type = "button";
+          expandBtn.addEventListener("click", () => {
+            state.wbExpanded = !state.wbExpanded;
+            if (!state.wbExpanded) state.deckCursor = 0;
+            renderWhiteboardStage();
+          });
+          deckActs.appendChild(expandBtn);
+          deckBar.appendChild(deckActs);
+          elWhiteboardStage.appendChild(deckBar);
+
+          if (visibleCards.length === 0) {
+            const quiet = el("div", "wb-quiet-card");
+            quiet.appendChild(el("strong", "", "Quiet canvas — chat has the floor."));
+            quiet.appendChild(el("div", "wb-card-copy", "New contextual cards will pop in only when a turn earns one, or bring the deck back anytime."));
+            const restoreDeckBtn = el("button", "wb-link-btn", "Show contextual cards →");
+            restoreDeckBtn.type = "button";
+            restoreDeckBtn.addEventListener("click", () => {
+              state.swipedCards.clear();
+              state.deckCursor = 0;
+              renderWhiteboardStage();
+            });
+            quiet.appendChild(restoreDeckBtn);
+            elWhiteboardStage.appendChild(quiet);
+          } else {
+            for (const c of visibleCards) {
+              const cardNode = c.build();
+              attachSwipeControls(cardNode, c.id, !state.wbExpanded);
+              elWhiteboardStage.appendChild(cardNode);
+            }
           }
           return;
         }
