@@ -1077,4 +1077,40 @@ describe("Household Pantry Likelihood Model, Ideal Personas, Device Sync, Trunca
       "Allergen recipes must be strictly excluded",
     );
   });
+
+  it("dynamically adjusts remaining grocery likelihoods based on prior confirmed and dismissed choices", () => {
+    const baseline = getRegionalKitchenPreload("US");
+    const baseSourCream = baseline.items.find((i) => i.key === "sour_cream")!.likelihoodPct;
+    const baseFrozenVeg = baseline.items.find((i) => i.key === "frozen_vegetables")!.likelihoodPct;
+    const baseCottage = baseline.items.find((i) => i.key === "cottage_cheese")!.likelihoodPct;
+
+    // Confirming high-protein + dairy picks lifts cottage cheese
+    const proteinConfirmed = getRegionalKitchenPreload(
+      "US",
+      [],
+      [],
+      [
+        { id: "ing_chicken", name: "Chicken", note: "On hand", used: false },
+        { id: "ing_yogurt", name: "Plain / Greek Yogurt", note: "On hand", used: false },
+        { id: "ing_milk", name: "Milk / Plant Milk", note: "On hand", used: false },
+      ],
+    );
+    const liftedCottage = proteinConfirmed.items.find((i) => i.key === "cottage_cheese")!;
+    assert.ok(liftedCottage.likelihoodPct > baseCottage, "Confirming dairy/protein should lift cottage cheese");
+    assert.ok((liftedCottage.likelihoodDelta ?? 0) > 0);
+    assert.ok(liftedCottage.adjustmentReason?.includes("↑"));
+
+    // Dismissing milk + butter + cheese lowers sour cream; dismissing fresh produce boosts frozen vegetables
+    const dairyAndProduceDismissed = getRegionalKitchenPreload(
+      "US",
+      [],
+      ["milk", "butter", "cheese", "apples", "carrots", "leafy_greens"],
+      [],
+    );
+    const loweredSourCream = dairyAndProduceDismissed.items.find((i) => i.key === "sour_cream")!;
+    const boostedFrozenVeg = dairyAndProduceDismissed.items.find((i) => i.key === "frozen_vegetables")!;
+    assert.ok(loweredSourCream.likelihoodPct < baseSourCream, "Dismissing dairy should lower sour cream likelihood");
+    assert.ok((loweredSourCream.likelihoodDelta ?? 0) < 0);
+    assert.ok(boostedFrozenVeg.likelihoodPct > baseFrozenVeg, "Dismissing fresh produce should boost frozen veg backup");
+  });
 });

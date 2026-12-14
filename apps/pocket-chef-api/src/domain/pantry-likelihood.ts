@@ -1065,6 +1065,9 @@ export interface PreloadedKitchenItem {
   readonly subZone: string;
   readonly tier: PantryLikelihoodTier;
   readonly likelihoodPct: number;
+  readonly baseLikelihoodPct?: number;
+  readonly likelihoodDelta?: number;
+  readonly adjustmentReason?: string;
   readonly researchBasis: string;
   readonly allergens?: readonly Allergen[];
   readonly matchAliases?: readonly string[];
@@ -1757,12 +1760,165 @@ function isPreloadItemConfirmed(
   return false;
 }
 
+export interface KitchenCoOccurrenceCluster {
+  readonly id: string;
+  readonly label: string;
+  readonly members: readonly string[];
+  readonly confirmLiftPerMatch: number;
+  readonly dismissPenaltyPerMatch: number;
+  readonly maxLift: number;
+  readonly maxPenalty: number;
+  readonly backupOnDismissKeys?: readonly string[];
+}
+
+export const KITCHEN_CO_OCCURRENCE_CLUSTERS: readonly KitchenCoOccurrenceCluster[] = [
+  {
+    id: "dairy_core",
+    label: "Dairy & fridge staples",
+    members: ["milk", "butter", "cheese", "yogurt", "cream_cheese", "parmesan", "sour_cream", "coffee_creamer", "cottage_cheese"],
+    confirmLiftPerMatch: 5,
+    dismissPenaltyPerMatch: 11,
+    maxLift: 14,
+    maxPenalty: 24,
+  },
+  {
+    id: "high_protein_prep",
+    label: "High-protein meal prep",
+    members: ["chicken", "bacon_or_turkey_bacon", "ground_beef_or_turkey", "eggs", "yogurt", "cottage_cheese", "oats", "frozen_berries", "leafy_greens", "broccoli", "rice", "canned_beans", "frozen_chicken"],
+    confirmLiftPerMatch: 4,
+    dismissPenaltyPerMatch: 7,
+    maxLift: 16,
+    maxPenalty: 16,
+  },
+  {
+    id: "fresh_produce_scratch",
+    label: "Fresh produce & scratch cooking",
+    members: ["leafy_greens", "broccoli", "carrots", "garlic_cloves", "onion", "bell_peppers", "tomatoes", "celery", "potatoes", "apples", "banana", "broth_or_stock", "vinegar"],
+    confirmLiftPerMatch: 4,
+    dismissPenaltyPerMatch: 9,
+    maxLift: 15,
+    maxPenalty: 20,
+    backupOnDismissKeys: ["frozen_vegetables", "frozen_peas_corn", "canned_beans", "canned_tomatoes"],
+  },
+  {
+    id: "asian_savory",
+    label: "Savory / rice-bowl pantry",
+    members: ["soy_sauce", "rice", "hot_sauce", "garlic_cloves", "vinegar", "tofu", "frozen_vegetables", "chicken", "broccoli", "carrots"],
+    confirmLiftPerMatch: 4,
+    dismissPenaltyPerMatch: 7,
+    maxLift: 14,
+    maxPenalty: 14,
+  },
+  {
+    id: "american_condiments_deli",
+    label: "Sandwich & classic condiments",
+    members: ["ketchup", "mayonnaise", "mustard", "salad_dressing", "pickles", "bbq_sauce", "deli_meat", "bread", "cheese", "jam_or_jelly", "peanut_butter", "maple_syrup"],
+    confirmLiftPerMatch: 4,
+    dismissPenaltyPerMatch: 10,
+    maxLift: 14,
+    maxPenalty: 22,
+  },
+  {
+    id: "tex_mex_skillet",
+    label: "Skillet bowls & Tex-Mex",
+    members: ["salsa", "tortillas", "canned_beans", "sour_cream", "cheese", "hot_sauce", "ground_beef_or_turkey", "bell_peppers", "rice"],
+    confirmLiftPerMatch: 5,
+    dismissPenaltyPerMatch: 8,
+    maxLift: 15,
+    maxPenalty: 16,
+  },
+  {
+    id: "italian_pasta",
+    label: "Pasta & pantry sauces",
+    members: ["pasta", "canned_tomatoes", "parmesan", "garlic_cloves", "onion", "cooking_oil", "butter", "leafy_greens"],
+    confirmLiftPerMatch: 5,
+    dismissPenaltyPerMatch: 8,
+    maxLift: 14,
+    maxPenalty: 16,
+  },
+];
+
+function computeAdjustedLikelihood(
+  entry: PreloadedKitchenItem,
+  confirmedKeys: ReadonlySet<string>,
+  dismissedKeys: ReadonlySet<string>,
+): {
+  readonly likelihoodPct: number;
+  readonly baseLikelihoodPct: number;
+  readonly likelihoodDelta: number;
+  readonly adjustmentReason?: string;
+} {
+  const base = entry.likelihoodPct;
+  if (confirmedKeys.size === 0 && dismissedKeys.size === 0) {
+    return { likelihoodPct: base, baseLikelihoodPct: base, likelihoodDelta: 0 };
+  }
+
+  const keyLower = entry.key.toLowerCase();
+  let totalDelta = 0;
+  let strongestClusterLabel: string | null = null;
+  let strongestAbs = 0;
+  let strongestSign = 0;
+
+  for (const cluster of KITCHEN_CO_OCCURRENCE_CLUSTERS) {
+    const isMember = cluster.members.includes(keyLower);
+    const isBackup = Boolean(cluster.backupOnDismissKeys?.includes(keyLower));
+    if (!isMember && !isBackup) continue;
+
+    let confirmedMatches = 0;
+    let dismissedMatches = 0;
+    for (const memberKey of cluster.members) {
+      if (memberKey === keyLower) continue;
+      if (confirmedKeys.has(memberKey)) confirmedMatches += 1;
+      else if (dismissedKeys.has(memberKey)) dismissedMatches += 1;
+    }
+
+    let clusterDelta = 0;
+    if (isMember) {
+      const lift = Math.min(cluster.maxLift, confirmedMatches * cluster.confirmLiftPerMatch);
+      const penalty = Math.min(cluster.maxPenalty, dismissedMatches * cluster.dismissPenaltyPerMatch);
+      clusterDelta += lift - penalty;
+    }
+    if (isBackup && dismissedMatches > 0) {
+      clusterDelta += Math.min(12, dismissedMatches * 5);
+    }
+
+    if (clusterDelta !== 0) {
+      totalDelta += clusterDelta;
+      if (Math.abs(clusterDelta) > strongestAbs) {
+        strongestAbs = Math.abs(clusterDelta);
+        strongestClusterLabel = cluster.label;
+        strongestSign = Math.sign(clusterDelta);
+      }
+    }
+  }
+
+  // Cap aggregate shift to keep probabilities grounded & well-calibrated
+  const boundedDelta = Math.max(-28, Math.min(22, totalDelta));
+  const adjusted = Math.max(5, Math.min(98, base + boundedDelta));
+  const actualDelta = adjusted - base;
+
+  const adjustmentReason =
+    actualDelta !== 0 && strongestClusterLabel
+      ? strongestSign > 0
+        ? `↑ +${actualDelta}% based on your ${strongestClusterLabel.toLowerCase()} picks`
+        : `↓ ${actualDelta}% based on items you skipped in ${strongestClusterLabel.toLowerCase()}`
+      : undefined;
+
+  return {
+    likelihoodPct: adjusted,
+    baseLikelihoodPct: base,
+    likelihoodDelta: actualDelta,
+    ...(adjustmentReason ? { adjustmentReason } : {}),
+  };
+}
+
 /**
  * Pure regional kitchen preload resolver (`ADR-007`).
  *
  * Defaults unsupported/empty regions to `"US"`, filters out items unsafe under `hardAllergens`,
- * hides user-dismissed keys (`dismissedKeys`), and omits items already promoted into
- * `confirmedIngredients` (`knownIngredients`).
+ * hides user-dismissed keys (`dismissedKeys`), omits items already promoted into
+ * `confirmedIngredients` (`knownIngredients`), and dynamically adjusts remaining items'
+ * likelihood percentages using conditional household co-occurrence from prior choices.
  */
 export function getRegionalKitchenPreload(
   regionCode?: string | null,
@@ -1779,6 +1935,14 @@ export function getRegionalKitchenPreload(
   );
   const knownSet = buildKnownIngredientSet(confirmedIngredients);
 
+  // Resolve canonical confirmed keys so co-occurrence updates adjust remaining items live
+  const confirmedKeySet = new Set<string>();
+  for (const entry of US_KITCHEN_LIKELIHOOD_PRELOAD) {
+    if (isPreloadItemConfirmed(entry, knownSet)) {
+      confirmedKeySet.add(entry.key.toLowerCase());
+    }
+  }
+
   let filteredForAllergensCount = 0;
   const items: PreloadedKitchenItem[] = [];
 
@@ -1793,10 +1957,17 @@ export function getRegionalKitchenPreload(
     if (dismissedSet.has(entry.key.toLowerCase())) {
       continue;
     }
-    if (isPreloadItemConfirmed(entry, knownSet)) {
+    if (confirmedKeySet.has(entry.key.toLowerCase())) {
       continue;
     }
-    items.push(entry);
+    const adj = computeAdjustedLikelihood(entry, confirmedKeySet, dismissedSet);
+    items.push({
+      ...entry,
+      likelihoodPct: adj.likelihoodPct,
+      baseLikelihoodPct: adj.baseLikelihoodPct,
+      likelihoodDelta: adj.likelihoodDelta,
+      ...(adj.adjustmentReason ? { adjustmentReason: adj.adjustmentReason } : {}),
+    });
   }
 
   items.sort((a, b) => b.likelihoodPct - a.likelihoodPct || a.key.localeCompare(b.key));
@@ -1805,7 +1976,7 @@ export function getRegionalKitchenPreload(
     regionCode: resolvedRegion,
     regionLabel: "United States (US)",
     researchSummary:
-      "Ordered by estimated US household fridge & pantry penetration (USDA ERS, BLS, YouGov/Statista) — tap to confirm on hand, or × if you don't stock it.",
+      "Ordered by estimated US household fridge & pantry penetration (USDA ERS, BLS, YouGov/Statista) and updated live from your prior choices.",
     items,
     filteredForAllergensCount,
     dismissedKeys: Array.from(dismissedSet),

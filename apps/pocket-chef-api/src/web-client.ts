@@ -10,7 +10,10 @@ import {
   type OtlpExportStatus,
 } from "@cmp/observability";
 import { COOKBOOK_RECIPE_CATALOG } from "./domain/cookbook-generator.js";
-import { getRegionalKitchenPreload } from "./domain/pantry-likelihood.js";
+import {
+  KITCHEN_CO_OCCURRENCE_CLUSTERS,
+  getRegionalKitchenPreload,
+} from "./domain/pantry-likelihood.js";
 import type { DatadogTelemetryStatus } from "./eval-store.js";
 
 export interface WebClientRenderOptions {
@@ -570,6 +573,8 @@ export function renderPocketChefWebClientHtml(
       font-size: 0.67rem;
       color: var(--faint);
     }
+    .wb-preload-pct.up { color: var(--sage); font-weight: 600; }
+    .wb-preload-pct.down { color: var(--faint); opacity: 0.75; }
     .wb-preload-dismiss {
       border: none;
       border-left: 1px solid var(--border);
@@ -1915,6 +1920,7 @@ export function renderPocketChefWebClientHtml(
     (function () {
       const DD_CONFIG = ${ddClientBootstrap};
       const REGIONAL_KITCHEN_PRELOAD = ${safeJsonForScript(getRegionalKitchenPreload("US"))};
+      const KITCHEN_CO_OCCURRENCE_CLUSTERS = ${safeJsonForScript(KITCHEN_CO_OCCURRENCE_CLUSTERS)};
       const COOKBOOK_RECIPE_CATALOG = ${safeJsonForScript(COOKBOOK_RECIPE_CATALOG)};
       const SURFACE_PRESETS = {
         web: { surface: "web", supportsCamera: false, healthPlatform: "none" },
@@ -2620,6 +2626,64 @@ export function renderPocketChefWebClientHtml(
         return String(v || "").trim().toLowerCase().replace(/[^a-z0-9\\s]+/g, " ").replace(/\\s+/g, " ").trim();
       }
 
+      function computeClientAdjustedItem(item, confirmedKeySet, dismissedSet) {
+        const base = Number(item.baseLikelihoodPct || item.likelihoodPct) || 50;
+        if (confirmedKeySet.size === 0 && dismissedSet.size === 0) {
+          return { ...item, baseLikelihoodPct: base, likelihoodPct: base, likelihoodDelta: 0, adjustmentReason: "" };
+        }
+        const keyLower = String(item.key || "").toLowerCase();
+        let totalDelta = 0;
+        let strongestLabel = "";
+        let strongestAbs = 0;
+        let strongestSign = 0;
+        for (const cluster of (KITCHEN_CO_OCCURRENCE_CLUSTERS || [])) {
+          const members = Array.isArray(cluster.members) ? cluster.members : [];
+          const backups = Array.isArray(cluster.backupOnDismissKeys) ? cluster.backupOnDismissKeys : [];
+          const isMember = members.includes(keyLower);
+          const isBackup = backups.includes(keyLower);
+          if (!isMember && !isBackup) continue;
+          let cMatches = 0;
+          let dMatches = 0;
+          for (const mk of members) {
+            if (mk === keyLower) continue;
+            if (confirmedKeySet.has(mk)) cMatches += 1;
+            else if (dismissedSet.has(mk)) dMatches += 1;
+          }
+          let delta = 0;
+          if (isMember) {
+            const lift = Math.min(cluster.maxLift || 14, cMatches * (cluster.confirmLiftPerMatch || 4));
+            const penalty = Math.min(cluster.maxPenalty || 20, dMatches * (cluster.dismissPenaltyPerMatch || 8));
+            delta += lift - penalty;
+          }
+          if (isBackup && dMatches > 0) {
+            delta += Math.min(12, dMatches * 5);
+          }
+          if (delta !== 0) {
+            totalDelta += delta;
+            if (Math.abs(delta) > strongestAbs) {
+              strongestAbs = Math.abs(delta);
+              strongestLabel = cluster.label || "";
+              strongestSign = Math.sign(delta);
+            }
+          }
+        }
+        const bounded = Math.max(-28, Math.min(22, totalDelta));
+        const adjusted = Math.max(5, Math.min(98, base + bounded));
+        const actualDelta = adjusted - base;
+        const reason = actualDelta !== 0 && strongestLabel
+          ? (strongestSign > 0
+              ? "↑ +" + actualDelta + "% based on your " + strongestLabel.toLowerCase() + " picks"
+              : "↓ " + actualDelta + "% based on items you skipped in " + strongestLabel.toLowerCase())
+          : "";
+        return {
+          ...item,
+          baseLikelihoodPct: base,
+          likelihoodPct: adjusted,
+          likelihoodDelta: actualDelta,
+          adjustmentReason: reason,
+        };
+      }
+
       function getClientActivePreload(m) {
         const mem = m || {};
         const hardAllergens = new Set(Array.isArray(mem.hardAllergens) ? mem.hardAllergens : []);
@@ -2630,11 +2694,32 @@ export function renderPocketChefWebClientHtml(
         const confirmedTokens = new Set();
         for (const p of confirmed) {
           if (p.name) confirmedTokens.add(normalizePreloadToken(p.name));
-          if (p.id) confirmedTokens.add(normalizePreloadToken(String(p.id).replace(/^ing_/, "").replace(/_/g, " ")));
+          if (p.id) {
+            confirmedTokens.add(normalizePreloadToken(String(p.id).replace(/^ing_/, "").replace(/_/g, " ")));
+            confirmedTokens.add(String(p.id).replace(/^ing_/, "").toLowerCase());
+          }
+        }
+
+        const confirmedKeySet = new Set();
+        for (const item of (REGIONAL_KITCHEN_PRELOAD.items || [])) {
+          const keyLower = String(item.key || "").toLowerCase();
+          const aliasTokens = [
+            keyLower,
+            normalizePreloadToken(keyLower.replace(/_/g, " ")),
+            normalizePreloadToken(item.displayName),
+            ...(Array.isArray(item.matchAliases) ? item.matchAliases.map(normalizePreloadToken) : []),
+          ].filter(Boolean);
+          for (const tok of confirmedTokens) {
+            if (aliasTokens.includes(tok)) {
+              confirmedKeySet.add(keyLower);
+              break;
+            }
+          }
         }
 
         const items = [];
         const dismissedItems = [];
+        const adjustedByKey = new Map();
         let filteredForAllergensCount = 0;
 
         for (const item of (REGIONAL_KITCHEN_PRELOAD.items || [])) {
@@ -2644,25 +2729,16 @@ export function renderPocketChefWebClientHtml(
             continue;
           }
           const keyLower = String(item.key || "").toLowerCase();
+          const adjusted = computeClientAdjustedItem(item, confirmedKeySet, dismissedSet);
+          adjustedByKey.set(keyLower, adjusted);
           if (dismissedSet.has(keyLower)) {
             dismissedItems.push(item);
             continue;
           }
-          const aliasTokens = [
-            keyLower,
-            normalizePreloadToken(keyLower.replace(/_/g, " ")),
-            normalizePreloadToken(item.displayName),
-            ...(Array.isArray(item.matchAliases) ? item.matchAliases.map(normalizePreloadToken) : []),
-          ].filter(Boolean);
-          let isConfirmed = false;
-          for (const tok of confirmedTokens) {
-            if (aliasTokens.includes(tok)) {
-              isConfirmed = true;
-              break;
-            }
-          }
-          if (!isConfirmed) items.push(item);
+          if (!confirmedKeySet.has(keyLower)) items.push(adjusted);
         }
+
+        items.sort((a, b) => b.likelihoodPct - a.likelihoodPct || String(a.key).localeCompare(String(b.key)));
 
         return {
           regionCode: mem.kitchenRegion || REGIONAL_KITCHEN_PRELOAD.regionCode || "US",
@@ -2672,6 +2748,7 @@ export function renderPocketChefWebClientHtml(
           pantryFreezerItems: items.filter((i) => i.storageZone !== "fridge"),
           filteredForAllergensCount,
           dismissedItems,
+          adjustedByKey,
         };
       }
 
@@ -2679,9 +2756,13 @@ export function renderPocketChefWebClientHtml(
         const pill = el("span", "wb-preload-pill");
         const mainBtn = el("button", "wb-preload-main");
         mainBtn.type = "button";
-        mainBtn.title = (item.researchBasis || "") + " — Click to confirm on hand";
+        const delta = Number(item.likelihoodDelta) || 0;
+        const tipParts = [item.adjustmentReason || "", item.researchBasis || "", "Click to confirm on hand"].filter(Boolean);
+        mainBtn.title = tipParts.join(" · ");
         mainBtn.appendChild(el("span", "", item.displayName));
-        mainBtn.appendChild(el("span", "wb-preload-pct", item.likelihoodPct + "%"));
+        const pctCls = "wb-preload-pct" + (delta > 0 ? " up" : delta < 0 ? " down" : "");
+        const pctLabel = item.likelihoodPct + "%" + (delta > 0 ? " ↑" : delta < 0 ? " ↓" : "");
+        mainBtn.appendChild(el("span", pctCls, pctLabel));
         mainBtn.addEventListener("click", () => {
           sendAction(
             currentTurnId(),
@@ -2738,6 +2819,7 @@ export function renderPocketChefWebClientHtml(
 
       function buildOneClickGroceryChips(supply, m, limit) {
         const hardAllergens = new Set(Array.isArray(m && m.hardAllergens) ? m.hardAllergens : []);
+        const activePreload = getClientActivePreload(m);
         const neededMap = new Map();
         for (const s of (Array.isArray(supply) ? supply : [])) {
           const k = normalizePreloadToken(s.itemName);
@@ -2747,15 +2829,30 @@ export function renderPocketChefWebClientHtml(
           }
         }
         const wrap = el("div", "wb-chip-wrap");
-        const candidates = GROCERY_QUICK_PICKS.filter(
-          (g) => !g.allergens.some((a) => hardAllergens.has(a)),
-        ).slice(0, limit || 14);
+        const candidates = GROCERY_QUICK_PICKS
+          .filter((g) => !g.allergens.some((a) => hardAllergens.has(a)))
+          .map((g) => {
+            const adj = activePreload.adjustedByKey.get(g.key) || activePreload.adjustedByKey.get(g.key === "turkey_bacon" ? "bacon_or_turkey_bacon" : g.key === "bananas" ? "banana" : g.key);
+            const onList = neededMap.has(normalizePreloadToken(g.name));
+            return {
+              ...g,
+              onList,
+              affinityPct: adj ? adj.likelihoodPct : 65,
+              delta: adj ? (Number(adj.likelihoodDelta) || 0) : 0,
+              reason: adj ? (adj.adjustmentReason || "") : "",
+            };
+          })
+          .sort((a, b) => (b.onList ? 1 : 0) - (a.onList ? 1 : 0) || b.affinityPct - a.affinityPct)
+          .slice(0, limit || 14);
         for (const item of candidates) {
           const existing = neededMap.get(normalizePreloadToken(item.name));
           const onList = Boolean(existing);
-          const btn = el("button", "wb-pill-btn" + (onList ? " active" : ""), (onList ? "✓ " : "+ ") + item.name);
+          const shiftMark = !onList && item.delta > 0 ? " ↑" : "";
+          const btn = el("button", "wb-pill-btn" + (onList ? " active" : ""), (onList ? "✓ " : "+ ") + item.name + shiftMark);
           btn.type = "button";
-          btn.title = onList ? "On grocery list — click to mark restocked" : "One-click add " + item.name + " to groceries";
+          btn.title = onList
+            ? "On grocery list — click to mark restocked"
+            : ("One-click add " + item.name + " to groceries" + (item.reason ? " · " + item.reason : ""));
           btn.addEventListener("click", () => {
             sendAction(
               currentTurnId(),
