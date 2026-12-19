@@ -45,10 +45,17 @@ export interface FeedbackContext {
   readonly viewport?: FeedbackViewport;
 }
 
+export interface FeedbackChatTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
 export interface FeedbackSubmission {
   readonly prompt: string;
   readonly context: FeedbackContext;
   readonly modelConfig?: ModelConfig;
+  readonly baseArtifactId?: string;
+  readonly history?: readonly FeedbackChatTurn[];
 }
 
 export type RuntimeArtifactStatus = "pending_review" | "rejected" | "promoted";
@@ -74,8 +81,10 @@ export interface RuntimeArtifact {
 
 export interface PatchFileChange {
   readonly path: string;
-  readonly action: "modify" | "create" | "delete";
+  readonly action: "modify" | "create" | "delete" | "replace";
   readonly content?: string;
+  readonly search?: string;
+  readonly replace?: string;
 }
 
 export interface PathFenceResult {

@@ -26,6 +26,7 @@ Unlike [`../adr/`](../adr/) — which is an immutable log of *committed* archite
 | [0003](./0003-contract-first-apis-and-e2e-type-safety.md) | Contract-First APIs Across Spring Boot 4, Angular 21 & KMP | `Exploring` | 5+ shared DTOs/endpoints between `apps/pulse/backend` and clients |
 | [0004](./0004-zero-pii-production-observability-and-slos.md) | Zero-PII Production Observability (OpenTelemetry & SLOs) | `Exploring` | First live staging/prod service URL deployed |
 | [0005](./0005-bounded-agentic-codemod-loops.md) | Bounded Agentic Code-Mod Loops (LLM + Compiler + Blast-Radius) | `Exploring` | A real Renovate PR hits a breaking change without an OpenRewrite recipe |
+| [0006](./0006-pocket-chef-bounded-relational-food-companion.md) | Pocket Chef — Bounded Relational Food Companion (Takeout & Dining Wedge) | `Exploring` | 3+ of 5 frequent diners return in Week 2 with `>= 60%` micro-check completion |
 
 ---
 

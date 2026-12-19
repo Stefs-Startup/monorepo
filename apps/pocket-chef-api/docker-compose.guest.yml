@@ -1,0 +1,25 @@
+services:
+  pocket-chef-guest:
+    build:
+      context: ../..
+      dockerfile: apps/pocket-chef-api/Dockerfile
+      target: guest-sandbox
+    ports:
+      - "8787:8787"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POCKET_CHEF_GUEST_MODE: "1"
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      POCKET_CHEF_DATA_DIR: "/tmp/pocket-chef-data"
+      POCKET_CHEF_FEEDBACK_REPO_ROOT: "/tmp/guest-repo"
+      POCKET_CHEF_FEEDBACK_ARTIFACTS_DIR: "/tmp/.feedback-artifacts"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      FEEDBACK_GITHUB_REPO: "${FEEDBACK_GITHUB_REPO:-}"
