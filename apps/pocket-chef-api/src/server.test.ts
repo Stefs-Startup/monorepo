@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cleanGitEnv } from "@cmp/exp-feedback-runtime";
 import { A2UI_VERSION, POCKET_CHEF_CATALOG_ID, validateA2UiServerEnvelope, type A2UiServerEnvelope } from "./domain/a2ui.js";
 import type { RelationshipMemory } from "./domain/models.js";
 import { EvalStore } from "./eval-store.js";
@@ -795,7 +796,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -971,7 +972,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -1217,7 +1218,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -1557,7 +1558,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -1652,7 +1653,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -1738,6 +1739,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       // Ensure zero ephemeral worktrees remain attached to the test repo
       const worktreeList = execFileSync("git", ["worktree", "list", "--porcelain"], {
         cwd: feedbackRepoRoot,
+        env: cleanGitEnv(),
         encoding: "utf8",
       });
       const worktreeEntries = worktreeList
@@ -1757,7 +1759,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -1861,7 +1863,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);
@@ -2109,7 +2111,7 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
 
     const runGit = (args: string[]) =>
-      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+      execFileSync("git", args, { cwd: feedbackRepoRoot, env: cleanGitEnv(), stdio: "pipe" });
     runGit(["init", "-b", "main"]);
     runGit(["config", "user.name", "Test User"]);
     runGit(["config", "user.email", "test@example.com"]);

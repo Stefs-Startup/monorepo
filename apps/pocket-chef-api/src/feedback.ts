@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { scrubSecrets, type FeatureManifest, type ModelProvider } from "@cmp/exp-feedback-core";
 import {
   assertValidArtifactId,
+  cleanGitEnv,
   createFeedbackRuntimeHandler,
   InvalidArtifactIdError,
   resolveGithubRepoFromRemote,
@@ -691,13 +692,14 @@ export async function defaultPocketChefBackgroundRegressionRunner(
     await execFileAsync(
       "git",
       ["worktree", "add", "--detach", worktreeDir, artifact.baseRef || "HEAD"],
-      { cwd: ctx.repoRoot, timeout: 30_000 },
+      { cwd: ctx.repoRoot, env: cleanGitEnv(), timeout: 30_000 },
     );
 
     const patchContent = fs.readFileSync(patchFile, "utf8");
     if (patchContent.trim().length > 0) {
       await execFileAsync("git", ["apply", "--whitespace=nowarn", patchFile], {
         cwd: worktreeDir,
+        env: cleanGitEnv(),
         timeout: 30_000,
       });
     }
@@ -804,12 +806,14 @@ export async function defaultPocketChefBackgroundRegressionRunner(
     try {
       await execFileAsync("git", ["worktree", "remove", "--force", worktreeDir], {
         cwd: ctx.repoRoot,
+        env: cleanGitEnv(),
         timeout: 15_000,
       });
     } catch {
       try {
         await execFileAsync("git", ["worktree", "prune"], {
           cwd: ctx.repoRoot,
+          env: cleanGitEnv(),
           timeout: 15_000,
         });
       } catch {
