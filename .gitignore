@@ -25,6 +25,7 @@ out/
 .output/
 .cache/
 .feedback-artifacts/
+.pocket-chef-data/
 
 # TypeScript incremental compilation cache
 *.tsbuildinfo

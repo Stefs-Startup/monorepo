@@ -23,6 +23,23 @@ pnpm --filter @cmp/pocket-chef-api run start
 
 Default port is `8787` (`PORT=8787`). Copy `.env.example` to `.env` (gitignored) to configure optional upstream LLM keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) or override provider selection (`POCKET_CHEF_LLM_PROVIDER=auto|gemini|openai|anthropic|local`). With no API keys configured, the server runs seamlessly in `local-fallback` mode via `OpenEndedCoachEngine`.
 
+## In-App Feedback, Guest Mode & GitHub PR (v1)
+
+- **Feedback widget on `/evals`**: The `/evals` dashboard mounts `<cmp-feedback>` (served from `/cmp-feedback-widget.js`) to submit fenced UI/code refinements against registered feature manifests.
+- **Runtime API (`/__feedback/*`)**: Handles health & feature metadata (`GET /__feedback/health`, `GET /__feedback/features`), sync/async refinement runs (`POST /__feedback/submit`, `POST /__feedback/jobs`, `GET /__feedback/jobs/:jobId`), artifact review and conversation history (`GET /__feedback/review?id=<id>`, `GET /__feedback/artifacts/:id`, `GET /__feedback/artifacts/:id/conversation`), preview cookie activation/clearing (`GET /__feedback/preview/active`, `POST /__feedback/preview/activate`, `POST /__feedback/preview/clear`), and promotion/PR actions (`POST /__feedback/artifacts/:id/accept`, `POST /__feedback/artifacts/:id/reject`, `POST /__feedback/artifacts/:id/open-pr`).
+- **Guest Preview (`?guest_preview=<id>`)**: Append `?guest_preview=<id>` to `/evals` to view a proposed artifact with the Guest Mode banner (summary, changed files, test status, review link, and exit button) backed by the `cmp_preview_artifact` cookie.
+- **Sandboxed Guest Mode container**: Run the isolated, read-only container with a seeded local git bundle using:
+
+  ```bash
+  docker compose -f apps/pocket-chef-api/docker-compose.guest.yml up --build
+  ```
+
+- **Environment variables**:
+  - `GEMINI_API_KEY`: Default pool-mode LLM key for refinement runs (optional when using BYOK or local Ollama).
+  - `GITHUB_TOKEN`: Token used by `POST /__feedback/artifacts/:id/open-pr` to push branches and open GitHub PRs.
+  - `FEEDBACK_GITHUB_REPO`: Target `owner/repo` slug for PR creation (optional; falls back to auto-detecting from git `origin`).
+  - `FEEDBACK_GITHUB_BASE_BRANCH`: Base branch override for PR creation (optional; defaults to the pushed remote branch or `main`).
+
 ## Verification
 
 ```bash

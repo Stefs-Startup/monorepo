@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { A2UI_VERSION, POCKET_CHEF_CATALOG_ID, validateA2UiServerEnvelope, type A2UiServerEnvelope } from "./domain/a2ui.js";
 import type { RelationshipMemory } from "./domain/models.js";
 import { EvalStore } from "./eval-store.js";
+import {
+  defaultPocketChefPreviewBuilder,
+  injectFeedbackWidgetIntoPreviewHtml,
+  renderEvalsDashboardFromSource,
+  stripTemplateExpressionsBalanced,
+} from "./feedback.js";
 import { createPocketChefApiServer } from "./server.js";
 
 interface ParsedSseEvent {
@@ -57,6 +65,64 @@ async function readSseResponse(
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pocket-chef-api-test-"));
+}
+
+interface PolledFeedbackJob {
+  readonly jobId: string;
+  readonly status: "running" | "completed" | "failed";
+  readonly currentStep: string;
+  readonly steps: ReadonlyArray<{ readonly label: string; readonly status: string }>;
+  readonly id?: string;
+  readonly reviewUrl?: string;
+  readonly healed?: boolean;
+  readonly error?: string;
+  readonly errorCode?: string;
+  readonly testReport?: {
+    readonly inlinePassed: boolean;
+    readonly backgroundStatus: string;
+    readonly backgroundSummary?: string;
+  };
+}
+
+async function pollFeedbackJob(
+  baseUrl: string,
+  jobId: string,
+  timeoutMs = 10_000,
+): Promise<PolledFeedbackJob> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${baseUrl}/__feedback/jobs/${encodeURIComponent(jobId)}`);
+    assert.equal(res.status, 200);
+    const job = (await res.json()) as PolledFeedbackJob;
+    if (job.status === "completed" || job.status === "failed") {
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out waiting for feedback job ${jobId}`);
+}
+
+async function waitForBackgroundTestStatus(
+  baseUrl: string,
+  artifactId: string,
+  timeoutMs = 15_000,
+): Promise<{ backgroundStatus: string; backgroundSummary?: string }> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await fetch(
+      `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifactId)}`,
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      testReport?: { backgroundStatus: string; backgroundSummary?: string };
+    };
+    const status = body.testReport?.backgroundStatus;
+    if (status && status !== "pending" && status !== "running") {
+      return body.testReport!;
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error(`Timed out waiting for background test report for ${artifactId}`);
 }
 
 describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibration (REQ-PC-10, REQ-PC-12, REQ-PC-13, REQ-PC-16)", () => {
@@ -720,6 +786,1656 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     } finally {
       await api.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("embeds <cmp-feedback> on /evals, serves /cmp-feedback-widget.js, and handles /__feedback/* runtime artifact triage", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      "export const INITIAL = true;\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: initial"]);
+
+    let mode: "valid" | "fence_violation" = "valid";
+
+    const mockFetch = async (): Promise<Response> => {
+      const content =
+        mode === "fence_violation"
+          ? JSON.stringify({
+              summary: "Unsafe path",
+              changes: [{ path: "../../etc/passwd", action: "modify", content: "root:x:0:0" }],
+            })
+          : JSON.stringify({
+              summary: "Add subtitle note to Pocket Chef evals dashboard",
+              changes: [
+                {
+                  path: "apps/pocket-chef-api/src/eval-store.ts",
+                  action: "modify",
+                  content: "// simulated refined eval-store\nexport const REFINED = true;\n",
+                },
+              ],
+            });
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+      feedbackPreviewBuilder: async ({ previewDir }) => {
+        fs.mkdirSync(previewDir, { recursive: true });
+        fs.writeFileSync(path.join(previewDir, "index.html"), "<h1>Preview OK</h1>", "utf8");
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "stubbed background regression",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. /evals embeds <cmp-feedback> and widget script
+      const evalsRes = await fetch(`${baseUrl}/evals`);
+      assert.equal(evalsRes.status, 200);
+      const evalsHtml = await evalsRes.text();
+      assert.ok(evalsHtml.includes('data-feature-id="pocket-chef-evals"'));
+      assert.ok(evalsHtml.includes("<cmp-feedback"));
+      assert.ok(evalsHtml.includes('endpoint="/__feedback/submit"'));
+      assert.ok(evalsHtml.includes('src="/cmp-feedback-widget.js"'));
+      assert.ok(evalsHtml.includes('href="/__feedback/review"'));
+
+      // 2. /cmp-feedback-widget.js serves the standalone widget bundle
+      const widgetRes = await fetch(`${baseUrl}/cmp-feedback-widget.js`);
+      assert.equal(widgetRes.status, 200);
+      assert.match(widgetRes.headers.get("content-type") ?? "", /javascript/);
+      const widgetJs = await widgetRes.text();
+      assert.ok(widgetJs.includes("cmp-feedback"));
+      assert.ok(widgetJs.includes("exp-feedback-widget"));
+
+      // 3. /__feedback/features and /__feedback/preview/active
+      const featRes = await fetch(`${baseUrl}/__feedback/features`);
+      assert.equal(featRes.status, 200);
+      const featJson = (await featRes.json()) as { features: Array<{ featureId: string }> };
+      assert.ok(featJson.features.some((f) => f.featureId === "pocket-chef-evals"));
+      assert.ok(featJson.features.some((f) => f.featureId === "pocket-chef-coach"));
+
+      const activeRes = await fetch(`${baseUrl}/__feedback/preview/active`);
+      assert.equal(activeRes.status, 200);
+      assert.deepEqual(await activeRes.json(), { activeArtifactId: null });
+
+      // 4. POST /__feedback/jobs queues an async job (202) & GET /__feedback/jobs/:id completes with artifact
+      const jobRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Clarify approval rate subtitle on /evals",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            cssSelector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            mode: "pool",
+          },
+        }),
+      });
+      assert.equal(jobRes.status, 202);
+      const queued = (await jobRes.json()) as {
+        jobId: string;
+        status: string;
+        steps: Array<{ label: string; status: string }>;
+      };
+      assert.ok(queued.jobId);
+      assert.equal(queued.status, "running");
+      assert.ok(queued.steps.length >= 4);
+
+      const completedJob = await pollFeedbackJob(baseUrl, queued.jobId);
+      assert.equal(completedJob.status, "completed");
+      assert.ok(completedJob.id);
+      assert.ok(completedJob.reviewUrl && completedJob.reviewUrl.includes(completedJob.id));
+
+      const reviewRes = await fetch(`${baseUrl}${completedJob.reviewUrl}`);
+      assert.equal(reviewRes.status, 200);
+      const reviewHtml = await reviewRes.text();
+      assert.ok(reviewHtml.includes(completedJob.id));
+
+      const rejectRes = await fetch(`${baseUrl}/__feedback/artifacts/${completedJob.id}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Tested in integration suite" }),
+      });
+      assert.equal(rejectRes.status, 200);
+      const rejected = (await rejectRes.json()) as { status: string };
+      assert.equal(rejected.status, "rejected");
+
+      // 5. Fence-violating patch returns HTTP 422
+      mode = "fence_violation";
+      const fenceRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Try writing outside allowed globs",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            cssSelector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            mode: "pool",
+          },
+        }),
+      });
+      assert.equal(fenceRes.status, 422);
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("injects fenced eval-store.ts source, rejects invalid TS via default verifyWorktree, and builds live /evals preview HTML", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+    const initialEvalStore = [
+      "export class EvalStore {",
+      "  renderDashboardHtml(): string {",
+      "    const summary = { policyRevision: 1, totalTraces: 0, allergenBlocks: 0, totalFeedback: 0, approvalRate: 1, graduationAcceptanceRate: 1, sloWindow: { p95LatencyMs: 0 } };",
+      "    const directiveRows = '';",
+      "    const reasonRows = '';",
+      "    const signalRows = '';",
+      "    const recentNotes = '';",
+      "    return `<!DOCTYPE html>",
+      '<html lang="en">',
+      "<head><title>Pocket Chef Eval Dashboard</title></head>",
+      '<body data-feature-id="pocket-chef-evals">',
+      "  <h1>Initial Eval Dashboard</h1>",
+      "  <p>Policy revision: <strong>${summary.policyRevision}</strong></p>",
+      "  <ul>${directiveRows}</ul>",
+      "  <table><tbody>${reasonRows}</tbody></table>",
+      "  <table><tbody>${signalRows}</tbody></table>",
+      "  <ul>${recentNotes}</ul>",
+      '  <cmp-feedback feature-id="pocket-chef-evals" endpoint="/__feedback/submit" label="Refine Feature"></cmp-feedback>',
+      '  <script type="module" src="/cmp-feedback-widget.js"></script>',
+      "</body>",
+      "</html>`;",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      initialEvalStore,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "SECRET_OUTSIDE_FENCE.md"),
+      "OUTSIDE_FENCE_SHOULD_NOT_BE_SENT\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: initial eval-store"]);
+
+    let mode: "invalid_ts" | "valid_evals" = "invalid_ts";
+    let capturedPromptBody = "";
+
+    const mockFetch = async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      capturedPromptBody = String(init?.body ?? "");
+      const patchedEvalStore = initialEvalStore.replace(
+        "<h1>Initial Eval Dashboard</h1>",
+        "<h1>Refined Pocket Chef Evals Preview</h1>",
+      );
+      const content =
+        mode === "invalid_ts"
+          ? JSON.stringify({
+              summary: "Broken TS",
+              changes: [
+                {
+                  path: "apps/pocket-chef-api/src/eval-store.ts",
+                  action: "modify",
+                  content: "export const BROKEN_SYNTAX = ;\n",
+                },
+              ],
+            })
+          : JSON.stringify({
+              summary: "Update /evals heading",
+              changes: [
+                {
+                  path: "apps/pocket-chef-api/src/eval-store.ts",
+                  action: "modify",
+                  content: patchedEvalStore,
+                },
+              ],
+            });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    // Uses default verifyWorktree AND default /evals previewBuilder!
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "stubbed background regression",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Broken TypeScript syntax fails default verifyWorktree -> HTTP 422, 0 artifacts
+      const badRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Update evals title",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>Initial Eval Dashboard</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(badRes.status, 422);
+      const badJson = (await badRes.json()) as { error: string };
+      assert.match(badJson.error, /TypeScript/i);
+
+      // Verify fenced source context WAS injected and out-of-glob file was NOT
+      assert.ok(capturedPromptBody.includes("Initial Eval Dashboard"));
+      assert.equal(capturedPromptBody.includes("OUTSIDE_FENCE_SHOULD_NOT_BE_SENT"), false);
+
+      // Verify 0 artifacts written after failed verification
+      const listAfterFail = (await (await fetch(`${baseUrl}/__feedback/artifacts`)).json()) as {
+        artifacts: unknown[];
+      };
+      assert.equal(listAfterFail.artifacts.length, 0);
+
+      // 2. Valid patched eval-store.ts passes default verifyWorktree and renders live /evals preview HTML
+      mode = "valid_evals";
+      const okRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Rename dashboard heading to Refined Pocket Chef Evals Preview",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>Initial Eval Dashboard</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(okRes.status, 201);
+      const artifact = (await okRes.json()) as { id: string; status: string };
+      assert.equal(artifact.status, "pending_review");
+
+      const previewRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/preview/index.html`,
+      );
+      assert.equal(previewRes.status, 200);
+      assert.equal(previewRes.headers.get("content-security-policy"), "sandbox allow-scripts");
+      const previewHtml = await previewRes.text();
+      assert.ok(previewHtml.includes("<!DOCTYPE html>"));
+      assert.ok(previewHtml.includes("Refined Pocket Chef Evals Preview"));
+      assert.ok(previewHtml.includes("Live /evals Preview"));
+      assert.equal(previewHtml.includes("${summary."), false);
+      assert.equal(previewHtml.includes("<cmp-feedback"), false);
+      assert.equal(previewHtml.includes("cmp-feedback-widget.js"), false);
+
+      // 3. Before (baseline-preview) renders unmodified baseRef /evals HTML with CSP sandbox
+      const baselineRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/baseline-preview/index.html`,
+      );
+      assert.equal(baselineRes.status, 200);
+      assert.equal(baselineRes.headers.get("content-security-policy"), "sandbox allow-scripts");
+      const baselineHtml = await baselineRes.text();
+      assert.ok(baselineHtml.includes("<!DOCTYPE html>"));
+      assert.ok(baselineHtml.includes("Initial Eval Dashboard"));
+      assert.equal(baselineHtml.includes("Refined Pocket Chef Evals Preview"), false);
+      assert.equal(baselineHtml.includes("<cmp-feedback"), false);
+      assert.equal(baselineHtml.includes("cmp-feedback-widget.js"), false);
+
+      // 4. /__feedback/artifacts/:id, /:id/pr, and /__feedback/review report mergeable + Before/After iframes
+      const prRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/pr`,
+      );
+      assert.equal(prRes.status, 200);
+      const prJson = (await prRes.json()) as {
+        mergeability: { mergeable: boolean; targetRef: string; branchName: string };
+        prPayload: { mergeable: boolean; baseRef: string; title: string; body: string };
+        testReport: { inlinePassed: boolean; passedCount: number; totalCount: number };
+      };
+      assert.equal(prJson.mergeability.mergeable, true);
+      assert.equal(prJson.mergeability.targetRef, "main");
+      assert.equal(prJson.prPayload.mergeable, true);
+      assert.equal(prJson.prPayload.baseRef, "main");
+      assert.ok(
+        prJson.prPayload.body.includes(
+          `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/baseline-preview/index.html`,
+        ),
+      );
+      assert.ok(
+        prJson.prPayload.body.includes(
+          `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/preview/index.html`,
+        ),
+      );
+      assert.ok(prJson.prPayload.body.includes("Co-authored-by:"));
+      assert.equal(prJson.testReport.inlinePassed, true);
+      assert.ok(prJson.testReport.passedCount >= 1);
+
+      const reviewHtml = await (
+        await fetch(`${baseUrl}/__feedback/review?id=${encodeURIComponent(artifact.id)}`)
+      ).text();
+      assert.ok(reviewHtml.includes("baseline-preview/index.html"));
+      assert.ok(reviewHtml.includes("preview/index.html"));
+      assert.ok(reviewHtml.includes('data-mergeable="true"'));
+      assert.ok(reviewHtml.includes("Mergeable"));
+
+      // 5. Diverging main causes live mergeability to flip to false
+      fs.writeFileSync(
+        path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+        initialEvalStore.replace("<h1>Initial Eval Dashboard</h1>", "<h1>Diverged Main Heading</h1>"),
+        "utf8",
+      );
+      runGit(["add", "apps/pocket-chef-api/src/eval-store.ts"]);
+      runGit(["commit", "-m", "chore: diverge main eval-store"]);
+
+      const conflictPrRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/pr`,
+      );
+      assert.equal(conflictPrRes.status, 200);
+      const conflictPrJson = (await conflictPrRes.json()) as {
+        mergeability: { mergeable: boolean; reason?: string };
+        prPayload: { mergeable: boolean };
+      };
+      assert.equal(conflictPrJson.mergeability.mergeable, false);
+      assert.equal(conflictPrJson.prPayload.mergeable, false);
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes GET /__feedback/health preflight, records 401/504/422 failures into EvalStore, and renders broken-loop alert on /evals", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      "export const INITIAL = true;\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: initial"]);
+
+    const savedGeminiKey = process.env.GEMINI_API_KEY;
+    const savedOpenAiKey = process.env.OPENAI_API_KEY;
+    const savedAnthropicKey = process.env.ANTHROPIC_API_KEY;
+    const savedGithubToken = process.env.GITHUB_TOKEN;
+    const savedFeedbackGithubRepo = process.env.FEEDBACK_GITHUB_REPO;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.FEEDBACK_GITHUB_REPO;
+
+    let fetchBehavior: "timeout" | "fence_fail" | "success" = "timeout";
+    const mockFetch = async (): Promise<Response> => {
+      if (fetchBehavior === "timeout") {
+        const abortErr = new Error("The operation was aborted");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      const content =
+        fetchBehavior === "fence_fail"
+          ? JSON.stringify({
+              summary: "Out of fence",
+              changes: [{ path: "README.md", action: "modify", content: "bad\n" }],
+            })
+          : JSON.stringify({
+              summary: "Valid refinement",
+              changes: [
+                {
+                  path: "apps/pocket-chef-api/src/eval-store.ts",
+                  action: "modify",
+                  content: "export const INITIAL = false;\n",
+                },
+              ],
+            });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        defaultTimeoutMs: 50,
+      },
+      feedbackPreviewBuilder: async ({ previewDir }) => {
+        fs.mkdirSync(previewDir, { recursive: true });
+        fs.writeFileSync(path.join(previewDir, "index.html"), "<h1>OK</h1>", "utf8");
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "stubbed background regression",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Preflight GET /__feedback/health reports missingDefaultKey + degraded when GEMINI_API_KEY is unset
+      const preflightRes = await fetch(`${baseUrl}/__feedback/health`);
+      assert.equal(preflightRes.status, 200);
+      const preflight = (await preflightRes.json()) as {
+        ok: boolean;
+        status: string;
+        configuredProviders: { gemini: boolean; openai: boolean; anthropic: boolean };
+        defaultProvider: string;
+        missingDefaultKey: boolean;
+        githubPrConfigured: boolean;
+        githubRepo: string | null;
+        consecutiveFailures: number;
+        lastFailureCode: number | null;
+        remediation: string | null;
+      };
+      assert.equal(preflight.ok, false);
+      assert.equal(preflight.status, "degraded");
+      assert.equal(preflight.defaultProvider, "gemini");
+      assert.equal(preflight.missingDefaultKey, true);
+      assert.equal(preflight.githubPrConfigured, false);
+      assert.equal(preflight.githubRepo, null);
+      assert.deepEqual(preflight.configuredProviders, {
+        gemini: false,
+        openai: false,
+        anthropic: false,
+      });
+      assert.equal(preflight.consecutiveFailures, 0);
+      assert.equal(preflight.lastFailureCode, null);
+      assert.ok(preflight.remediation && preflight.remediation.includes("GEMINI_API_KEY"));
+
+      // 1b. Verify githubPrConfigured & githubRepo (remote + env) without ever leaking GITHUB_TOKEN
+      const fakeGithubToken = "ghp_testSecretTokenMustNeverLeak123456";
+      runGit(["remote", "add", "origin", "https://github.com/Stefs-Startup/monorepo.git"]);
+      const remoteOnlyRes = await fetch(`${baseUrl}/__feedback/health`);
+      const remoteOnly = (await remoteOnlyRes.json()) as {
+        githubPrConfigured: boolean;
+        githubRepo: string | null;
+      };
+      assert.equal(remoteOnly.githubPrConfigured, false);
+      assert.equal(remoteOnly.githubRepo, "Stefs-Startup/monorepo");
+
+      process.env.GITHUB_TOKEN = fakeGithubToken;
+      const remoteWithTokenRes = await fetch(`${baseUrl}/__feedback/health`);
+      const remoteWithTokenRaw = await remoteWithTokenRes.text();
+      assert.equal(remoteWithTokenRaw.includes(fakeGithubToken), false);
+      const remoteWithToken = JSON.parse(remoteWithTokenRaw) as {
+        githubPrConfigured: boolean;
+        githubRepo: string | null;
+      };
+      assert.equal(remoteWithToken.githubPrConfigured, true);
+      assert.equal(remoteWithToken.githubRepo, "Stefs-Startup/monorepo");
+
+      process.env.FEEDBACK_GITHUB_REPO = "example-org/override-repo";
+      const overrideRes = await fetch(`${baseUrl}/__feedback/health`);
+      const overrideRaw = await overrideRes.text();
+      assert.equal(overrideRaw.includes(fakeGithubToken), false);
+      const overrideHealth = JSON.parse(overrideRaw) as {
+        githubPrConfigured: boolean;
+        githubRepo: string | null;
+      };
+      assert.equal(overrideHealth.githubPrConfigured, true);
+      assert.equal(overrideHealth.githubRepo, "example-org/override-repo");
+      delete process.env.GITHUB_TOKEN;
+      delete process.env.FEEDBACK_GITHUB_REPO;
+
+      // 2. Failed /__feedback/jobs with missing credentials (202 queued -> failed missing_credentials -> 401 telemetry)
+      const authFailRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Improve contrast",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "gemini", model: "gemini-2.5-flash", mode: "pool" },
+        }),
+      });
+      assert.equal(authFailRes.status, 202);
+      const authQueued = (await authFailRes.json()) as { jobId: string };
+      const authJob = await pollFeedbackJob(baseUrl, authQueued.jobId);
+      assert.equal(authJob.status, "failed");
+      assert.equal(authJob.errorCode, "missing_credentials");
+      // Polling a terminal job again must NOT double-count telemetry
+      const authJobAgain = await pollFeedbackJob(baseUrl, authQueued.jobId);
+      assert.equal(authJobAgain.status, "failed");
+
+      // 3. Failed /__feedback/jobs with Ollama timeout (202 queued -> failed model_timeout -> 504 telemetry)
+      fetchBehavior = "timeout";
+      const timeoutRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Improve contrast",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "ollama", model: "qwen2.5:0.5b", mode: "pool" },
+        }),
+      });
+      assert.equal(timeoutRes.status, 202);
+      const timeoutQueued = (await timeoutRes.json()) as { jobId: string };
+      const timeoutJob = await pollFeedbackJob(baseUrl, timeoutQueued.jobId);
+      assert.equal(timeoutJob.status, "failed");
+      assert.equal(timeoutJob.errorCode, "model_timeout");
+
+      // 4. Failed /__feedback/jobs with fence violation (202 queued -> failed fence_violation -> 422 telemetry)
+      fetchBehavior = "fence_fail";
+      const fenceRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Edit README",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "ollama", model: "qwen2.5:0.5b", mode: "pool" },
+        }),
+      });
+      assert.equal(fenceRes.status, 202);
+      const fenceQueued = (await fenceRes.json()) as { jobId: string };
+      const fenceJob = await pollFeedbackJob(baseUrl, fenceQueued.jobId);
+      assert.equal(fenceJob.status, "failed");
+      assert.equal(fenceJob.errorCode, "fence_violation");
+
+      // 5. Verify EvalStore summary, /__feedback/health, /health, and /evals HTML reflect broken loop + signals
+      const summaryRes = await fetch(`${baseUrl}/api/v1/evals/summary`);
+      assert.equal(summaryRes.status, 200);
+      const summary = (await summaryRes.json()) as {
+        signalCounts: Record<string, number>;
+        feedbackLoop: {
+          totalAttempts: number;
+          succeeded: number;
+          failed: number;
+          authFailures: number;
+          timeouts: number;
+          fenceOrCompileFailures: number;
+          consecutiveFailures: number;
+          lastFailureCode: number | null;
+          status: string;
+        };
+      };
+      assert.equal(summary.feedbackLoop.totalAttempts, 3);
+      assert.equal(summary.feedbackLoop.succeeded, 0);
+      assert.equal(summary.feedbackLoop.failed, 3);
+      assert.equal(summary.feedbackLoop.authFailures, 1);
+      assert.equal(summary.feedbackLoop.timeouts, 1);
+      assert.equal(summary.feedbackLoop.fenceOrCompileFailures, 1);
+      assert.equal(summary.feedbackLoop.consecutiveFailures, 3);
+      assert.equal(summary.feedbackLoop.lastFailureCode, 422);
+      assert.equal(summary.feedbackLoop.status, "broken");
+      assert.equal(summary.signalCounts.FEEDBACK_AUTH_MISSING, 1);
+      assert.equal(summary.signalCounts.FEEDBACK_TIMEOUT, 1);
+      assert.equal(summary.signalCounts.FEEDBACK_VERIFY_FAILED, 1);
+
+      const brokenHealthRes = await fetch(`${baseUrl}/__feedback/health`);
+      const brokenHealth = (await brokenHealthRes.json()) as {
+        ok: boolean;
+        status: string;
+        consecutiveFailures: number;
+        lastFailureCode: number | null;
+      };
+      assert.equal(brokenHealth.ok, false);
+      assert.equal(brokenHealth.status, "broken");
+      assert.equal(brokenHealth.consecutiveFailures, 3);
+      assert.equal(brokenHealth.lastFailureCode, 422);
+
+      const rootHealthRes = await fetch(`${baseUrl}/health`);
+      const rootHealth = (await rootHealthRes.json()) as {
+        feedbackLoop?: { status: string; consecutiveFailures: number };
+      };
+      assert.equal(rootHealth.feedbackLoop?.status, "broken");
+      assert.equal(rootHealth.feedbackLoop?.consecutiveFailures, 3);
+
+      const evalsHtml = await (await fetch(`${baseUrl}/evals`)).text();
+      assert.ok(evalsHtml.includes('data-feedback-loop-status="broken"'));
+      assert.ok(evalsHtml.includes('role="alert"'));
+      assert.ok(evalsHtml.includes("BROKEN"));
+      assert.ok(evalsHtml.includes("3 consecutive failures"));
+      assert.ok(evalsHtml.includes("Missing GEMINI_API_KEY in pool mode"));
+      assert.ok(evalsHtml.includes("FEEDBACK_AUTH_MISSING"));
+      assert.ok(evalsHtml.includes("FEEDBACK_TIMEOUT"));
+      assert.ok(evalsHtml.includes("FEEDBACK_VERIFY_FAILED"));
+
+      // 6. Successful async job + reject updates telemetry and resets consecutiveFailures
+      fetchBehavior = "success";
+      const okRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Toggle INITIAL flag",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "body",
+            domSnippet: "<h1>Pocket Chef</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "ollama", model: "qwen2.5:0.5b", mode: "pool" },
+        }),
+      });
+      assert.equal(okRes.status, 202);
+      const okQueued = (await okRes.json()) as { jobId: string };
+      const okJob = await pollFeedbackJob(baseUrl, okQueued.jobId);
+      assert.equal(okJob.status, "completed");
+      assert.ok(okJob.id);
+
+      const rejectRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(okJob.id)}/reject`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      assert.equal(rejectRes.status, 200);
+
+      const recoveredSummary = (await (
+        await fetch(`${baseUrl}/api/v1/evals/summary`)
+      ).json()) as {
+        signalCounts: Record<string, number>;
+        feedbackLoop: {
+          succeeded: number;
+          rejected: number;
+          consecutiveFailures: number;
+          status: string;
+        };
+      };
+      assert.equal(recoveredSummary.feedbackLoop.succeeded, 1);
+      assert.equal(recoveredSummary.feedbackLoop.rejected, 1);
+      assert.equal(recoveredSummary.feedbackLoop.consecutiveFailures, 0);
+      assert.equal(recoveredSummary.feedbackLoop.status, "degraded");
+      assert.equal(recoveredSummary.signalCounts.FEEDBACK_ARTIFACT_CREATED, 1);
+      assert.equal(recoveredSummary.signalCounts.FEEDBACK_ARTIFACT_REJECTED, 1);
+    } finally {
+      if (savedGeminiKey !== undefined) process.env.GEMINI_API_KEY = savedGeminiKey;
+      if (savedOpenAiKey !== undefined) process.env.OPENAI_API_KEY = savedOpenAiKey;
+      if (savedAnthropicKey !== undefined) process.env.ANTHROPIC_API_KEY = savedAnthropicKey;
+      if (savedGithubToken !== undefined) process.env.GITHUB_TOKEN = savedGithubToken;
+      else delete process.env.GITHUB_TOKEN;
+      if (savedFeedbackGithubRepo !== undefined) {
+        process.env.FEEDBACK_GITHUB_REPO = savedFeedbackGithubRepo;
+      } else {
+        delete process.env.FEEDBACK_GITHUB_REPO;
+      }
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults feedback runtime model to gemini/gemini-3.8-flash in pool mode when modelConfig is omitted", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      "export const EVAL_TITLE = 'v1';\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: init"]);
+
+    let capturedUrl = "";
+    let capturedModel = "";
+    const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      capturedUrl = String(input);
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      capturedModel = parsed.model ?? "";
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Bump eval title",
+                  changes: [
+                    {
+                      path: "apps/pocket-chef-api/src/eval-store.ts",
+                      action: "modify",
+                      content: "export const EVAL_TITLE = 'v2';\n",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { gemini: "AIza-test-gemini-pool-key" },
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "stubbed background regression",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      const res = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Bump eval title to v2",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "body",
+            domSnippet: "<h1>Eval</h1>",
+            consoleErrors: [],
+          },
+        }),
+      });
+      assert.equal(res.status, 201);
+      const artifact = (await res.json()) as { provider: string; model: string; mode: string };
+      assert.equal(artifact.provider, "gemini");
+      assert.equal(artifact.model, "gemini-3.8-flash");
+      assert.equal(artifact.mode, "pool");
+      assert.ok(capturedUrl.includes("generativelanguage.googleapis.com"));
+      assert.equal(capturedModel, "gemini-3.8-flash");
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("runs defaultPocketChefBackgroundRegressionRunner after artifact creation and updates testReport.backgroundStatus to passed", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain/pure-helper.ts"),
+      "export function formatStep(step: string): string { return step.trim(); }\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      "export const DASHBOARD_LABEL = 'v1';\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: init domain and eval-store"]);
+
+    const mockFetch = async (): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Update dashboard label to v2",
+                  changes: [
+                    {
+                      path: "apps/pocket-chef-api/src/eval-store.ts",
+                      action: "replace",
+                      search: "export const DASHBOARD_LABEL = 'v1';",
+                      replace: "export const DASHBOARD_LABEL = 'v2';",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    // Uses defaultPocketChefBackgroundRegressionRunner!
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      const submitRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Update dashboard label to v2",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>v1</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(submitRes.status, 202);
+      const queued = (await submitRes.json()) as { jobId: string };
+      const completed = await pollFeedbackJob(baseUrl, queued.jobId);
+      assert.equal(completed.status, "completed");
+      assert.ok(completed.id);
+
+      const bgReport = await waitForBackgroundTestStatus(baseUrl, completed.id);
+      assert.equal(bgReport.backgroundStatus, "passed");
+      assert.ok(bgReport.backgroundSummary && bgReport.backgroundSummary.includes("passed"));
+
+      // Ensure zero ephemeral worktrees remain attached to the test repo
+      const worktreeList = execFileSync("git", ["worktree", "list", "--porcelain"], {
+        cwd: feedbackRepoRoot,
+        encoding: "utf8",
+      });
+      const worktreeEntries = worktreeList
+        .split("\n")
+        .filter((line) => line.startsWith("worktree "));
+      assert.equal(worktreeEntries.length, 1);
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes *.test.ts and *.spec.ts from ADR-007 static purity checks in defaultPocketChefBackgroundRegressionRunner", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain/pure-helper.ts"),
+      "export function formatStep(step: string): string { return step.trim(); }\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain/domain.test.ts"),
+      'import * as fs from "node:fs";\nexport const HAS_FS = Boolean(fs.existsSync);\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/domain/helper.spec.ts"),
+      'export const ENV_FLAG = process.env.TEST_FLAG ?? "off";\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      "export const DASHBOARD_LABEL = 'v1';\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: init domain tests with node:fs and eval-store"]);
+
+    const mockFetch = async (): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Update dashboard label to v3",
+                  changes: [
+                    {
+                      path: "apps/pocket-chef-api/src/eval-store.ts",
+                      action: "replace",
+                      search: "export const DASHBOARD_LABEL = 'v1';",
+                      replace: "export const DASHBOARD_LABEL = 'v3';",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      const submitRes = await fetch(`${baseUrl}/__feedback/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Update dashboard label to v3",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>v1</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(submitRes.status, 202);
+      const queued = (await submitRes.json()) as { jobId: string };
+      const completed = await pollFeedbackJob(baseUrl, queued.jobId);
+      assert.equal(completed.status, "completed");
+      assert.ok(completed.id);
+
+      const bgReport = await waitForBackgroundTestStatus(baseUrl, completed.id);
+      assert.equal(bgReport.backgroundStatus, "passed");
+      assert.ok(bgReport.backgroundSummary && bgReport.backgroundSummary.includes("passed"));
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("supports cookie-backed in-place preview switching on /evals and rejects adversarial artifactIds", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+
+    const baselineEvalStore = [
+      "export class EvalStore {",
+      "  renderDashboardHtml(): string {",
+      "    return `<!doctype html>",
+      "<html lang=\"en\">",
+      "<head><meta charset=\"utf-8\" /><title>Baseline Evals</title></head>",
+      "<body><h1>Pocket Chef Baseline Evals</h1></body>",
+      "</html>`;",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+
+    const candidateEvalStore = baselineEvalStore.replace(
+      "Pocket Chef Baseline Evals",
+      "Pocket Chef Candidate Preview v42",
+    );
+
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      baselineEvalStore,
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: init eval-store dashboard"]);
+
+    const mockFetch = async (): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Switch /evals heading to Candidate Preview v42",
+                  changes: [
+                    {
+                      path: "apps/pocket-chef-api/src/eval-store.ts",
+                      action: "modify",
+                      content: candidateEvalStore,
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "stubbed background regression",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    try {
+      // 1. Before activation, active preview is null and /evals serves baseline
+      const initialActiveRes = await fetch(`${baseUrl}/__feedback/preview/active`);
+      assert.equal(initialActiveRes.status, 200);
+      assert.deepEqual(await initialActiveRes.json(), { activeArtifactId: null });
+
+      const baselineRes = await fetch(`${baseUrl}/evals`);
+      assert.equal(baselineRes.status, 200);
+      assert.equal(baselineRes.headers.get("x-pocket-chef-preview-artifact"), null);
+      const baselineHtml = await baselineRes.text();
+      assert.equal(baselineHtml.includes("Pocket Chef Candidate Preview v42"), false);
+
+      // 2. Create a candidate artifact with a built preview/index.html
+      const submitRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Update evals title to Candidate Preview v42",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>Pocket Chef Baseline Evals</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(submitRes.status, 201);
+      const artifact = (await submitRes.json()) as { id: string };
+      assert.ok(artifact.id);
+
+      // 3. Activate preview -> sets cmp_preview_artifact cookie
+      const activateRes = await fetch(`${baseUrl}/__feedback/preview/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ artifactId: artifact.id }),
+      });
+      assert.equal(activateRes.status, 200);
+      assert.deepEqual(await activateRes.json(), {
+        ok: true,
+        activeArtifactId: artifact.id,
+      });
+      const setCookie = activateRes.headers.get("set-cookie") ?? "";
+      assert.ok(
+        setCookie.includes(`cmp_preview_artifact=${artifact.id}`),
+        `Expected Set-Cookie to include cmp_preview_artifact=${artifact.id}, got: ${setCookie}`,
+      );
+      assert.ok(setCookie.includes("Path=/"));
+      assert.ok(setCookie.includes("SameSite=Lax"));
+
+      const cookieHeader = `cmp_preview_artifact=${artifact.id}`;
+
+      // 4. GET /__feedback/preview/active with cookie returns activeArtifactId
+      const activeRes = await fetch(`${baseUrl}/__feedback/preview/active`, {
+        headers: { Cookie: cookieHeader },
+      });
+      assert.equal(activeRes.status, 200);
+      assert.deepEqual(await activeRes.json(), { activeArtifactId: artifact.id });
+
+      // 5. GET /evals with cookie serves patched candidate HTML with <cmp-feedback> injected
+      const previewEvalsRes = await fetch(`${baseUrl}/evals`, {
+        headers: { Cookie: cookieHeader },
+      });
+      assert.equal(previewEvalsRes.status, 200);
+      assert.equal(previewEvalsRes.headers.get("cache-control"), "no-store");
+      assert.equal(
+        previewEvalsRes.headers.get("x-pocket-chef-preview-artifact"),
+        artifact.id,
+      );
+      const previewHtml = await previewEvalsRes.text();
+      assert.ok(previewHtml.includes("Pocket Chef Candidate Preview v42"));
+      assert.ok(previewHtml.includes('data-preview-top-offset="true"'));
+      assert.ok(previewHtml.includes("padding-top: 68px !important;"));
+      assert.ok(previewHtml.includes("padding-top: 112px !important;"));
+      assert.ok(
+        previewHtml.includes(
+          `<cmp-feedback feature-id="pocket-chef-evals" endpoint="/__feedback/submit" label="Refine Feature" reviewer-artifact="${artifact.id}"></cmp-feedback>`,
+        ),
+      );
+      assert.ok(
+        previewHtml.includes('<script type="module" src="/cmp-feedback-widget.js"></script>'),
+      );
+      assert.equal(previewHtml.match(/<cmp-feedback\b/gi)?.length, 1);
+      // Verify idempotency and top offset injection even when widget tag/script already exist.
+      const reInjected = injectFeedbackWidgetIntoPreviewHtml(previewHtml, artifact.id);
+      assert.equal(reInjected.match(/data-preview-top-offset="true"/gi)?.length, 1);
+      const preTagged =
+        '<!doctype html><html><head></head><body><cmp-feedback></cmp-feedback><script type="module" src="/cmp-feedback-widget.js"></script></body></html>';
+      const preTaggedOut = injectFeedbackWidgetIntoPreviewHtml(preTagged, artifact.id);
+      assert.ok(preTaggedOut.includes('data-preview-top-offset="true"'));
+      assert.ok(preTaggedOut.includes("padding-top: 68px !important;"));
+
+      // 6. POST /__feedback/preview/clear clears cookie, and /evals returns baseline again
+      const clearRes = await fetch(`${baseUrl}/__feedback/preview/clear`, {
+        method: "POST",
+      });
+      assert.equal(clearRes.status, 200);
+      assert.deepEqual(await clearRes.json(), { ok: true, activeArtifactId: null });
+      const clearSetCookie = clearRes.headers.get("set-cookie") ?? "";
+      assert.ok(clearSetCookie.includes("cmp_preview_artifact=;"));
+      assert.ok(clearSetCookie.includes("Max-Age=0"));
+
+      const restoredRes = await fetch(`${baseUrl}/evals`, {
+        headers: { Cookie: "cmp_preview_artifact=" },
+      });
+      assert.equal(restoredRes.status, 200);
+      assert.equal(restoredRes.headers.get("x-pocket-chef-preview-artifact"), null);
+      const restoredHtml = await restoredRes.text();
+      assert.equal(restoredHtml.includes("Pocket Chef Candidate Preview v42"), false);
+
+      // 7. POST /__feedback/reports returns 201 instead of 404
+      const reportRes = await fetch(`${baseUrl}/__feedback/reports`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Layout overlap", context: { featureId: "pocket-chef-evals" } }),
+      });
+      assert.equal(reportRes.status, 201);
+      const reportBody = (await reportRes.json()) as { ok: boolean; id: string };
+      assert.equal(reportBody.ok, true);
+      assert.match(reportBody.id, /^report-[a-f0-9]+$/);
+
+      // 8. Adversarial cases: traversal -> 400, missing -> 400, nonexistent -> 404
+      const traversalRes = await fetch(`${baseUrl}/__feedback/preview/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ artifactId: "../etc/passwd" }),
+      });
+      assert.equal(traversalRes.status, 400);
+
+      const missingIdRes = await fetch(`${baseUrl}/__feedback/preview/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(missingIdRes.status, 400);
+
+      const badJsonRes = await fetch(`${baseUrl}/__feedback/preview/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJsonRes.status, 400);
+
+      const nonexistentRes = await fetch(`${baseUrl}/__feedback/preview/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ artifactId: "art-doesnotexist" }),
+      });
+      assert.equal(nonexistentRes.status, 404);
+
+      const traversalCookieActive = await fetch(`${baseUrl}/__feedback/preview/active`, {
+        headers: { Cookie: "cmp_preview_artifact=../etc/passwd" },
+      });
+      assert.equal(traversalCookieActive.status, 200);
+      assert.deepEqual(await traversalCookieActive.json(), { activeArtifactId: null });
+
+      const traversalCookieEvals = await fetch(`${baseUrl}/evals`, {
+        headers: { Cookie: "cmp_preview_artifact=../etc/passwd" },
+      });
+      assert.equal(traversalCookieEvals.status, 200);
+      assert.equal(traversalCookieEvals.headers.get("x-pocket-chef-preview-artifact"), null);
+    } finally {
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("redirects GET / to /evals preserving query string, serves Guest Mode direct-to-change preview, and supports open-pr dry-run", async () => {
+    const dataDir = makeTempDir();
+    const feedbackRepoRoot = makeTempDir();
+    const feedbackArtifactsDir = path.join(dataDir, "feedback-artifacts");
+
+    const runGit = (args: string[]) =>
+      execFileSync("git", args, { cwd: feedbackRepoRoot, stdio: "pipe" });
+    runGit(["init", "-b", "main"]);
+    runGit(["config", "user.name", "Test User"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    fs.mkdirSync(path.join(feedbackRepoRoot, "apps/pocket-chef-api/src"), {
+      recursive: true,
+    });
+
+    const baselineEvalStore = [
+      "export class EvalStore {",
+      "  renderDashboardHtml(): string {",
+      "    return `<!doctype html>",
+      '<html lang="en">',
+      '<head><meta charset="utf-8" /><title>Baseline Evals</title></head>',
+      "<body><h1>Pocket Chef Baseline Evals</h1></body>",
+      "</html>`;",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+
+    const candidateEvalStore = baselineEvalStore.replace(
+      "Pocket Chef Baseline Evals",
+      "Pocket Chef Guest Preview v99",
+    );
+
+    fs.writeFileSync(
+      path.join(feedbackRepoRoot, "apps/pocket-chef-api/src/eval-store.ts"),
+      baselineEvalStore,
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: init guest eval-store"]);
+
+    const mockFetch = async (): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Upgrade heading to Guest Preview v99",
+                  changes: [
+                    {
+                      path: "apps/pocket-chef-api/src/eval-store.ts",
+                      action: "modify",
+                      content: candidateEvalStore,
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const api = createPocketChefApiServer({
+      dataDir,
+      llmConfig: { providerOverride: "local" },
+      feedbackRepoRoot,
+      feedbackArtifactsDir,
+      feedbackModelRouterOptions: {
+        fetchImpl: mockFetch,
+        poolCredentials: { openai: "sk-test-pool-token" },
+      },
+      feedbackBackgroundTestRunner: async () => ({
+        ok: true,
+        summary: "guest background regression passed",
+      }),
+    });
+    const { baseUrl } = await api.listen(0, "127.0.0.1");
+
+    const savedGithubToken = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+
+    try {
+      // 1. GET / redirects 302 to /evals
+      const rootRedirect = await fetch(`${baseUrl}/`, { redirect: "manual" });
+      assert.equal(rootRedirect.status, 302);
+      assert.equal(rootRedirect.headers.get("location"), "/evals");
+
+      // 2. GET /?guest_preview=art-123 redirects 302 to /evals?guest_preview=art-123
+      const guestRootRedirect = await fetch(`${baseUrl}/?guest_preview=art-123`, {
+        redirect: "manual",
+      });
+      assert.equal(guestRootRedirect.status, 302);
+      assert.equal(
+        guestRootRedirect.headers.get("location"),
+        "/evals?guest_preview=art-123",
+      );
+
+      // 3. Create candidate artifact with a secret-like token in prompt to verify scrubbing
+      const submitRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Update evals title to Guest Preview v99 (avoid leaking sk-secret1234567890abcdef)",
+          context: {
+            featureId: "pocket-chef-evals",
+            route: "/evals",
+            selector: "h1",
+            domSnippet: "<h1>Pocket Chef Baseline Evals</h1>",
+            consoleErrors: [],
+          },
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "pool" },
+        }),
+      });
+      assert.equal(submitRes.status, 201);
+      const artifact = (await submitRes.json()) as { id: string };
+      assert.ok(artifact.id);
+
+      // 4. GET /evals?guest_preview=<validId> sets cookie, serves candidate HTML + Guest Mode Chat Explanation
+      const guestPreviewRes = await fetch(
+        `${baseUrl}/evals?guest_preview=${encodeURIComponent(artifact.id)}`,
+      );
+      assert.equal(guestPreviewRes.status, 200);
+      assert.equal(
+        guestPreviewRes.headers.get("x-pocket-chef-preview-artifact"),
+        artifact.id,
+      );
+      const guestCookie = guestPreviewRes.headers.get("set-cookie") ?? "";
+      assert.ok(guestCookie.includes(`cmp_preview_artifact=${artifact.id}`));
+      assert.ok(guestCookie.includes("Path=/"));
+      assert.ok(guestCookie.includes("SameSite=Lax"));
+
+      const guestHtml = await guestPreviewRes.text();
+      assert.ok(guestHtml.includes("Pocket Chef Guest Preview v99"));
+      assert.ok(guestHtml.includes('data-guest-preview-banner="true"'));
+      assert.ok(guestHtml.includes('data-guest-preview-style="true"'));
+      assert.equal(guestHtml.includes('data-preview-top-offset="true"'), false);
+      assert.ok(guestHtml.includes("padding-top: 68px"));
+      assert.ok(guestHtml.includes("scroll-margin-top: 76px"));
+      assert.equal(guestHtml.includes("Live /evals Preview"), false);
+      assert.equal(guestHtml.includes('data-preview-banner="true"'), false);
+      assert.ok(guestHtml.includes(`Guest Mode — Viewing Proposed Change (<code>${artifact.id}</code>)`));
+      assert.ok(guestHtml.includes("Chat Explanation (What &amp; Why):"));
+      assert.ok(guestHtml.includes("Update evals title to Guest Preview v99"));
+      assert.equal(guestHtml.includes("sk-secret1234567890abcdef"), false);
+      assert.ok(
+        guestHtml.includes(`href="/__feedback/review?id=${encodeURIComponent(artifact.id)}"`),
+      );
+      assert.ok(guestHtml.includes("Review &amp; Send to GitHub PR"));
+      assert.ok(guestHtml.includes("Exit Guest Preview"));
+      assert.ok(
+        guestHtml.includes(
+          `<cmp-feedback feature-id="pocket-chef-evals" endpoint="/__feedback/submit" label="Refine Feature" reviewer-artifact="${artifact.id}"></cmp-feedback>`,
+        ),
+      );
+      assert.ok(
+        guestHtml.includes('<script type="module" src="/cmp-feedback-widget.js"></script>'),
+      );
+
+      // 4b. Standalone sandboxed preview iframe still retains Live /evals Preview strip without Guest Mode wrapper
+      const iframePreviewRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/preview/index.html`,
+      );
+      assert.equal(iframePreviewRes.status, 200);
+      const iframePreviewHtml = await iframePreviewRes.text();
+      assert.ok(iframePreviewHtml.includes("Live /evals Preview"));
+      assert.ok(iframePreviewHtml.includes('data-preview-banner="true"'));
+      assert.equal(iframePreviewHtml.includes('data-guest-preview-banner="true"'), false);
+      assert.equal(iframePreviewHtml.includes('data-guest-preview-style="true"'), false);
+
+      // 5. Invalid or missing ?guest_preview= falls back cleanly to baseline /evals without erroring
+      const invalidGuestRes = await fetch(`${baseUrl}/evals?guest_preview=../etc/passwd`);
+      assert.equal(invalidGuestRes.status, 200);
+      assert.equal(invalidGuestRes.headers.get("x-pocket-chef-preview-artifact"), null);
+      assert.equal(invalidGuestRes.headers.get("set-cookie"), null);
+
+      const missingGuestRes = await fetch(`${baseUrl}/evals?guest_preview=art-doesnotexist`);
+      assert.equal(missingGuestRes.status, 200);
+      assert.equal(missingGuestRes.headers.get("x-pocket-chef-preview-artifact"), null);
+      assert.equal(missingGuestRes.headers.get("set-cookie"), null);
+
+      // 6. POST /__feedback/artifacts/:id/open-pr works in dry-run mode through @cmp/pocket-chef-api
+      const openPrRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/open-pr`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo: "Stefs-Startup/monorepo" }),
+        },
+      );
+      assert.equal(openPrRes.status, 200);
+      const openPrBody = (await openPrRes.json()) as {
+        mode: string;
+        gitPushCommand?: string;
+        prPayload?: { body?: string };
+      };
+      assert.equal(openPrBody.mode, "dry_run");
+      assert.ok(
+        typeof openPrBody.gitPushCommand === "string" &&
+          openPrBody.gitPushCommand.includes("git push"),
+      );
+      assert.ok(
+        typeof openPrBody.prPayload?.body === "string" &&
+          openPrBody.prPayload.body.includes(`guest_preview=${artifact.id}`),
+      );
+
+      // 7. GET /__feedback/artifacts/:id/conversation works through @cmp/pocket-chef-api
+      const convRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/conversation`,
+      );
+      assert.equal(convRes.status, 200);
+      const convBody = (await convRes.json()) as {
+        artifactId: string;
+        turns: Array<{ role: string; text: string }>;
+        updatedAt: string;
+      };
+      assert.equal(convBody.artifactId, artifact.id);
+      assert.ok(Array.isArray(convBody.turns) && convBody.turns.length >= 2);
+      assert.ok(typeof convBody.updatedAt === "string" && convBody.updatedAt.length > 0);
+      assert.equal(JSON.stringify(convBody).includes("sk-secret1234567890abcdef"), false);
+
+      const missingConvRes = await fetch(
+        `${baseUrl}/__feedback/artifacts/art-doesnotexist/conversation`,
+      );
+      assert.equal(missingConvRes.status, 404);
+    } finally {
+      if (savedGithubToken !== undefined) {
+        process.env.GITHUB_TOKEN = savedGithubToken;
+      }
+      await api.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(feedbackRepoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("renders real EvalStore.renderDashboardHtml() with seeded data and handles nested IIFE expressions cleanly in both execution and balanced-brace fallback", () => {
+    const nestedExpr = '${(() => [1,2].map(n => `<span>${n}</span>`).join(""))()}';
+
+    // 1. Balanced-brace scanner & fallback template extractor (no raw .join("") / })()} artifacts)
+    const fallbackSource = [
+      "export class EvalStore {",
+      "  renderDashboardHtml(): string {",
+      "    return `<!doctype html>",
+      '<html lang="en">',
+      "<head><title>Fallback Evals</title></head>",
+      `<body><h1>Fallback Dashboard</h1><div id="nested">${nestedExpr}</div></body>`,
+      "</html>`;",
+      "  }",
+      "}",
+    ].join("\n");
+    const fallbackHtml = renderEvalsDashboardFromSource(fallbackSource, "art-fallback-1");
+    assert.ok(fallbackHtml !== null);
+    assert.ok(fallbackHtml.includes("Fallback Dashboard"));
+    assert.ok(fallbackHtml.includes('<div id="nested">—</div>'));
+    assert.equal(fallbackHtml.includes('.join("")'), false);
+    assert.equal(fallbackHtml.includes("})()}"), false);
+    assert.ok(fallbackHtml.includes('data-preview-banner="true"'));
+
+    // Edge cases for stripTemplateExpressionsBalanced: nested braces, quotes with }, comments with }, escaped \${
+    const edgeInput = [
+      'A:${items.map((x) => { const o = { k: "}" /* } */ }; // }\nreturn `<b>${x.v}</b>`; }).join("")}',
+      "B:\\${literal}",
+      'C:${`nested ${(() => ({ a: 1 }).a)()}`}',
+    ].join("|");
+    assert.equal(stripTemplateExpressionsBalanced(edgeInput, "—"), "A:—|B:\\${literal}|C:—");
+
+    // 2. Real EvalStore.renderDashboardHtml() execution via defaultPocketChefPreviewBuilder
+    const tempWorktree = makeTempDir();
+    const tempPreviewDir = makeTempDir();
+    try {
+      const apiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+      const realSrcDir = path.join(apiDir, "src");
+      const wtApiDir = path.join(tempWorktree, "apps/pocket-chef-api");
+      const wtSrcDir = path.join(wtApiDir, "src");
+      fs.mkdirSync(wtApiDir, { recursive: true });
+      fs.cpSync(realSrcDir, wtSrcDir, {
+        recursive: true,
+        filter: (srcPath) => !/\.(?:test|spec)\.ts$/i.test(path.basename(srcPath)),
+      });
+      fs.copyFileSync(path.join(apiDir, "package.json"), path.join(wtApiDir, "package.json"));
+      fs.copyFileSync(path.join(apiDir, "tsconfig.json"), path.join(wtApiDir, "tsconfig.json"));
+
+      // Patch eval-store.ts inside the temp worktree with the nested IIFE expression
+      const wtEvalStorePath = path.join(wtSrcDir, "eval-store.ts");
+      const origEvalStore = fs.readFileSync(wtEvalStorePath, "utf8");
+      assert.ok(origEvalStore.includes("<h2>Recent Scrubbed Notes</h2>"));
+      const patchedEvalStore = origEvalStore.replace(
+        "<h2>Recent Scrubbed Notes</h2>",
+        `<div id="iife-real">${nestedExpr}</div>\n  <h2>Recent Scrubbed Notes</h2>`,
+      );
+      fs.writeFileSync(wtEvalStorePath, patchedEvalStore, "utf8");
+
+      const entriesBefore = fs.readdirSync(wtApiDir).sort();
+
+      defaultPocketChefPreviewBuilder({
+        artifactId: "art-real-eval-1",
+        worktreeDir: tempWorktree,
+        previewDir: tempPreviewDir,
+        manifest: {
+          featureId: "pocket-chef-evals",
+          name: "Pocket Chef Eval & Calibration Dashboard",
+          allowedGlobs: ["apps/pocket-chef-api/src/eval-store.ts"],
+        },
+        touchedFiles: ["apps/pocket-chef-api/src/eval-store.ts"],
+        patchDiff: "",
+        prompt: "Add nested IIFE sample badge",
+      });
+
+      const entriesAfter = fs.readdirSync(wtApiDir).sort();
+      assert.deepEqual(entriesAfter, entriesBefore);
+      assert.equal(fs.existsSync(path.join(tempWorktree, "node_modules")), false);
+      assert.equal(fs.existsSync(path.join(wtApiDir, "node_modules")), false);
+
+      const previewHtml = fs.readFileSync(path.join(tempPreviewDir, "index.html"), "utf8");
+      assert.ok(
+        previewHtml.includes('<div id="iife-real"><span>1</span><span>2</span></div>'),
+        "Expected real EvalStore execution to evaluate nested IIFE expression",
+      );
+      assert.equal(previewHtml.includes('.join("")'), false);
+      assert.equal(previewHtml.includes("})()}"), false);
+      assert.equal(previewHtml.includes("<cmp-feedback"), false);
+      assert.equal(previewHtml.includes("cmp-feedback-widget.js"), false);
+      assert.ok(previewHtml.includes('data-preview-banner="true"'));
+      // Verify realistic seeded sample data rendered (12 up + 2 coach = 14 total, 86% approval, 1 allergen block)
+      assert.ok(previewHtml.includes('<div class="label">Total Feedback</div><div class="value">14</div>'));
+      assert.ok(previewHtml.includes('<div class="label">Approval Rate</div><div class="value">86%</div>'));
+      assert.ok(previewHtml.includes("Allergen firewall blocks: <strong>1</strong>"));
+      assert.ok(previewHtml.includes("Clear, concise weeknight steps."));
+      assert.ok(previewHtml.includes("Give exact salt and oil ratios earlier."));
+      assert.ok(previewHtml.includes("graduation_accepted"));
+    } finally {
+      fs.rmSync(tempWorktree, { recursive: true, force: true });
+      fs.rmSync(tempPreviewDir, { recursive: true, force: true });
     }
   });
 });

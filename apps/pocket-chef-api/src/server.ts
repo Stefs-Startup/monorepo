@@ -6,6 +6,12 @@
 import { randomUUID } from "node:crypto";
 import * as http from "node:http";
 import { pathToFileURL } from "node:url";
+import type {
+  BackgroundTestRunner,
+  ModelRouterOptions,
+  PreviewBuilder,
+  WorktreeVerifier,
+} from "@cmp/exp-feedback-runtime";
 import {
   createTraceContext,
   parseTraceparent,
@@ -36,6 +42,11 @@ import {
   scrubEvalText,
 } from "./eval-store.js";
 import {
+  createPocketChefFeedbackController,
+  getFeedbackCredentialsContext,
+  tryServeFeedbackWidget,
+} from "./feedback.js";
+import {
   generateLlmTurnFrames,
   resolveActiveProvider,
   resolveLlmConfigFromEnv,
@@ -64,6 +75,12 @@ export interface PocketChefServerOptions {
   readonly maxConcurrentStreams?: number;
   readonly rateLimitPerMinute?: number;
   readonly keepaliveIntervalMs?: number;
+  readonly feedbackRepoRoot?: string;
+  readonly feedbackArtifactsDir?: string;
+  readonly feedbackModelRouterOptions?: ModelRouterOptions;
+  readonly feedbackPreviewBuilder?: PreviewBuilder;
+  readonly feedbackVerifyWorktree?: WorktreeVerifier;
+  readonly feedbackBackgroundTestRunner?: BackgroundTestRunner;
 }
 
 class BodyTooLargeError extends Error {
@@ -137,6 +154,22 @@ function extractBubbleSummaryFromFrames(frames: readonly A2UiServerEnvelope[]): 
   return "";
 }
 
+function mapJobErrorCodeToHttpStatus(errorCode?: string): number {
+  switch (errorCode) {
+    case "missing_credentials":
+      return 401;
+    case "model_timeout":
+      return 504;
+    case "fence_violation":
+    case "verification_failed":
+      return 422;
+    case "model_error":
+      return 502;
+    default:
+      return 500;
+  }
+}
+
 export function createPocketChefApiServer(options?: PocketChefServerOptions): {
   server: http.Server;
   store: EvalStore;
@@ -150,7 +183,28 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
       ? options.dataDir
       : process.env.POCKET_CHEF_DATA_DIR ?? ".pocket-chef-data";
 
-  const store = new EvalStore({ dataDir });
+  const store = new EvalStore({
+    dataDir,
+    getFeedbackCredentialsContext: () =>
+      getFeedbackCredentialsContext(options?.feedbackModelRouterOptions?.poolCredentials),
+  });
+  const feedbackRepoRoot =
+    options?.feedbackRepoRoot ??
+    (process.env.POCKET_CHEF_FEEDBACK_REPO_ROOT?.trim() || undefined);
+  const feedbackArtifactsDir =
+    options?.feedbackArtifactsDir ??
+    (process.env.POCKET_CHEF_FEEDBACK_ARTIFACTS_DIR?.trim() || undefined);
+  const feedbackController = createPocketChefFeedbackController({
+    repoRoot: feedbackRepoRoot,
+    artifactsDir: feedbackArtifactsDir,
+    modelRouterOptions: options?.feedbackModelRouterOptions,
+    previewBuilder: options?.feedbackPreviewBuilder,
+    verifyWorktree: options?.feedbackVerifyWorktree,
+    backgroundTestRunner: options?.feedbackBackgroundTestRunner,
+    getFeedbackLoopSummary: () => store.getFeedbackLoopSummary(),
+  });
+  const feedbackHandler = feedbackController.handleRequest;
+  const recordedTerminalFeedbackJobs = new Set<string>();
   const llmConfig = resolveLlmConfigFromEnv(options?.llmConfig);
   const maxConcurrentStreams =
     options?.maxConcurrentStreams ?? DEFAULT_MAX_CONCURRENT_STREAMS;
@@ -716,6 +770,194 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
     store.scrubRequestHeaders(req.headers);
 
     try {
+      if (tryServeFeedbackWidget(method, pathname, res)) {
+        store.recordRequestMetric({
+          route: "/cmp-feedback-widget.js",
+          method,
+          statusCode: 200,
+          durationMs: Date.now() - reqStart,
+          traceId: trace.traceId,
+        });
+        return;
+      }
+
+      if (pathname === "/__feedback" || pathname.startsWith("/__feedback/")) {
+        const isSyncSubmitRoute = method === "POST" && pathname === "/__feedback/submit";
+        const isAsyncJobsRoute = method === "POST" && pathname === "/__feedback/jobs";
+        const jobPollMatch =
+          method === "GET" ? /^\/__feedback\/jobs\/([^/]+)$/.exec(pathname) : null;
+        const acceptMatch =
+          method === "POST"
+            ? /^\/__feedback\/artifacts\/([^/]+)\/accept$/.exec(pathname)
+            : null;
+        const rejectMatch =
+          method === "POST"
+            ? /^\/__feedback\/artifacts\/([^/]+)\/reject$/.exec(pathname)
+            : null;
+
+        let capturedBody = "";
+        let capturedError: string | undefined;
+        if (isSyncSubmitRoute || isAsyncJobsRoute || jobPollMatch) {
+          const origEnd = res.end.bind(res);
+          res.end = ((chunk?: unknown, ...rest: unknown[]) => {
+            if (chunk !== undefined && chunk !== null) {
+              const raw =
+                typeof chunk === "string"
+                  ? chunk
+                  : Buffer.isBuffer(chunk)
+                    ? chunk.toString("utf8")
+                    : "";
+              if (raw) {
+                capturedBody = raw;
+                if (res.statusCode >= 400) {
+                  try {
+                    const parsed = JSON.parse(raw) as { error?: unknown };
+                    if (typeof parsed.error === "string") {
+                      capturedError = parsed.error;
+                    }
+                  } catch {
+                    capturedError = raw.slice(0, 300);
+                  }
+                }
+              }
+            }
+            return (origEnd as (...args: unknown[]) => http.ServerResponse)(chunk, ...rest);
+          }) as typeof res.end;
+        }
+
+        try {
+          await feedbackHandler(req, res);
+        } catch (err) {
+          if (isSyncSubmitRoute || isAsyncJobsRoute) {
+            store.recordFeedbackLoopEvent({
+              kind: "submit_failure",
+              statusCode: 500,
+              errorMessage: err instanceof Error ? err.message : String(err),
+              route: pathname,
+            });
+          }
+          throw err;
+        }
+
+        if (isSyncSubmitRoute) {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            store.recordFeedbackLoopEvent({
+              kind: "submit_success",
+              statusCode: res.statusCode,
+              route: pathname,
+            });
+          } else {
+            store.recordFeedbackLoopEvent({
+              kind: "submit_failure",
+              statusCode: res.statusCode,
+              errorMessage: capturedError ?? `HTTP ${res.statusCode}`,
+              route: pathname,
+            });
+          }
+        } else if (isAsyncJobsRoute) {
+          if (res.statusCode === 202) {
+            // Async job queued; terminal success/failure is recorded on GET /__feedback/jobs/:id
+          } else if (res.statusCode >= 200 && res.statusCode < 300) {
+            store.recordFeedbackLoopEvent({
+              kind: "submit_success",
+              statusCode: res.statusCode,
+              route: pathname,
+            });
+          } else {
+            store.recordFeedbackLoopEvent({
+              kind: "submit_failure",
+              statusCode: res.statusCode,
+              errorMessage: capturedError ?? `HTTP ${res.statusCode}`,
+              route: pathname,
+            });
+          }
+        } else if (jobPollMatch && res.statusCode === 200 && capturedBody) {
+          try {
+            const parsed = JSON.parse(capturedBody) as {
+              jobId?: unknown;
+              status?: unknown;
+              id?: unknown;
+              error?: unknown;
+              errorCode?: unknown;
+            };
+            const jobId =
+              typeof parsed.jobId === "string" && parsed.jobId.length > 0
+                ? parsed.jobId
+                : jobPollMatch[1]!;
+            if (
+              (parsed.status === "completed" || parsed.status === "failed") &&
+              !recordedTerminalFeedbackJobs.has(jobId)
+            ) {
+              recordedTerminalFeedbackJobs.add(jobId);
+              if (recordedTerminalFeedbackJobs.size > 200) {
+                const oldest = recordedTerminalFeedbackJobs.values().next().value;
+                if (oldest !== undefined) {
+                  recordedTerminalFeedbackJobs.delete(oldest);
+                }
+              }
+              if (parsed.status === "completed") {
+                store.recordFeedbackLoopEvent({
+                  kind: "submit_success",
+                  statusCode: 201,
+                  route: "/__feedback/jobs",
+                  ...(typeof parsed.id === "string" ? { artifactId: parsed.id } : {}),
+                });
+              } else {
+                const mappedStatus = mapJobErrorCodeToHttpStatus(
+                  typeof parsed.errorCode === "string" ? parsed.errorCode : undefined,
+                );
+                store.recordFeedbackLoopEvent({
+                  kind: "submit_failure",
+                  statusCode: mappedStatus,
+                  errorMessage:
+                    typeof parsed.error === "string"
+                      ? parsed.error
+                      : `Feedback job failed (${String(parsed.errorCode ?? "unknown")})`,
+                  route: "/__feedback/jobs",
+                });
+              }
+            }
+          } catch {
+            // Ignore malformed poll payload
+          }
+        } else if (acceptMatch && res.statusCode >= 200 && res.statusCode < 300) {
+          let artifactId = acceptMatch[1]!;
+          try {
+            artifactId = decodeURIComponent(artifactId);
+          } catch {
+            // Keep raw segment if malformed
+          }
+          store.recordFeedbackLoopEvent({
+            kind: "artifact_accepted",
+            statusCode: res.statusCode,
+            route: pathname,
+            artifactId,
+          });
+        } else if (rejectMatch && res.statusCode >= 200 && res.statusCode < 300) {
+          let artifactId = rejectMatch[1]!;
+          try {
+            artifactId = decodeURIComponent(artifactId);
+          } catch {
+            // Keep raw segment if malformed
+          }
+          store.recordFeedbackLoopEvent({
+            kind: "artifact_rejected",
+            statusCode: res.statusCode,
+            route: pathname,
+            artifactId,
+          });
+        }
+
+        store.recordRequestMetric({
+          route: pathname,
+          method,
+          statusCode: res.statusCode,
+          durationMs: Date.now() - reqStart,
+          traceId: trace.traceId,
+        });
+        return;
+      }
+
       if (method === "GET" && pathname === "/health") {
         const summary = store.getSummary();
         const provider = resolveActiveProvider(llmConfig);
@@ -737,6 +979,7 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
             signals: Object.values(summary.signalCounts).reduce((a, b) => a + b, 0),
             allergenBlocks: summary.allergenBlocks,
           },
+          feedbackLoop: summary.feedbackLoop,
           uptimeMs: Date.now() - startTime,
         };
         sendJson(res, 200, body, { traceparent: trace.traceparent });
@@ -951,14 +1194,47 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
         return;
       }
 
-      if (method === "GET" && pathname === "/evals") {
-        const html = store.renderDashboardHtml();
-        res.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8",
+      if (method === "GET" && pathname === "/") {
+        const location = `/evals${url.search}`;
+        res.writeHead(302, {
+          Location: location,
           "Cache-Control": "no-store",
           traceparent: trace.traceparent,
         });
-        res.end(html);
+        res.end();
+        store.recordRequestMetric({
+          route: "/",
+          method,
+          statusCode: 302,
+          durationMs: Date.now() - reqStart,
+          traceId: trace.traceId,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/evals") {
+        const activePreview = feedbackController.resolveActivePreviewHtml(req);
+        if (activePreview) {
+          const headers: http.OutgoingHttpHeaders = {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Pocket-Chef-Preview-Artifact": activePreview.artifactId,
+            traceparent: trace.traceparent,
+          };
+          if (activePreview.setCookieHeader) {
+            headers["Set-Cookie"] = activePreview.setCookieHeader;
+          }
+          res.writeHead(200, headers);
+          res.end(activePreview.html);
+        } else {
+          const html = store.renderDashboardHtml();
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            traceparent: trace.traceparent,
+          });
+          res.end(html);
+        }
         store.recordRequestMetric({
           route: "/evals",
           method,

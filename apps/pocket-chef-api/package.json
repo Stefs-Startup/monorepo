@@ -16,6 +16,9 @@
     "clean": "rimraf dist tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo"
   },
   "dependencies": {
+    "@cmp/exp-feedback-core": "workspace:*",
+    "@cmp/exp-feedback-runtime": "workspace:*",
+    "@cmp/exp-feedback-widget": "workspace:*",
     "@cmp/observability": "workspace:*"
   },
   "devDependencies": {
