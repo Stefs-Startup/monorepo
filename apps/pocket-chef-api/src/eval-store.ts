@@ -1050,6 +1050,33 @@ export class EvalStore {
     <div class="loop-stats">Attempts: <strong>${fl.totalAttempts}</strong> · Succeeded: <strong>${fl.succeeded}</strong> · Failed: <strong>${fl.failed}</strong> (Auth: ${fl.authFailures}, Timeouts: ${fl.timeouts}, Verify: ${fl.fenceOrCompileFailures}) · Accepted: <strong>${fl.accepted}</strong> · Rejected: <strong>${fl.rejected}</strong></div>
   </section>`;
 
+    const approvalPercent = Math.round(summary.approvalRate * 100);
+    const graduationPercent = Math.round(summary.graduationAcceptanceRate * 100);
+    const thumbsUpCount = summary.thumbsUp;
+    const thumbsDownCount = summary.thumbsDown;
+    const upPct = summary.totalFeedback > 0 ? Math.round((thumbsUpCount / summary.totalFeedback) * 100) : 50;
+    const downPct = summary.totalFeedback > 0 ? 100 - upPct : 50;
+
+    // Visual chart bars for reason tags
+    const maxReasonCount = Math.max(...Object.values(summary.reasonTagCounts), 1);
+    const tagChartRows = Object.entries(summary.reasonTagCounts).map(([tag, count]) => {
+      const barWidth = Math.round((count / maxReasonCount) * 100);
+      return `<div class="chart-row">
+        <div class="chart-label"><code>${escapeHtml(tag)}</code> <span class="chart-val">(${count})</span></div>
+        <div class="chart-track"><div class="chart-fill fill-blue" style="width: ${barWidth}%;"></div></div>
+      </div>`;
+    }).join("");
+
+    // Visual chart bars for implicit signals
+    const maxSignalCount = Math.max(...Object.values(summary.signalCounts), 1);
+    const signalChartRows = Object.entries(summary.signalCounts).map(([sig, count]) => {
+      const barWidth = Math.round((count / maxSignalCount) * 100);
+      return `<div class="chart-row">
+        <div class="chart-label"><code>${escapeHtml(sig)}</code> <span class="chart-val">(${count})</span></div>
+        <div class="chart-track"><div class="chart-fill fill-emerald" style="width: ${barWidth}%;"></div></div>
+      </div>`;
+    }).join("");
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1058,11 +1085,27 @@ export class EvalStore {
   <title>Pocket Chef — Zero-PII Eval &amp; Calibration Dashboard</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; background: #FFFFFF; color: #111827; line-height: 1.5; }
-    h1, h2 { color: #0F172A; }
+    h1, h2, h3 { color: #0F172A; }
+    .description-callout { background: #F8FAFC; border-left: 4px solid #3B82F6; padding: 0.85rem 1.15rem; border-radius: 0 8px 8px 0; margin: 1rem 0 1.5rem 0; font-size: 0.95rem; color: #334155; line-height: 1.55; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-    .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; }
+    .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; position: relative; }
+    .card p.card-desc { font-size: 0.8rem; color: #64748B; margin-top: 0.35rem; line-height: 1.35; }
     .label { font-size: 0.85rem; color: #334155; font-weight: 600; }
     .value { font-size: 1.5rem; font-weight: 700; color: #0F172A; margin-top: 0.25rem; }
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem; margin: 1.5rem 0; }
+    .chart-panel { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    .chart-row { margin-bottom: 0.75rem; }
+    .chart-label { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.25rem; color: #334155; }
+    .chart-val { font-weight: 600; color: #0F172A; }
+    .chart-track { background: #F1F5F9; border-radius: 999px; height: 10px; width: 100%; overflow: hidden; }
+    .chart-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+    .fill-blue { background: #3B82F6; }
+    .fill-emerald { background: #10B981; }
+    .fill-amber { background: #F59E0B; }
+    .sentiment-bar { display: flex; height: 18px; border-radius: 999px; overflow: hidden; background: #E2E8F0; margin: 0.5rem 0; }
+    .sentiment-up { background: #10B981; transition: width 0.3s; }
+    .sentiment-down { background: #EF4444; transition: width 0.3s; }
+    .sentiment-legend { display: flex; justify-content: space-between; font-size: 0.8rem; color: #475569; font-weight: 500; }
     .loop-banner { border-radius: 8px; padding: 1rem 1.25rem; margin: 1.25rem 0; border: 1px solid #CBD5E1; }
     .loop-broken { background: #FEF2F2; border-color: #DC2626; color: #7F1D1D; }
     .loop-degraded { background: #FFFBEB; border-color: #D97706; color: #78350F; }
@@ -1080,6 +1123,10 @@ export class EvalStore {
 </head>
 <body data-feature-id="pocket-chef-evals">
   <h1>Pocket Chef v0.3.0 — Zero-PII Eval &amp; Calibration Loop</h1>
+  <div class="description-callout">
+    <strong>What is this dashboard?</strong> This console monitors real-time chef agent evaluations, user feedback, implicit interaction signals, and automatic policy adjustments without persisting any personally identifiable information (Zero-PII). Red-line metrics continuously calibrate coaching directives to ensure safe, helpful culinary guidance.
+  </div>
+
   <p>Policy revision: <strong>${summary.policyRevision}</strong> · Active traces: <strong>${summary.totalTraces}</strong> · Allergen firewall blocks: <strong>${summary.allergenBlocks}</strong></p>
   <p>
     Exports (Zero-PII scrubbed):
@@ -1093,13 +1140,58 @@ export class EvalStore {
   ${feedbackLoopBanner}
 
   <div class="grid">
-    <div class="card"><div class="label">Total Feedback</div><div class="value">${summary.totalFeedback}</div></div>
-    <div class="card"><div class="label">Approval Rate</div><div class="value">${Math.round(summary.approvalRate * 100)}%</div></div>
-    <div class="card"><div class="label">Graduation Acceptance</div><div class="value">${Math.round(summary.graduationAcceptanceRate * 100)}%</div></div>
-    <div class="card"><div class="label">p95 Latency</div><div class="value">${summary.sloWindow.p95LatencyMs} ms</div></div>
+    <div class="card">
+      <div class="label">Total Feedback</div>
+      <div class="value">${summary.totalFeedback}</div>
+      <p class="card-desc">Explicit ratings submitted by home cooks during cooking sessions.</p>
+    </div>
+    <div class="card">
+      <div class="label">Approval Rate</div>
+      <div class="value">${approvalPercent}%</div>
+      <p class="card-desc">Percentage of thumbs-up responses versus negative feedback.</p>
+    </div>
+    <div class="card">
+      <div class="label">Graduation Acceptance</div>
+      <div class="value">${graduationPercent}%</div>
+      <p class="card-desc">Rate at which users accept progression to independent execution.</p>
+    </div>
+    <div class="card">
+      <div class="label">p95 Latency</div>
+      <div class="value">${summary.sloWindow.p95LatencyMs} ms</div>
+      <p class="card-desc">95th-percentile response time target within the current SLO window.</p>
+    </div>
+  </div>
+
+  <section class="chart-panel" style="margin-bottom: 1.5rem;">
+    <h3>Feedback Sentiment Distribution</h3>
+    <p style="font-size: 0.88rem; color: #64748B; margin-bottom: 0.75rem;">
+      Visual split between positive (${thumbsUpCount}) and negative (${thumbsDownCount}) user ratings across active sessions.
+    </p>
+    <div class="sentiment-bar" role="progressbar" aria-valuenow="${approvalPercent}" aria-valuemin="0" aria-valuemax="100">
+      <div class="sentiment-up" style="width: ${upPct}%;" title="Thumbs Up: ${thumbsUpCount} (${upPct}%)"></div>
+      <div class="sentiment-down" style="width: ${downPct}%;" title="Thumbs Down: ${thumbsDownCount} (${downPct}%)"></div>
+    </div>
+    <div class="sentiment-legend">
+      <span>👍 Thumbs Up: ${thumbsUpCount} (${summary.totalFeedback > 0 ? upPct : 0}%)</span>
+      <span>👎 Thumbs Down: ${thumbsDownCount} (${summary.totalFeedback > 0 ? downPct : 0}%)</span>
+    </div>
+  </section>
+
+  <div class="charts-grid">
+    <div class="chart-panel">
+      <h3>Feedback Breakdown Chart</h3>
+      <p style="font-size: 0.85rem; color: #64748B; margin-bottom: 1rem;">Distribution of explicit tags categorized during cook evaluations.</p>
+      ${tagChartRows || "<p style='color:#64748B; font-size: 0.9rem;'>No feedback tags collected yet.</p>"}
+    </div>
+    <div class="chart-panel">
+      <h3>Implicit Signals Chart</h3>
+      <p style="font-size: 0.85rem; color: #64748B; margin-bottom: 1rem;">Telemetry events such as step confirmations, skips, and tool requests.</p>
+      ${signalChartRows || "<p style='color:#64748B; font-size: 0.9rem;'>No implicit signals recorded yet.</p>"}
+    </div>
   </div>
 
   <h2>Active &lt;eval_loop_calibration&gt; Directives</h2>
+  <p style="font-size: 0.9rem; color: #64748B;">Dynamic operational policies injected into model turn prompts to correct detected drift:</p>
   <ul>${directiveRows}</ul>
 
   <h2>Reason Tag Breakdown</h2>
@@ -1109,6 +1201,7 @@ export class EvalStore {
   <table><thead><tr><th>Signal</th><th>Count</th></tr></thead><tbody>${signalRows || "<tr><td colspan=\"2\">No signals recorded yet</td></tr>"}</tbody></table>
 
   <h2>Recent Scrubbed Notes</h2>
+  <p style="font-size: 0.9rem; color: #64748B;">User comments sanitized of personal identifying information, names, locations, and sensitive data.</p>
   <ul>${recentNotes || "<li>No comments recorded yet</li>"}</ul>
 
   <cmp-feedback
