@@ -12,16 +12,23 @@ apps, shared packages, infrastructure, and documentation in this Company of One.
 ```
 /
 ├── apps/                  Deployable units & reference applications
-│   ├── web/               Product showcase web app (@cmp/web)
+│   ├── geotimer/          Location-based countdown timers with Google Tasks sync (Android; Gradle)
+│   ├── gov-org-chart/     Government org chart & tenure tracker (React 19, Vite, Node 22 BFF; parked)
+│   ├── pocket-chef/       Open-ended culinary companion (Android Jetpack Compose; Gradle)
+│   ├── pocket-chef-api/   Pocket Chef remote SSE personal culinary coach API (@cmp/pocket-chef-api)
 │   ├── pulse/             Polyglot reference architecture (Kotlin/KMP, Spring Boot 4, Angular 21; Gradle/npm)
+│   ├── web/               Product showcase web app (@cmp/web)
 │   └── ytm-menubar/       macOS menu bar YouTube Music player (SwiftPM; parked EXP-004)
 ├── packages/              Shared libraries & tooling consumed across apps
-│   ├── factory/           Agentic Software Factory CLI & generators (@cmp/factory)
-│   ├── utils/             Shared functional primitives: WCAG 2.2 AA, Zero-PII, scarcity (@cmp/utils)
 │   ├── config/            Shared TypeScript, ESLint, and Prettier presets (@cmp/config)
+│   ├── exp-feedback-core/ Core contracts, path fence & secret scrubber (@cmp/exp-feedback-core; EXP-006)
+│   ├── exp-feedback-runtime/ Out-of-SCM runtime artifact engine & worktree runner (@cmp/exp-feedback-runtime; EXP-006)
+│   ├── exp-feedback-widget/ Zero-framework Custom Element feedback widget (@cmp/exp-feedback-widget; EXP-006)
+│   ├── factory/           Agentic Software Factory CLI & generators (@cmp/factory)
 │   ├── flags/             Zero-PII feature flags & experimentation engine (@cmp/flags)
 │   ├── google-auth/       Reusable Google OAuth, Tasks client & fakes (@cmp/google-auth)
-│   └── observability/     Zero-PII structured logging, RED metrics & SLOs (@cmp/observability)
+│   ├── observability/     Zero-PII structured logging, RED metrics & SLOs (@cmp/observability)
+│   └── utils/             Shared functional primitives: WCAG 2.2 AA, Zero-PII, scarcity (@cmp/utils)
 ├── tools/                 Internal developer & CI tooling (pnpm workspace)
 │   └── blast-radius/      Deterministic dependency blast-radius & AST CLI (@cmp/blast-radius)
 ├── renovate/              Self-hosted Renovate OSS config & OpenRewrite migration setup
@@ -38,15 +45,22 @@ apps, shared packages, infrastructure, and documentation in this Company of One.
 
 | Project | Package / Build | Stack | State | Notes |
 | :--- | :--- | :--- | :--- | :--- |
+| [`apps/geotimer`](./apps/geotimer/README.md) | Gradle (`build.gradle.kts`, `:app`; excluded from `pnpm-workspace.yaml`) | Kotlin / Jetpack Compose / Material 3 (Android SDK 35) | **Active** | Location-only countdown timers with native Google Play Services geofencing, AlarmManager alerts, and two-way Google Tasks sync. |
+| [`apps/gov-org-chart`](./apps/gov-org-chart/README.md) | `@cmp/gov-org-chart` (Vite, Dockerfile) | React 19, Vite, Node 22 BFF (`node:http`, `node:sqlite`) | **Parked** | Country-agnostic government org chart, tenure tracker, and legislation explorer with zero-runtime-dependency Node 22 BFF; actively reused as host proof for `EXP-006`. |
+| [`apps/pocket-chef`](./apps/pocket-chef/README.md) | Gradle (`:app`; excluded from `pnpm-workspace.yaml`) | Kotlin / Jetpack Compose / Material 3 (Android SDK 35) | **Active** | Personal culinary coach Android app with Day-1 zero-prefill relationship UI, OkHttp A2UI v1.0 SSE streaming, local fallback, and 8-allergen firewall. |
+| [`apps/pocket-chef-api`](./apps/pocket-chef-api/README.md) | `@cmp/pocket-chef-api` | TypeScript / Node.js | **Active** | Remote personal culinary coach SSE API with multi-provider LLM streaming, deterministic fallback, strict A2UI v1.0 wire validation, 8-allergen firewall, and Zero-PII eval collector. |
 | [`apps/pulse`](./apps/pulse/README.md) | Gradle / npm (excluded from `pnpm-workspace.yaml`) | KMP + Compose Multiplatform (`app/`, `kmp/`), Angular 21 (`web/`), Spring Boot 4 / Java 21 (`backend/`) | **Active (Reference Architecture)** | Primary KMP/Compose architecture (`app/`, `kmp/`); Angular 21 + Spring Boot 4 preserved as experimental reference with OpenAPI 3.1 contract bridge (`contracts/`) and reusable `google-auth/` module. |
 | [`apps/web`](./apps/web/README.md) | `@cmp/web` | TypeScript | **Template / Baseline** | Minimal TypeScript web slice consuming `@cmp/utils` (health check and WCAG 2.2 AA contrast checks). |
 | [`apps/ytm-menubar`](./apps/ytm-menubar/README.md) | SwiftPM (`Package.swift`) | Swift (macOS `MenuBarExtra`, Chrome CDP) | **Parked (`EXP-004`)** | Builds and passes tests; parked due to observed Google sign-in persistence issues. |
-| [`packages/factory`](./packages/factory/README.md) | `@cmp/factory` | TypeScript / Node.js | **Active (Internal Tooling)** | Agentic Software Factory CLI (`gen:app`, `gen:slice`, `verify:slice`, `scorecard`, `plan:critic`, `pr-guard`, `agent-ready-spec`, `codemod:loop`). |
-| [`packages/utils`](./packages/utils/README.md) | `@cmp/utils` | TypeScript | **Active (Shared Library)** | Pure functional primitives for WCAG 2.2 AA contrast, Zero-PII telemetry scrubbing, and scarcity guards. |
 | [`packages/config`](./packages/config/README.md) | `@cmp/config` | TypeScript / ESLint / Prettier presets (`tsconfig.*.json`, `eslint.config.mjs`, `prettier.config.mjs`) | **Active (Shared Config)** | Shared TypeScript, ESLint, and Prettier presets adopted across workspace packages and `apps/pulse/web`. |
+| [`packages/exp-feedback-core`](./packages/exp-feedback-core/) | `@cmp/exp-feedback-core` | TypeScript | **Active (`EXP-006`)** | Browser- and Node-safe core contracts, path-fence validator (`allowedGlobs`), and secret scrubber for `EXP-006`. |
+| [`packages/exp-feedback-runtime`](./packages/exp-feedback-runtime/) | `@cmp/exp-feedback-runtime` | TypeScript / Node.js | **Active (`EXP-006`)** | Node 20 out-of-SCM runtime artifact engine, raw fetch model router, detached git worktree runner, and sandboxed triage UI for `EXP-006`. |
+| [`packages/exp-feedback-widget`](./packages/exp-feedback-widget/) | `@cmp/exp-feedback-widget` | TypeScript | **Active (`EXP-006`)** | Zero-framework Custom Element + Shadow DOM in-app feedback widget (<= 25 KB gzipped) capturing scrubbed DOM and console context for `EXP-006`. |
+| [`packages/factory`](./packages/factory/README.md) | `@cmp/factory` | TypeScript / Node.js | **Active (Internal Tooling)** | Agentic Software Factory CLI (`gen:app`, `gen:slice`, `verify:slice`, `scorecard`, `plan:critic`, `pr-guard`, `agent-ready-spec`, `codemod:loop`). |
 | [`packages/flags`](./packages/flags/README.md) | `@cmp/flags` | TypeScript | **Active (Shared Library)** | Zero-PII feature flags and deterministic experimentation engine with kill switches, percentage rollouts, and `@cmp/observability` hooks. |
 | [`packages/google-auth`](./packages/google-auth/README.md) | `@cmp/google-auth` | TypeScript | **Active (Shared Library)** | Reusable Google OAuth session, Zero-PII diagnostics, Google Tasks REST API client, and deterministic fake providers. |
 | [`packages/observability`](./packages/observability/README.md) | `@cmp/observability` | TypeScript | **Active (Shared Library)** | Zero-PII structured logging, W3C `traceparent` propagation, RED metrics, and SLO error-budget primitives (`RFC-0004`). |
+| [`packages/utils`](./packages/utils/README.md) | `@cmp/utils` | TypeScript | **Active (Shared Library)** | Pure functional primitives for WCAG 2.2 AA contrast, Zero-PII telemetry scrubbing, and scarcity guards. |
 | [`tools/blast-radius`](./tools/blast-radius/README.md) | `@cmp/blast-radius` | TypeScript (`java-parser`, `ts-morph`) | **Active (Internal CI Tooling)** | Deterministic dependency blast-radius and critical-path AST CLI across Gradle, Maven, npm, and pnpm. |
 
 ---
