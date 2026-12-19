@@ -100,6 +100,62 @@ export interface EvalIngestResult {
   readonly activePolicy: AgentBehaviorPolicy;
 }
 
+export type FeedbackLoopHealthStatus = "healthy" | "degraded" | "broken";
+
+export type FeedbackLoopEventKind =
+  | "submit_success"
+  | "submit_failure"
+  | "artifact_accepted"
+  | "artifact_rejected";
+
+export interface FeedbackLoopEventInput {
+  readonly kind: FeedbackLoopEventKind;
+  readonly statusCode?: number;
+  readonly errorMessage?: string;
+  readonly route?: string;
+  readonly artifactId?: string;
+  readonly timestampIso?: string;
+}
+
+export interface StoredFeedbackLoopEvent {
+  readonly recordType: "feedback_loop";
+  readonly kind: FeedbackLoopEventKind;
+  readonly signalName: string;
+  readonly statusCode?: number;
+  readonly errorMessage?: string;
+  readonly route?: string;
+  readonly artifactId?: string;
+  readonly timestampIso: string;
+}
+
+export interface FeedbackLoopCredentialsContext {
+  readonly defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  readonly missingDefaultKey: boolean;
+  readonly configuredProviders: {
+    readonly gemini: boolean;
+    readonly openai: boolean;
+    readonly anthropic: boolean;
+  };
+}
+
+export interface FeedbackLoopSummary {
+  readonly totalAttempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly authFailures: number;
+  readonly timeouts: number;
+  readonly fenceOrCompileFailures: number;
+  readonly accepted: number;
+  readonly rejected: number;
+  readonly consecutiveFailures: number;
+  readonly lastFailureCode: number | null;
+  readonly lastFailureMessage: string | null;
+  readonly status: FeedbackLoopHealthStatus;
+  readonly missingDefaultKey: boolean;
+  readonly defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  readonly remediation: string | null;
+}
+
 export interface EvalSummarySnapshot {
   readonly totalFeedback: number;
   readonly thumbsUp: number;
@@ -114,6 +170,7 @@ export interface EvalSummarySnapshot {
   readonly activeDirectives: readonly string[];
   readonly activePolicy: AgentBehaviorPolicy;
   readonly sloWindow: SloWindowEvaluation;
+  readonly feedbackLoop: FeedbackLoopSummary;
 }
 
 export class EvalValidationError extends Error {
@@ -183,22 +240,115 @@ function readJsonlFile<T>(filePath: string): T[] {
   return out;
 }
 
+function classifyFeedbackLoopSignal(
+  kind: FeedbackLoopEventKind,
+  statusCode?: number,
+): string {
+  if (kind === "submit_success") return "FEEDBACK_ARTIFACT_CREATED";
+  if (kind === "artifact_accepted") return "FEEDBACK_ARTIFACT_ACCEPTED";
+  if (kind === "artifact_rejected") return "FEEDBACK_ARTIFACT_REJECTED";
+  if (statusCode === 401 || statusCode === 403) return "FEEDBACK_AUTH_MISSING";
+  if (statusCode === 504) return "FEEDBACK_TIMEOUT";
+  if (statusCode === 422) return "FEEDBACK_VERIFY_FAILED";
+  return "FEEDBACK_SUBMIT_FAILED";
+}
+
+function deriveFeedbackLoopStatus(
+  consecutiveFailures: number,
+  lastFailureCode: number | null,
+  missingDefaultKey: boolean,
+): FeedbackLoopHealthStatus {
+  if (
+    consecutiveFailures >= 2 ||
+    (consecutiveFailures >= 1 &&
+      (lastFailureCode === 401 ||
+        lastFailureCode === 403 ||
+        lastFailureCode === 504 ||
+        (lastFailureCode !== null && lastFailureCode >= 500)))
+  ) {
+    return "broken";
+  }
+  if (consecutiveFailures >= 1 || missingDefaultKey) {
+    return "degraded";
+  }
+  return "healthy";
+}
+
+function buildFeedbackLoopRemediation(params: {
+  status: FeedbackLoopHealthStatus;
+  defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  missingDefaultKey: boolean;
+  consecutiveFailures: number;
+  lastFailureCode: number | null;
+}): string | null {
+  if (params.status === "healthy") {
+    return null;
+  }
+  const envKeyName =
+    params.defaultProvider === "gemini"
+      ? "GEMINI_API_KEY"
+      : params.defaultProvider === "openai"
+        ? "OPENAI_API_KEY"
+        : params.defaultProvider === "anthropic"
+          ? "ANTHROPIC_API_KEY"
+          : null;
+
+  if (params.missingDefaultKey && envKeyName) {
+    const suffix =
+      params.consecutiveFailures > 0 && params.lastFailureCode !== null
+        ? ` Recent failure: HTTP ${params.lastFailureCode}.`
+        : "";
+    return `Missing ${envKeyName} in pool mode. Export ${envKeyName} before starting the server, or use BYOK / local Ollama in the feedback widget.${suffix}`;
+  }
+  if (params.lastFailureCode === 504) {
+    return "Upstream model request timed out (HTTP 504). Verify local Ollama is running with a fast model or switch to a cloud provider.";
+  }
+  if (params.lastFailureCode === 401 || params.lastFailureCode === 403) {
+    return `Upstream provider rejected credentials (HTTP ${params.lastFailureCode}). Check server pool API keys or your BYOK key.`;
+  }
+  if (params.lastFailureCode === 422) {
+    return "Generated patch failed fence or TypeScript verification (HTTP 422). Narrow the request to allowed files and valid TypeScript.";
+  }
+  return `Feedback loop recorded ${params.consecutiveFailures} consecutive failure(s) (last HTTP ${params.lastFailureCode ?? "unknown"}). Check server logs and model provider health.`;
+}
+
 export class EvalStore {
   private readonly dataDir: string | null;
   private readonly obs: ZeroPiiObservabilityClient;
+  private readonly getFeedbackCredentialsContext?: () => FeedbackLoopCredentialsContext;
   private readonly logs: StructuredLogEntry[] = [];
   private readonly errors: ErrorReportEntry[] = [];
   private readonly metrics: RedMetricSample[] = [];
   private readonly feedback: StoredFeedbackRecord[] = [];
   private readonly signals: StoredSignalRecord[] = [];
   private readonly traces: TraceRecord[] = [];
+  private readonly feedbackLoopEvents: StoredFeedbackLoopEvent[] = [];
+  private readonly feedbackLoopSignalCounts: Record<string, number> = {};
   private readonly seenFeedbackIds = new Set<string>();
   private readonly seenSignalIds = new Set<string>();
   private activePolicy: AgentBehaviorPolicy = createDefaultBehaviorPolicy();
   private allergenBlocks = 0;
+  private feedbackLoopStats = {
+    totalAttempts: 0,
+    succeeded: 0,
+    failed: 0,
+    authFailures: 0,
+    timeouts: 0,
+    fenceOrCompileFailures: 0,
+    accepted: 0,
+    rejected: 0,
+    consecutiveFailures: 0,
+    lastFailureCode: null as number | null,
+    lastFailureMessage: null as string | null,
+  };
 
-  constructor(options?: { dataDir?: string | null; serviceName?: string }) {
+  constructor(options?: {
+    dataDir?: string | null;
+    serviceName?: string;
+    getFeedbackCredentialsContext?: () => FeedbackLoopCredentialsContext;
+  }) {
     this.dataDir = options?.dataDir === undefined ? ".pocket-chef-data" : options.dataDir;
+    this.getFeedbackCredentialsContext = options?.getFeedbackCredentialsContext;
     this.obs = createObservabilityClient({
       service: options?.serviceName ?? "@cmp/pocket-chef-api",
       sink: {
@@ -272,6 +422,15 @@ export class EvalStore {
         if (rec?.traceId) {
           this.traces.push(rec);
           this.allergenBlocks += rec.allergenBlocks ?? 0;
+        }
+      }
+    }
+
+    const fbLoopPath = this.filePath("feedback-loop.jsonl");
+    if (fbLoopPath) {
+      for (const rec of readJsonlFile<StoredFeedbackLoopEvent>(fbLoopPath)) {
+        if (rec?.kind) {
+          this.applyFeedbackLoopEvent(rec);
         }
       }
     }
@@ -376,6 +535,117 @@ export class EvalStore {
         blocked: true,
       },
     });
+  }
+
+  private applyFeedbackLoopEvent(rec: StoredFeedbackLoopEvent): void {
+    this.feedbackLoopEvents.push(rec);
+    const sig = rec.signalName || classifyFeedbackLoopSignal(rec.kind, rec.statusCode);
+    this.feedbackLoopSignalCounts[sig] = (this.feedbackLoopSignalCounts[sig] ?? 0) + 1;
+
+    if (rec.kind === "submit_success") {
+      this.feedbackLoopStats.totalAttempts += 1;
+      this.feedbackLoopStats.succeeded += 1;
+      this.feedbackLoopStats.consecutiveFailures = 0;
+    } else if (rec.kind === "submit_failure") {
+      this.feedbackLoopStats.totalAttempts += 1;
+      this.feedbackLoopStats.failed += 1;
+      this.feedbackLoopStats.consecutiveFailures += 1;
+      const code = rec.statusCode ?? 500;
+      this.feedbackLoopStats.lastFailureCode = code;
+      this.feedbackLoopStats.lastFailureMessage = rec.errorMessage
+        ? scrubEvalText(rec.errorMessage).slice(0, 300)
+        : `HTTP ${code}`;
+      if (code === 401 || code === 403) {
+        this.feedbackLoopStats.authFailures += 1;
+      } else if (code === 504) {
+        this.feedbackLoopStats.timeouts += 1;
+      } else if (code === 422) {
+        this.feedbackLoopStats.fenceOrCompileFailures += 1;
+      }
+    } else if (rec.kind === "artifact_accepted") {
+      this.feedbackLoopStats.accepted += 1;
+    } else if (rec.kind === "artifact_rejected") {
+      this.feedbackLoopStats.rejected += 1;
+    }
+  }
+
+  recordFeedbackLoopEvent(event: FeedbackLoopEventInput): StoredFeedbackLoopEvent {
+    const signalName = classifyFeedbackLoopSignal(event.kind, event.statusCode);
+    const scrubbedError =
+      event.errorMessage !== undefined
+        ? scrubEvalText(event.errorMessage).slice(0, 300)
+        : undefined;
+    const stored: StoredFeedbackLoopEvent = {
+      recordType: "feedback_loop",
+      kind: event.kind,
+      signalName,
+      ...(event.statusCode !== undefined ? { statusCode: event.statusCode } : {}),
+      ...(scrubbedError !== undefined ? { errorMessage: scrubbedError } : {}),
+      ...(event.route !== undefined ? { route: scrubEvalText(event.route) } : {}),
+      ...(event.artifactId !== undefined
+        ? { artifactId: scrubEvalText(event.artifactId) }
+        : {}),
+      timestampIso: event.timestampIso ?? new Date().toISOString(),
+    };
+
+    this.applyFeedbackLoopEvent(stored);
+    this.appendJsonl("feedback-loop.jsonl", [stored]);
+
+    if (event.kind === "submit_failure") {
+      this.log(
+        "warn",
+        "feedback_loop_failure",
+        `Feedback loop failure (${signalName}, HTTP ${event.statusCode ?? 500}): ${scrubbedError ?? "unknown"}`,
+        {
+          attributes: {
+            signalName,
+            statusCode: event.statusCode ?? 500,
+            consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+          },
+        },
+      );
+    }
+
+    return stored;
+  }
+
+  getFeedbackLoopSummary(): FeedbackLoopSummary {
+    const creds: FeedbackLoopCredentialsContext = this.getFeedbackCredentialsContext
+      ? this.getFeedbackCredentialsContext()
+      : {
+          defaultProvider: "gemini",
+          missingDefaultKey: false,
+          configuredProviders: { gemini: true, openai: false, anthropic: false },
+        };
+    const status = deriveFeedbackLoopStatus(
+      this.feedbackLoopStats.consecutiveFailures,
+      this.feedbackLoopStats.lastFailureCode,
+      creds.missingDefaultKey,
+    );
+    const remediation = buildFeedbackLoopRemediation({
+      status,
+      defaultProvider: creds.defaultProvider,
+      missingDefaultKey: creds.missingDefaultKey,
+      consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+      lastFailureCode: this.feedbackLoopStats.lastFailureCode,
+    });
+    return {
+      totalAttempts: this.feedbackLoopStats.totalAttempts,
+      succeeded: this.feedbackLoopStats.succeeded,
+      failed: this.feedbackLoopStats.failed,
+      authFailures: this.feedbackLoopStats.authFailures,
+      timeouts: this.feedbackLoopStats.timeouts,
+      fenceOrCompileFailures: this.feedbackLoopStats.fenceOrCompileFailures,
+      accepted: this.feedbackLoopStats.accepted,
+      rejected: this.feedbackLoopStats.rejected,
+      consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+      lastFailureCode: this.feedbackLoopStats.lastFailureCode,
+      lastFailureMessage: this.feedbackLoopStats.lastFailureMessage,
+      status,
+      missingDefaultKey: creds.missingDefaultKey,
+      defaultProvider: creds.defaultProvider,
+      remediation,
+    };
   }
 
   recordTrace(input: {
@@ -635,6 +905,9 @@ export class EvalStore {
     for (const sig of this.signals) {
       signalCounts[sig.signalType] = (signalCounts[sig.signalType] ?? 0) + 1;
     }
+    for (const [sigName, count] of Object.entries(this.feedbackLoopSignalCounts)) {
+      signalCounts[sigName] = (signalCounts[sigName] ?? 0) + count;
+    }
 
     const gradAcc = signalCounts.graduation_accepted ?? 0;
     const gradDec = signalCounts.graduation_declined ?? 0;
@@ -648,6 +921,8 @@ export class EvalStore {
       targetLatencyMs: 300,
       targetLatencyRatio: 0.95,
     });
+
+    const feedbackLoop = this.getFeedbackLoopSummary();
 
     return {
       totalFeedback,
@@ -663,6 +938,7 @@ export class EvalStore {
       activeDirectives: [...this.activePolicy.activeDirectives],
       activePolicy: this.activePolicy,
       sloWindow,
+      feedbackLoop,
     };
   }
 
@@ -740,6 +1016,67 @@ export class EvalStore {
       )
       .join("");
 
+    const fl = summary.feedbackLoop;
+    const flBannerClass =
+      fl.status === "broken"
+        ? "loop-banner loop-broken"
+        : fl.status === "degraded"
+          ? "loop-banner loop-degraded"
+          : "loop-banner loop-healthy";
+    const flRole = fl.status === "broken" ? "alert" : "status";
+    const flReasons: string[] = [];
+    if (fl.consecutiveFailures > 0) {
+      flReasons.push(
+        `${fl.consecutiveFailures} consecutive failure${fl.consecutiveFailures === 1 ? "" : "s"}${fl.lastFailureCode !== null ? ` (HTTP ${fl.lastFailureCode})` : ""}`,
+      );
+    }
+    if (fl.lastFailureMessage) {
+      flReasons.push(fl.lastFailureMessage);
+    }
+    if (fl.missingDefaultKey) {
+      flReasons.push(`Missing ${fl.defaultProvider.toUpperCase()}_API_KEY in pool mode`);
+    }
+    const flDetailHtml =
+      flReasons.length > 0
+        ? `<div class="loop-detail">${escapeHtml(flReasons.join(" · "))}</div>`
+        : `<div class="loop-detail">Default provider <code>${escapeHtml(fl.defaultProvider)}</code> configured and ready.</div>`;
+    const flRemediationHtml = fl.remediation
+      ? `<div class="loop-remediation"><strong>Remediation:</strong> ${escapeHtml(fl.remediation)}</div>`
+      : "";
+    const feedbackLoopBanner = `<section class="${flBannerClass}" role="${flRole}" data-feedback-loop-status="${fl.status}">
+    <div class="loop-header"><strong>Feedback Loop Health:</strong> <span class="loop-badge">${fl.status.toUpperCase()}</span></div>
+    ${flDetailHtml}
+    ${flRemediationHtml}
+    <div class="loop-stats">Attempts: <strong>${fl.totalAttempts}</strong> · Succeeded: <strong>${fl.succeeded}</strong> · Failed: <strong>${fl.failed}</strong> (Auth: ${fl.authFailures}, Timeouts: ${fl.timeouts}, Verify: ${fl.fenceOrCompileFailures}) · Accepted: <strong>${fl.accepted}</strong> · Rejected: <strong>${fl.rejected}</strong></div>
+  </section>`;
+
+    const approvalPercent = Math.round(summary.approvalRate * 100);
+    const graduationPercent = Math.round(summary.graduationAcceptanceRate * 100);
+    const thumbsUpCount = summary.thumbsUp;
+    const thumbsDownCount = summary.thumbsDown;
+    const upPct = summary.totalFeedback > 0 ? Math.round((thumbsUpCount / summary.totalFeedback) * 100) : 50;
+    const downPct = summary.totalFeedback > 0 ? 100 - upPct : 50;
+
+    // Visual chart bars for reason tags
+    const maxReasonCount = Math.max(...Object.values(summary.reasonTagCounts), 1);
+    const tagChartRows = Object.entries(summary.reasonTagCounts).map(([tag, count]) => {
+      const barWidth = Math.round((count / maxReasonCount) * 100);
+      return `<div class="chart-row">
+        <div class="chart-label"><code>${escapeHtml(tag)}</code> <span class="chart-val">(${count})</span></div>
+        <div class="chart-track"><div class="chart-fill fill-blue" style="width: ${barWidth}%;"></div></div>
+      </div>`;
+    }).join("");
+
+    // Visual chart bars for implicit signals
+    const maxSignalCount = Math.max(...Object.values(summary.signalCounts), 1);
+    const signalChartRows = Object.entries(summary.signalCounts).map(([sig, count]) => {
+      const barWidth = Math.round((count / maxSignalCount) * 100);
+      return `<div class="chart-row">
+        <div class="chart-label"><code>${escapeHtml(sig)}</code> <span class="chart-val">(${count})</span></div>
+        <div class="chart-track"><div class="chart-fill fill-emerald" style="width: ${barWidth}%;"></div></div>
+      </div>`;
+    }).join("");
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -748,35 +1085,113 @@ export class EvalStore {
   <title>Pocket Chef — Zero-PII Eval &amp; Calibration Dashboard</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; background: #FFFFFF; color: #111827; line-height: 1.5; }
-    h1, h2 { color: #0F172A; }
+    h1, h2, h3 { color: #0F172A; }
+    .description-callout { background: #F8FAFC; border-left: 4px solid #3B82F6; padding: 0.85rem 1.15rem; border-radius: 0 8px 8px 0; margin: 1rem 0 1.5rem 0; font-size: 0.95rem; color: #334155; line-height: 1.55; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-    .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; }
+    .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; position: relative; }
+    .card p.card-desc { font-size: 0.8rem; color: #64748B; margin-top: 0.35rem; line-height: 1.35; }
     .label { font-size: 0.85rem; color: #334155; font-weight: 600; }
     .value { font-size: 1.5rem; font-weight: 700; color: #0F172A; margin-top: 0.25rem; }
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem; margin: 1.5rem 0; }
+    .chart-panel { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    .chart-row { margin-bottom: 0.75rem; }
+    .chart-label { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.25rem; color: #334155; }
+    .chart-val { font-weight: 600; color: #0F172A; }
+    .chart-track { background: #F1F5F9; border-radius: 999px; height: 10px; width: 100%; overflow: hidden; }
+    .chart-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+    .fill-blue { background: #3B82F6; }
+    .fill-emerald { background: #10B981; }
+    .fill-amber { background: #F59E0B; }
+    .sentiment-bar { display: flex; height: 18px; border-radius: 999px; overflow: hidden; background: #E2E8F0; margin: 0.5rem 0; }
+    .sentiment-up { background: #10B981; transition: width 0.3s; }
+    .sentiment-down { background: #EF4444; transition: width 0.3s; }
+    .sentiment-legend { display: flex; justify-content: space-between; font-size: 0.8rem; color: #475569; font-weight: 500; }
+    .loop-banner { border-radius: 8px; padding: 1rem 1.25rem; margin: 1.25rem 0; border: 1px solid #CBD5E1; }
+    .loop-broken { background: #FEF2F2; border-color: #DC2626; color: #7F1D1D; }
+    .loop-degraded { background: #FFFBEB; border-color: #D97706; color: #78350F; }
+    .loop-healthy { background: #F0FDF4; border-color: #16A34A; color: #14532D; }
+    .loop-header { font-size: 1rem; margin-bottom: 0.35rem; }
+    .loop-badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(15, 23, 42, 0.08); }
+    .loop-detail { font-size: 0.92rem; margin-bottom: 0.35rem; }
+    .loop-remediation { font-size: 0.9rem; margin-bottom: 0.35rem; }
+    .loop-stats { font-size: 0.85rem; opacity: 0.9; }
     a { color: #1D4ED8; font-weight: 600; }
     table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
     th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #E2E8F0; color: #111827; }
     code { background: #F1F5F9; padding: 0.15rem 0.35rem; border-radius: 4px; color: #0F172A; }
   </style>
 </head>
-<body>
+<body data-feature-id="pocket-chef-evals">
   <h1>Pocket Chef v0.3.0 — Zero-PII Eval &amp; Calibration Loop</h1>
+  <div class="description-callout">
+    <strong>What is this dashboard?</strong> This console monitors real-time chef agent evaluations, user feedback, implicit interaction signals, and automatic policy adjustments without persisting any personally identifiable information (Zero-PII). Red-line metrics continuously calibrate coaching directives to ensure safe, helpful culinary guidance.
+  </div>
+
   <p>Policy revision: <strong>${summary.policyRevision}</strong> · Active traces: <strong>${summary.totalTraces}</strong> · Allergen firewall blocks: <strong>${summary.allergenBlocks}</strong></p>
   <p>
     Exports (Zero-PII scrubbed):
     <a href="/api/v1/evals/export?format=jsonl">Download JSONL</a> ·
     <a href="/api/v1/evals/export?format=dataset">Download Dataset JSON</a> ·
-    <a href="/api/v1/evals/summary">Summary JSON</a>
+    <a href="/api/v1/evals/summary">Summary JSON</a> ·
+    <a href="/__feedback/review">Feedback Triage</a> ·
+    <a href="/__feedback/health">Loop Health JSON</a>
   </p>
 
+  ${feedbackLoopBanner}
+
   <div class="grid">
-    <div class="card"><div class="label">Total Feedback</div><div class="value">${summary.totalFeedback}</div></div>
-    <div class="card"><div class="label">Approval Rate</div><div class="value">${Math.round(summary.approvalRate * 100)}%</div></div>
-    <div class="card"><div class="label">Graduation Acceptance</div><div class="value">${Math.round(summary.graduationAcceptanceRate * 100)}%</div></div>
-    <div class="card"><div class="label">p95 Latency</div><div class="value">${summary.sloWindow.p95LatencyMs} ms</div></div>
+    <div class="card">
+      <div class="label">Total Feedback</div>
+      <div class="value">${summary.totalFeedback}</div>
+      <p class="card-desc">Explicit ratings submitted by home cooks during cooking sessions.</p>
+    </div>
+    <div class="card">
+      <div class="label">Approval Rate</div>
+      <div class="value">${approvalPercent}%</div>
+      <p class="card-desc">Percentage of thumbs-up responses versus negative feedback.</p>
+    </div>
+    <div class="card">
+      <div class="label">Graduation Acceptance</div>
+      <div class="value">${graduationPercent}%</div>
+      <p class="card-desc">Rate at which users accept progression to independent execution.</p>
+    </div>
+    <div class="card">
+      <div class="label">p95 Latency</div>
+      <div class="value">${summary.sloWindow.p95LatencyMs} ms</div>
+      <p class="card-desc">95th-percentile response time target within the current SLO window.</p>
+    </div>
+  </div>
+
+  <section class="chart-panel" style="margin-bottom: 1.5rem;">
+    <h3>Feedback Sentiment Distribution</h3>
+    <p style="font-size: 0.88rem; color: #64748B; margin-bottom: 0.75rem;">
+      Visual split between positive (${thumbsUpCount}) and negative (${thumbsDownCount}) user ratings across active sessions.
+    </p>
+    <div class="sentiment-bar" role="progressbar" aria-valuenow="${approvalPercent}" aria-valuemin="0" aria-valuemax="100">
+      <div class="sentiment-up" style="width: ${upPct}%;" title="Thumbs Up: ${thumbsUpCount} (${upPct}%)"></div>
+      <div class="sentiment-down" style="width: ${downPct}%;" title="Thumbs Down: ${thumbsDownCount} (${downPct}%)"></div>
+    </div>
+    <div class="sentiment-legend">
+      <span>👍 Thumbs Up: ${thumbsUpCount} (${summary.totalFeedback > 0 ? upPct : 0}%)</span>
+      <span>👎 Thumbs Down: ${thumbsDownCount} (${summary.totalFeedback > 0 ? downPct : 0}%)</span>
+    </div>
+  </section>
+
+  <div class="charts-grid">
+    <div class="chart-panel">
+      <h3>Feedback Breakdown Chart</h3>
+      <p style="font-size: 0.85rem; color: #64748B; margin-bottom: 1rem;">Distribution of explicit tags categorized during cook evaluations.</p>
+      ${tagChartRows || "<p style='color:#64748B; font-size: 0.9rem;'>No feedback tags collected yet.</p>"}
+    </div>
+    <div class="chart-panel">
+      <h3>Implicit Signals Chart</h3>
+      <p style="font-size: 0.85rem; color: #64748B; margin-bottom: 1rem;">Telemetry events such as step confirmations, skips, and tool requests.</p>
+      ${signalChartRows || "<p style='color:#64748B; font-size: 0.9rem;'>No implicit signals recorded yet.</p>"}
+    </div>
   </div>
 
   <h2>Active &lt;eval_loop_calibration&gt; Directives</h2>
+  <p style="font-size: 0.9rem; color: #64748B;">Dynamic operational policies injected into model turn prompts to correct detected drift:</p>
   <ul>${directiveRows}</ul>
 
   <h2>Reason Tag Breakdown</h2>
@@ -786,7 +1201,15 @@ export class EvalStore {
   <table><thead><tr><th>Signal</th><th>Count</th></tr></thead><tbody>${signalRows || "<tr><td colspan=\"2\">No signals recorded yet</td></tr>"}</tbody></table>
 
   <h2>Recent Scrubbed Notes</h2>
+  <p style="font-size: 0.9rem; color: #64748B;">User comments sanitized of personal identifying information, names, locations, and sensitive data.</p>
   <ul>${recentNotes || "<li>No comments recorded yet</li>"}</ul>
+
+  <cmp-feedback
+    feature-id="pocket-chef-evals"
+    endpoint="/__feedback/submit"
+    label="Refine Feature"
+  ></cmp-feedback>
+  <script type="module" src="/cmp-feedback-widget.js"></script>
 </body>
 </html>`;
   }
