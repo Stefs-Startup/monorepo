@@ -26,6 +26,7 @@ out/
 .cache/
 .feedback-artifacts/
 .pocket-chef-data/
+apps/pocket-chef-api/.guest-seed/
 
 # TypeScript incremental compilation cache
 *.tsbuildinfo

@@ -694,7 +694,9 @@ function buildSystemPrompt(manifest: FeatureManifest): string {
     'Respond ONLY with a JSON object of the shape {"summary":"...","changes":[...],"tests":[{"name":"short assertion description","targetFile":"relative/path","contains":"expected text","notContains":"removed text"}]}.',
     'For edits to existing files, PREFER targeted search-and-replace entries: {"path":"relative/path","action":"replace","search":"exact existing snippet","replace":"updated snippet"} so you only emit the changed lines instead of rewriting the entire file.',
     'Also supported in changes[]: {"path":"relative/path","action":"modify|create","content":"full file content"} and {"path":"relative/path","action":"delete"}.',
-    "Include 1-3 lightweight deterministic assertions in tests[] verifying the requested behavior in the patched files.",
+    "Include 1-3 lightweight deterministic assertions in tests[] verifying substantive markup/behavior (e.g. <svg, empty-state guards, ARIA attributes) rather than generic title strings alone.",
+    "Keep summary strictly accurate to the actual code emitted: never claim SVG, donut charts, or interactive features unless real <svg> or interactive markup is present in changes[].",
+    "When adding visual charts or metrics to HTML dashboards, render genuine accessible inline <svg role=\"img\" aria-label=\"...\"> graphics (e.g. donut/ring + horizontal bar charts) with explicit zero/empty-state handling (never show a 50/50 split when total count is 0), and wrap redundant raw tables underneath in collapsible <details> when charts replace them.",
     "Never propose paths outside allowedGlobs.",
   ].join("\n");
 }

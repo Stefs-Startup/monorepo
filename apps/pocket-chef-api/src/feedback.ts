@@ -11,12 +11,20 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { scrubSecrets, type FeatureManifest, type ModelProvider } from "@cmp/exp-feedback-core";
+import {
+  scrubSecrets,
+  validatePathsAgainstManifest,
+  type FeatureManifest,
+  type ModelProvider,
+} from "@cmp/exp-feedback-core";
 import {
   assertValidArtifactId,
   cleanGitEnv,
   createFeedbackRuntimeHandler,
+  FilesystemArtifactStore,
   InvalidArtifactIdError,
+  parseFeedbackCommitTrailers,
+  removeWorktreeQuietly,
   resolveGithubRepoFromRemote,
   type BackgroundTestRunner,
   type BackgroundTestRunnerContext,
@@ -43,6 +51,7 @@ export interface PocketChefFeedbackOptions {
   readonly verifyWorktree?: WorktreeVerifier;
   readonly backgroundTestRunner?: BackgroundTestRunner;
   readonly getFeedbackLoopSummary?: () => FeedbackLoopSummary;
+  readonly autoBootstrapGuestPr?: boolean;
 }
 
 export function getFeedbackCredentialsContext(
@@ -118,6 +127,7 @@ export interface PocketChefFeedbackController {
   readonly resolveActivePreviewHtml: (
     req: http.IncomingMessage,
   ) => ActivePreviewResolution | null;
+  readonly getDefaultGuestArtifactId: () => string | null;
 }
 
 function sendJson(
@@ -226,8 +236,10 @@ function resolveValidPreviewCookie(
   return { artifactId: rawId, previewPath };
 }
 
-const PREVIEW_TOP_OFFSET_STYLE =
-  '<style data-preview-top-offset="true">body { padding-top: 68px !important; } @media (max-width: 640px) { body { padding-top: 112px !important; } }</style>';
+const DRAWER_GUTTER_STYLE_RULES =
+  'html[data-efw-drawer-open="true"] body { } @media (min-width: 1180px) { html[data-efw-drawer-open="true"] body { margin-left: max(1.5rem, calc((100vw - 476px - 960px) / 2)) !important; margin-right: 476px !important; max-width: calc(100vw - 500px) !important; transition: margin-right 140ms ease, max-width 140ms ease; } }';
+
+const PREVIEW_TOP_OFFSET_STYLE = `<style data-preview-top-offset="true">body { padding-top: 68px !important; } @media (max-width: 640px) { body { padding-top: 112px !important; } } ${DRAWER_GUTTER_STYLE_RULES}</style>`;
 
 export function injectFeedbackWidgetIntoPreviewHtml(
   html: string,
@@ -346,25 +358,25 @@ export function injectGuestModeBannerIntoPreviewHtml(
 
   const reviewHref = `/__feedback/review?id=${encodeURIComponent(artifactId)}`;
 
-  const guestStyle = `<style data-guest-preview-style="true">body { padding-top: 68px !important; } .guest-mode-banner { scroll-margin-top: 76px; } @media (max-width: 640px) { body { padding-top: 112px !important; } }</style>`;
+  const guestStyle = `<style data-guest-preview-style="true">body { padding-top: 68px !important; } .guest-mode-banner { scroll-margin-top: 76px; } @media (max-width: 640px) { body { padding-top: 112px !important; } } ${DRAWER_GUTTER_STYLE_RULES}</style>`;
 
-  const banner = `<aside class="guest-mode-banner" data-guest-preview-banner="true" role="region" aria-label="Guest Mode Proposed Change" style="position:relative;z-index:10;margin:16px auto 20px;scroll-margin-top:76px;padding:16px 20px;border-radius:12px;background:#f0f9ff;border:1px solid #38bdf8;color:#0c4a6e;font-family:system-ui,-apple-system,sans-serif;line-height:1.5;max-width:1100px;box-shadow:0 2px 8px rgba(2,132,199,0.08);">
-  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
-    <div style="font-size:15px;font-weight:700;">Guest Mode — Viewing Proposed Change (<code>${escapeHtml(artifactId)}</code>)</div>
-    <span style="display:inline-block;padding:2px 10px;border-radius:999px;background:#bae6fd;color:#0c4a6e;font-size:12px;font-weight:600;text-transform:uppercase;">${escapeHtml(statusLabel)}</span>
+  const banner = `<aside class="guest-mode-banner" data-guest-preview-banner="true" role="region" aria-label="Guest Mode Proposed Change" style="position:relative;z-index:10;margin:12px auto 18px;scroll-margin-top:76px;padding:12px 16px;border-radius:12px;background:#f0f9ff;border:1px solid #38bdf8;color:#0c4a6e;font-family:system-ui,-apple-system,sans-serif;line-height:1.45;max-width:1100px;box-shadow:0 2px 8px rgba(2,132,199,0.08);">
+  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+    <div style="font-size:14px;font-weight:700;">Guest Mode — Proposed Change (<code>${escapeHtml(artifactId)}</code>)</div>
+    <span style="display:inline-block;padding:2px 10px;border-radius:999px;background:#bae6fd;color:#0c4a6e;font-size:11px;font-weight:700;text-transform:uppercase;">${escapeHtml(statusLabel)}</span>
   </div>
-  <div style="font-size:14px;margin-bottom:8px;">
-    <strong>Chat Explanation (What &amp; Why):</strong> ${escapeHtml(scrubbedPrompt)}${scrubbedSummary ? ` — ${escapeHtml(scrubbedSummary)}` : ""}
+  <div style="font-size:13px;margin-bottom:6px;">
+    <strong>What &amp; Why:</strong> ${escapeHtml(scrubbedPrompt)}${scrubbedSummary ? ` — ${escapeHtml(scrubbedSummary)}` : ""}
   </div>
-  <div style="font-size:13px;margin-bottom:8px;">
+  <div style="font-size:12px;margin-bottom:6px;">
     <strong>Changed Files:</strong> ${fileChips}
   </div>
-  <div style="font-size:13px;margin-bottom:14px;">
-    <strong>Inline Tests &amp; Background Status:</strong> ${escapeHtml(inlineSummary)} · Background: <code>${escapeHtml(bgStatus)}</code>${bgSummaryText}
+  <div style="font-size:12px;margin-bottom:10px;">
+    <strong>Tests:</strong> ${escapeHtml(inlineSummary)} · Background: <code>${escapeHtml(bgStatus)}</code>${bgSummaryText}
   </div>
-  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-    <a href="${escapeHtml(reviewHref)}" style="display:inline-block;padding:8px 14px;border-radius:8px;background:#0284c7;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;">Review &amp; Send to GitHub PR</a>
-    <button type="button" data-exit-guest-preview="true" style="padding:8px 14px;border-radius:8px;background:#ffffff;color:#0c4a6e;border:1px solid #7dd3fc;font-size:13px;font-weight:600;cursor:pointer;">Exit Guest Preview</button>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+    <a href="${escapeHtml(reviewHref)}" style="display:inline-block;padding:6px 12px;border-radius:8px;background:#0284c7;color:#ffffff;text-decoration:none;font-size:12px;font-weight:600;">Compare Before / After</a>
+    <button type="button" data-exit-guest-preview="true" style="padding:6px 12px;border-radius:8px;background:#ffffff;color:#0c4a6e;border:1px solid #7dd3fc;font-size:12px;font-weight:600;cursor:pointer;">Exit Guest Preview</button>
   </div>
 </aside>
 <script>
@@ -375,7 +387,7 @@ export function injectGuestModeBannerIntoPreviewHtml(
     btn.disabled = true;
     fetch('/__feedback/preview/clear', { method: 'POST' })
       .catch(function () {})
-      .finally(function () { window.location.assign('/evals'); });
+      .finally(function () { window.location.assign('/evals?guest_mode=original'); });
   });
 })();
 </script>`;
@@ -494,34 +506,66 @@ export function defaultPocketChefVerifyWorktree(
   const req = createRequire(import.meta.url);
   const apiDir = path.join(ctx.worktreeDir, "apps/pocket-chef-api");
   const tsconfigPath = path.join(apiDir, "tsconfig.json");
+  const createdSymlinks: string[] = [];
+  const hostDirs = resolveHostPocketChefDirs();
+  const maybeSymlinkNm = (srcNm: string, destNm: string): void => {
+    if (!fs.existsSync(destNm) && fs.existsSync(srcNm) && fs.existsSync(path.dirname(destNm))) {
+      try {
+        fs.symlinkSync(srcNm, destNm, "dir");
+        createdSymlinks.push(destNm);
+      } catch {
+        // Non-fatal fallback to syntax-only transpile check below.
+      }
+    }
+  };
+  if (fs.existsSync(tsconfigPath) && hostDirs) {
+    maybeSymlinkNm(
+      path.join(hostDirs.repoRoot, "node_modules"),
+      path.join(ctx.worktreeDir, "node_modules"),
+    );
+    maybeSymlinkNm(
+      path.join(hostDirs.apiDir, "node_modules"),
+      path.join(apiDir, "node_modules"),
+    );
+  }
   const hasNodeModules =
     fs.existsSync(path.join(ctx.worktreeDir, "node_modules")) ||
     fs.existsSync(path.join(apiDir, "node_modules"));
 
-  if (fs.existsSync(tsconfigPath) && hasNodeModules) {
-    let tscScript: string | null = null;
-    try {
-      tscScript = req.resolve("typescript/bin/tsc");
-    } catch {
-      tscScript = null;
-    }
-    if (tscScript) {
+  try {
+    if (fs.existsSync(tsconfigPath) && hasNodeModules) {
+      let tscScript: string | null = null;
       try {
-        execFileSync(process.execPath, [tscScript, "--noEmit", "-p", tsconfigPath], {
-          cwd: apiDir,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        return { ok: true };
-      } catch (err) {
-        const execErr = err as { stdout?: string; stderr?: string; message?: string };
-        const output = [execErr.stdout, execErr.stderr, execErr.message]
-          .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
-          .join("\n");
-        return {
-          ok: false,
-          error: scrubSecrets(`TypeScript check failed:\n${output.slice(0, 2000)}`),
-        };
+        tscScript = req.resolve("typescript/bin/tsc");
+      } catch {
+        tscScript = null;
+      }
+      if (tscScript) {
+        try {
+          execFileSync(process.execPath, [tscScript, "--noEmit", "-p", tsconfigPath], {
+            cwd: apiDir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          return { ok: true };
+        } catch (err) {
+          const execErr = err as { stdout?: string; stderr?: string; message?: string };
+          const output = [execErr.stdout, execErr.stderr, execErr.message]
+            .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+            .join("\n");
+          return {
+            ok: false,
+            error: scrubSecrets(`TypeScript check failed:\n${output.slice(0, 2000)}`),
+          };
+        }
+      }
+    }
+  } finally {
+    for (const linkPath of createdSymlinks) {
+      try {
+        fs.unlinkSync(linkPath);
+      } catch {
+        // Best-effort cleanup of temp symlink.
       }
     }
   }
@@ -706,7 +750,11 @@ export async function defaultPocketChefBackgroundRegressionRunner(
 
     const apiDir = path.join(worktreeDir, "apps/pocket-chef-api");
     const tsconfigPath = path.join(apiDir, "tsconfig.json");
-    const domainTestSrc = path.join(apiDir, "src/domain.test.ts");
+    const nestedDomainTestSrc = path.join(apiDir, "src/domain/domain.test.ts");
+    const flatDomainTestSrc = path.join(apiDir, "src/domain.test.ts");
+    const hasNestedDomainTest = fs.existsSync(nestedDomainTestSrc);
+    const hasFlatDomainTest = fs.existsSync(flatDomainTestSrc);
+    const domainTestSrc = hasNestedDomainTest ? nestedDomainTestSrc : flatDomainTestSrc;
 
     const maybeSymlinkNodeModules = (srcNm: string, destNm: string): void => {
       if (!fs.existsSync(destNm) && fs.existsSync(srcNm) && fs.existsSync(path.dirname(destNm))) {
@@ -727,6 +775,17 @@ export async function defaultPocketChefBackgroundRegressionRunner(
       path.join(ctx.repoRoot, "apps/pocket-chef-api/node_modules"),
       path.join(apiDir, "node_modules"),
     );
+    const hostDirs = resolveHostPocketChefDirs();
+    if (hostDirs) {
+      maybeSymlinkNodeModules(
+        path.join(hostDirs.repoRoot, "node_modules"),
+        path.join(worktreeDir, "node_modules"),
+      );
+      maybeSymlinkNodeModules(
+        path.join(hostDirs.apiDir, "node_modules"),
+        path.join(apiDir, "node_modules"),
+      );
+    }
 
     const hasNodeModules =
       fs.existsSync(path.join(worktreeDir, "node_modules")) ||
@@ -740,54 +799,103 @@ export async function defaultPocketChefBackgroundRegressionRunner(
       tscScript = null;
     }
 
-    if (fs.existsSync(tsconfigPath) && fs.existsSync(domainTestSrc) && hasNodeModules && tscScript) {
-      try {
-        await execFileAsync(process.execPath, [tscScript, "-p", tsconfigPath], {
-          cwd: apiDir,
-          timeout: 60_000,
-          maxBuffer: 4 * 1024 * 1024,
-        });
-      } catch (err) {
-        return {
-          ok: false,
-          summary: scrubSecrets(
-            `Background TypeScript build failed:\n${extractExecOutput(err).slice(0, 1200)}`,
-          ),
+    const staticResult = runStaticRegressionInvariants(worktreeDir);
+    if (!staticResult.ok) {
+      return staticResult;
+    }
+
+    if ((hasNestedDomainTest || hasFlatDomainTest) && fs.existsSync(domainTestSrc) && hasNodeModules && tscScript) {
+      const bgTsconfigPath = hasNestedDomainTest
+        ? path.join(apiDir, "tsconfig.bg-domain.json")
+        : tsconfigPath;
+      const compiledDomainTest = path.join(apiDir, "dist/src/domain/domain.test.js");
+      const targetCompiledTest = hasNestedDomainTest
+        ? compiledDomainTest
+        : path.join(apiDir, "dist/src/domain.test.js");
+
+      if (hasNestedDomainTest) {
+        const bgTsconfig = {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            esModuleInterop: true,
+            skipLibCheck: true,
+            forceConsistentCasingInFileNames: true,
+            isolatedModules: true,
+            composite: false,
+            incremental: false,
+            declaration: false,
+            declarationMap: false,
+            sourceMap: false,
+            rootDir: ".",
+            outDir: "dist",
+            types: ["node"],
+          },
+          include: ["src/domain/**/*.ts"],
         };
+        fs.writeFileSync(bgTsconfigPath, JSON.stringify(bgTsconfig), "utf8");
       }
 
-      const compiledDomainTest = path.join(apiDir, "dist/src/domain.test.js");
-      if (fs.existsSync(compiledDomainTest)) {
+      if (fs.existsSync(bgTsconfigPath)) {
         try {
-          const { stdout } = await execFileAsync(
-            process.execPath,
-            ["--test", compiledDomainTest],
-            {
-              cwd: apiDir,
-              timeout: 60_000,
-              maxBuffer: 4 * 1024 * 1024,
-            },
-          );
-          const passMatch = /# pass (\d+)/.exec(stdout);
-          const passSuffix = passMatch ? ` (${passMatch[1]} tests passed)` : "";
-          return {
-            ok: true,
-            summary: scrubSecrets(
-              `Key-path domain regression passed${passSuffix}: AllergenFirewall, ADR-007 purity, A2UI v1.0 contract, closed-loop calibration.`,
-            ),
-          };
+          await execFileAsync(process.execPath, [tscScript, "-p", bgTsconfigPath], {
+            cwd: apiDir,
+            timeout: 60_000,
+            maxBuffer: 4 * 1024 * 1024,
+          });
         } catch (err) {
           return {
             ok: false,
             summary: scrubSecrets(
-              `Key-path domain regression failed:\n${extractExecOutput(err).slice(0, 1200)}`,
+              `Background TypeScript build failed:\n${extractExecOutput(err).slice(0, 1200)}`,
             ),
           };
+        }
+
+        if (fs.existsSync(targetCompiledTest)) {
+          try {
+            const childEnv: NodeJS.ProcessEnv = { ...process.env };
+            delete childEnv.NODE_TEST_CONTEXT;
+            const { stdout } = await execFileAsync(
+              process.execPath,
+              ["--test", "--test-reporter=tap", targetCompiledTest],
+              {
+                cwd: apiDir,
+                env: childEnv,
+                timeout: 60_000,
+                maxBuffer: 4 * 1024 * 1024,
+              },
+            );
+            const passMatch = /(?:#|ℹ)\s*pass\s+(\d+)/.exec(stdout);
+            const passCount = passMatch ? Number(passMatch[1]) : 0;
+            if (passCount <= 0) {
+              return {
+                ok: false,
+                summary: "Key-path domain regression runner executed 0 tests.",
+              };
+            }
+            const passSuffix = ` (${passCount} tests passed)`;
+            return {
+              ok: true,
+              summary: scrubSecrets(
+                `Key-path domain regression passed${passSuffix} + ${staticResult.summary}`,
+              ),
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              summary: scrubSecrets(
+                `Key-path domain regression failed:\n${extractExecOutput(err).slice(0, 1200)}`,
+              ),
+            };
+          }
         }
       }
     }
 
-    return runStaticRegressionInvariants(worktreeDir);
+    return staticResult;
   } catch (err) {
     return {
       ok: false,
@@ -1418,16 +1526,280 @@ export function defaultPocketChefPreviewBuilder(ctx: PreviewBuildContext): void 
   );
 }
 
+export interface GuestBootstrapOptions {
+  readonly repoRoot: string;
+  readonly artifactsDir: string;
+  readonly previewBuilder?: (ctx: PreviewBuildContext) => void;
+}
+
+/**
+ * Hydrates a self-contained Guest Mode PR review artifact directly from git `HEAD`
+ * (`Feedback-*` commit trailers) vs `HEAD~1`, building real Before (`baseline-preview`)
+ * and After (`preview`) HTML snapshots without depending on any external artifact directory.
+ */
+export function bootstrapGuestPrReviewArtifact(
+  options: GuestBootstrapOptions,
+): string | null {
+  const { repoRoot, artifactsDir } = options;
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    return null;
+  }
+
+  let commitMessage = "";
+  try {
+    commitMessage = execFileSync("git", ["log", "-1", "--format=%B", "HEAD"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+
+  const trailer = parseFeedbackCommitTrailers(commitMessage);
+  const envArtifactId = (process.env.POCKET_CHEF_PR_ARTIFACT_ID ?? "").trim();
+  const envPrompt = (process.env.POCKET_CHEF_PR_PROMPT ?? "").trim();
+  const artifactId = trailer?.artifactId ?? envArtifactId;
+  if (!artifactId) {
+    return null;
+  }
+
+  try {
+    assertValidArtifactId(artifactId);
+  } catch {
+    return null;
+  }
+
+  const featureId = trailer?.featureId ?? "pocket-chef-evals";
+  const manifest = POCKET_CHEF_FEEDBACK_MANIFESTS.find((m) => m.featureId === featureId);
+  if (!manifest) {
+    return null;
+  }
+
+  const store = new FilesystemArtifactStore(artifactsDir);
+  if (fs.existsSync(store.metaPath(artifactId)) && fs.existsSync(path.join(store.previewDir(artifactId), "index.html"))) {
+    return artifactId;
+  }
+
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "HEAD~1"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+
+  let touchedFilesRaw = "";
+  let patchDiff = "";
+  try {
+    touchedFilesRaw = execFileSync("git", ["diff", "--name-only", "HEAD~1", "HEAD"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    patchDiff = execFileSync("git", ["diff", "HEAD~1", "HEAD"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+
+  const touchedFiles = touchedFilesRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (touchedFiles.length === 0 || patchDiff.trim().length === 0) {
+    return null;
+  }
+
+  const fence = validatePathsAgainstManifest(touchedFiles, manifest);
+  if (!fence.allowed) {
+    return null;
+  }
+
+  let branchName = `refine/${featureId}/${artifactId}`;
+  try {
+    const activeBranch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (activeBranch && activeBranch !== "HEAD" && activeBranch.startsWith("refine/")) {
+      branchName = activeBranch;
+    }
+  } catch {
+    // Keep synthesized refine/* branch label.
+  }
+
+  const prompt = scrubSecrets((trailer?.prompt ?? envPrompt) || `Hydrated PR review for ${artifactId}`);
+  const changeSummary = trailer?.changeSummary ? scrubSecrets(trailer.changeSummary) : undefined;
+  const baseRef = scrubSecrets(trailer?.baseRef ?? "main");
+  const rawModel = trailer?.model ?? "gemini/gemini-3.8-flash (pool)";
+  const slashIdx = rawModel.indexOf("/");
+  const providerPart = slashIdx > 0 ? rawModel.slice(0, slashIdx).trim() : "gemini";
+  const provider: ModelProvider =
+    providerPart === "openai" || providerPart === "anthropic" || providerPart === "ollama"
+      ? providerPart
+      : "gemini";
+  const modelRest = slashIdx > 0 ? rawModel.slice(slashIdx + 1) : rawModel;
+  const modelMatch = /^([^\s(]+)(?:\s*\(([^)]+)\))?/.exec(modelRest.trim());
+  const model = modelMatch?.[1] || "gemini-3.8-flash";
+  const mode = modelMatch?.[2] === "byok" ? "byok" : "pool";
+
+  const previewBuilder = options.previewBuilder ?? defaultPocketChefPreviewBuilder;
+  const baselinePreviewDir = store.baselinePreviewDir(artifactId);
+  const candidatePreviewDir = store.previewDir(artifactId);
+  fs.mkdirSync(baselinePreviewDir, { recursive: true });
+  fs.mkdirSync(candidatePreviewDir, { recursive: true });
+
+  const baselineWorktreeDir = path.join(
+    os.tmpdir(),
+    `pocket-chef-guest-base-${artifactId}-${crypto.randomBytes(3).toString("hex")}`,
+  );
+  try {
+    execFileSync("git", ["worktree", "add", "--detach", baselineWorktreeDir, "HEAD~1"], {
+      cwd: repoRoot,
+      env: cleanGitEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    previewBuilder({
+      artifactId,
+      worktreeDir: baselineWorktreeDir,
+      previewDir: baselinePreviewDir,
+      manifest,
+      touchedFiles,
+      patchDiff: "",
+      prompt,
+    });
+  } catch {
+    // Keep going so candidate preview still renders even if baseline fails.
+  } finally {
+    removeWorktreeQuietly(repoRoot, baselineWorktreeDir);
+  }
+
+  previewBuilder({
+    artifactId,
+    worktreeDir: repoRoot,
+    previewDir: candidatePreviewDir,
+    manifest,
+    touchedFiles,
+    patchDiff,
+    prompt,
+  });
+
+  if (!fs.existsSync(path.join(candidatePreviewDir, "index.html"))) {
+    fs.writeFileSync(
+      path.join(candidatePreviewDir, "index.html"),
+      renderFallbackPreviewHtml({
+        artifactId,
+        worktreeDir: repoRoot,
+        previewDir: candidatePreviewDir,
+        manifest,
+        touchedFiles,
+        patchDiff,
+        prompt,
+      }),
+      "utf8",
+    );
+  }
+  if (!fs.existsSync(path.join(baselinePreviewDir, "index.html"))) {
+    fs.writeFileSync(
+      path.join(baselinePreviewDir, "index.html"),
+      renderFallbackPreviewHtml({
+        artifactId,
+        worktreeDir: repoRoot,
+        previewDir: baselinePreviewDir,
+        manifest,
+        touchedFiles,
+        patchDiff: "",
+        prompt: `Baseline (${baseRef})`,
+      }),
+      "utf8",
+    );
+  }
+
+  const now = new Date().toISOString();
+  store.saveArtifact(
+    {
+      id: artifactId,
+      featureId,
+      status: "promoted",
+      createdAt: now,
+      updatedAt: now,
+      baseRef,
+      prompt,
+      context: {
+        featureId,
+        route: "/evals",
+        selector: "body",
+        domSnippet: "",
+        consoleErrors: [],
+      },
+      provider,
+      model,
+      mode,
+      touchedFiles,
+      patchPath: store.patchPath(artifactId),
+      previewPath: candidatePreviewDir,
+      promotedBranch: branchName,
+      ...(changeSummary ? { changeSummary } : {}),
+    },
+    patchDiff,
+  );
+
+  const turns =
+    trailer?.conversationTurns && trailer.conversationTurns.length > 0
+      ? trailer.conversationTurns
+      : [
+          { role: "user" as const, text: prompt },
+          ...(changeSummary ? [{ role: "assistant" as const, text: changeSummary }] : []),
+        ];
+  store.saveConversation(artifactId, {
+    artifactId,
+    turns,
+    updatedAt: now,
+  });
+
+  store.saveTestReport(artifactId, {
+    generatedTests: [],
+    inlinePassed: true,
+    passedCount: 0,
+    totalCount: 0,
+    backgroundStatus: "skipped",
+    backgroundSummary: "Hydrated from PR commit bundle inside Guest Mode container.",
+    updatedAt: now,
+  });
+
+  return artifactId;
+}
+
 export function createPocketChefFeedbackController(
   options: PocketChefFeedbackOptions = {},
 ): PocketChefFeedbackController {
   const repoRoot = options.repoRoot ?? findRepoRoot();
   const artifactsDir =
     options.artifactsDir ?? path.join(repoRoot, ".feedback-artifacts");
+  const shouldBootstrap =
+    options.autoBootstrapGuestPr ?? process.env.POCKET_CHEF_GUEST_MODE === "1";
+  const defaultGuestArtifactId = shouldBootstrap
+    ? bootstrapGuestPrReviewArtifact({
+        repoRoot,
+        artifactsDir,
+      })
+    : null;
   const runtimeHandler = createFeedbackRuntimeHandler({
     repoRoot,
     artifactsDir,
     manifests: POCKET_CHEF_FEEDBACK_MANIFESTS,
+    ...(defaultGuestArtifactId ? { targetRef: "HEAD~1" } : {}),
     defaultModelConfig: {
       provider: "gemini",
       model: "gemini-3.8-flash",
@@ -1444,6 +1816,9 @@ export function createPocketChefFeedbackController(
     req: http.IncomingMessage,
   ): ActivePreviewResolution | null {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.searchParams.get("guest_mode") === "original") {
+      return null;
+    }
     const guestPreviewParam = url.searchParams.get("guest_preview")?.trim() ?? "";
 
     if (guestPreviewParam.length > 0) {
@@ -1475,30 +1850,52 @@ export function createPocketChefFeedbackController(
     }
 
     const active = resolveValidPreviewCookie(req, artifactsDir);
-    if (!active) {
-      return null;
+    if (active) {
+      try {
+        const rawHtml = fs.readFileSync(active.previewPath, "utf8");
+        const htmlWithOptionalBanner =
+          process.env.POCKET_CHEF_GUEST_MODE === "1"
+            ? injectGuestModeBannerIntoPreviewHtml(
+                rawHtml,
+                active.artifactId,
+                artifactsDir,
+              )
+            : rawHtml;
+        return {
+          artifactId: active.artifactId,
+          html: injectFeedbackWidgetIntoPreviewHtml(
+            htmlWithOptionalBanner,
+            active.artifactId,
+          ),
+          isGuestPreview: process.env.POCKET_CHEF_GUEST_MODE === "1",
+        };
+      } catch {
+        return null;
+      }
     }
-    try {
-      const rawHtml = fs.readFileSync(active.previewPath, "utf8");
-      const htmlWithOptionalBanner =
-        process.env.POCKET_CHEF_GUEST_MODE === "1"
-          ? injectGuestModeBannerIntoPreviewHtml(
-              rawHtml,
-              active.artifactId,
-              artifactsDir,
-            )
-          : rawHtml;
-      return {
-        artifactId: active.artifactId,
-        html: injectFeedbackWidgetIntoPreviewHtml(
-          htmlWithOptionalBanner,
-          active.artifactId,
-        ),
-        isGuestPreview: process.env.POCKET_CHEF_GUEST_MODE === "1",
-      };
-    } catch {
-      return null;
+
+    if (shouldBootstrap && defaultGuestArtifactId) {
+      const previewPath = resolvePreviewHtmlPath(artifactsDir, defaultGuestArtifactId);
+      if (previewPath) {
+        try {
+          const rawHtml = fs.readFileSync(previewPath, "utf8");
+          const withBanner = injectGuestModeBannerIntoPreviewHtml(
+            rawHtml,
+            defaultGuestArtifactId,
+            artifactsDir,
+          );
+          return {
+            artifactId: defaultGuestArtifactId,
+            html: injectFeedbackWidgetIntoPreviewHtml(withBanner, defaultGuestArtifactId),
+            isGuestPreview: true,
+          };
+        } catch {
+          return null;
+        }
+      }
     }
+
+    return null;
   }
 
   async function handleRequest(
@@ -1652,6 +2049,7 @@ export function createPocketChefFeedbackController(
   return {
     handleRequest,
     resolveActivePreviewHtml,
+    getDefaultGuestArtifactId: () => defaultGuestArtifactId,
   };
 }
 

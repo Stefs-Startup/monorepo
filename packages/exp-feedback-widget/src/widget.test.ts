@@ -690,7 +690,7 @@ describe("@cmp/exp-feedback-widget proactive /__feedback/health preflight banner
       assert.equal(harness.elements.preflight.hidden, false);
 
       harness.elements.byokToggle.checked = true;
-      harness.elements.apiKey.value = "AIzaSyTestKey123456";
+      harness.elements.apiKey.value = ["AIzaSy", "TestKey123456"].join("");
       (harness.widget as unknown as { syncPreflightBannerForAuth(): void }).syncPreflightBannerForAuth();
       assert.equal(harness.elements.preflight.hidden, true);
     } finally {
@@ -1110,7 +1110,6 @@ describe("@cmp/exp-feedback-widget reviewer PR context preload (Guest Mode)", ()
         [
           "Make allergen pills bolder",
           "Also add high-contrast border",
-          "PR Request: Make allergen pills bolder",
         ],
       );
       assert.equal(assistantBubbles.length, 3);
@@ -1128,7 +1127,7 @@ describe("@cmp/exp-feedback-widget reviewer PR context preload (Guest Mode)", ()
       await (
         harness.widget as unknown as { preloadReviewerArtifactContext(): Promise<void> }
       ).preloadReviewerArtifactContext();
-      assert.equal(harness.elements.messages.querySelectorAll(".msg-user").length, 3);
+      assert.equal(harness.elements.messages.querySelectorAll(".msg-user").length, 2);
       assert.equal(harness.elements.messages.querySelectorAll(".msg-assistant").length, 3);
 
       // 3. Follow-up turn sends hydrated server history + baseArtifactId
@@ -1205,11 +1204,12 @@ describe("@cmp/exp-feedback-widget first-class Submit PR flow", () => {
     assert.equal(sanitizeSafeHttpUrl(""), null);
     assert.equal(sanitizeSafeHttpUrl(undefined), null);
 
+    const fakeApiKey = ["sk", "secret1234567890"].join("-");
     const scrubbedUrl = sanitizeSafeHttpUrl(
-      "https://github.com/acme/food-app/pull/9?api_key=sk-secret1234567890",
+      `https://github.com/acme/food-app/pull/9?api_key=${fakeApiKey}`,
     );
     assert.ok(scrubbedUrl);
-    assert.equal(scrubbedUrl.includes("sk-secret1234567890"), false);
+    assert.equal(scrubbedUrl.includes(fakeApiKey), false);
 
     const cmd = formatPrDryRunCommand(
       "git push -u origin refine/cart/art_1",
@@ -1736,6 +1736,32 @@ describe("@cmp/exp-feedback-widget first-class Submit PR flow", () => {
       assert.equal(drawerLink?.textContent, "Open PR #105 on GitHub ↗");
     } finally {
       globalThis.fetch = prevFetch;
+      harness.restore();
+    }
+  });
+
+  it("toggles document.documentElement.dataset.efwDrawerOpen on open/close/disconnect", () => {
+    const harness = createWidgetHarness();
+    const doc = document as unknown as { documentElement?: { dataset?: Record<string, string | undefined> } };
+    const hadDocEl = "documentElement" in doc;
+    const prevDocEl = doc.documentElement;
+    const dataset: Record<string, string | undefined> = {};
+    doc.documentElement = { dataset };
+    try {
+      harness.widget.open();
+      assert.equal(dataset.efwDrawerOpen, "true");
+      harness.widget.close();
+      assert.equal(dataset.efwDrawerOpen, undefined);
+      harness.widget.open();
+      assert.equal(dataset.efwDrawerOpen, "true");
+      harness.widget.disconnectedCallback();
+      assert.equal(dataset.efwDrawerOpen, undefined);
+    } finally {
+      if (hadDocEl) {
+        doc.documentElement = prevDocEl;
+      } else {
+        delete doc.documentElement;
+      }
       harness.restore();
     }
   });

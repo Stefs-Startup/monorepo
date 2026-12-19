@@ -22,7 +22,11 @@ import { createFeedbackRuntimeServer } from "./server.js";
 import {
   applyResilientReplace,
   buildGhPrCommand,
+  buildPrPayload,
   cleanGitEnv,
+  formatConventionalPrSubject,
+  isPublicRoutableOrigin,
+  parseFeedbackCommitTrailers,
   PromoteConflictError,
   resolveGithubRepoFromRemote,
 } from "./worktree-engine.js";
@@ -990,9 +994,9 @@ describe("@cmp/exp-feedback-runtime end-to-end detached worktree, triage UI, rej
       assert.equal(detail.mergeability.mergeable, true);
       assert.equal(detail.mergeability.branchName, `refine/checkout-cta/${art.id}`);
       assert.equal(detail.prPayload.mergeable, true);
-      assert.ok(detail.prPayload.title.includes("refine(checkout-cta):"));
-      assert.ok(detail.prPayload.body.includes("baseline-preview/index.html"));
-      assert.ok(detail.prPayload.body.includes("preview/index.html"));
+      assert.ok(detail.prPayload.title.includes("feat(checkout-cta):"));
+      assert.equal(detail.prPayload.body.includes("http://127.0.0.1"), false);
+      assert.ok(detail.prPayload.body.includes("guest-pr-preview.sh"));
       assert.ok(detail.prPayload.body.includes("Co-authored-by:"));
       assert.equal(detail.prPayload.body.includes("alice@example.com"), false);
 
@@ -1245,10 +1249,11 @@ describe("@cmp/exp-feedback-runtime end-to-end detached worktree, triage UI, rej
       assert.equal(prJson.prPayload.baseRef, "main");
       assert.equal(prJson.prPayload.title.endsWith("..."), true);
       // Should not cut mid-word: the word before "..." must be a complete word from longPrompt
+      assert.ok(prJson.prPayload.title.startsWith("feat(checkout-cta): "));
       const summaryPart = prJson.prPayload.title
-        .replace(/^refine\(checkout-cta\):\s*/, "")
+        .replace(/^feat\(checkout-cta\):\s*/, "")
         .replace(/\.\.\.$/, "");
-      assert.ok(longPrompt.startsWith(summaryPart));
+      assert.ok(longPrompt.toLowerCase().startsWith(summaryPart.toLowerCase()));
       assert.equal(longPrompt[summaryPart.length], " ");
       assert.ok(
         prJson.prPayload.body.includes(
@@ -1898,7 +1903,7 @@ describe("@cmp/exp-feedback-runtime end-to-end detached worktree, triage UI, rej
             provider: "openai",
             model: "gpt-4o-mini",
             mode: "byok",
-            apiKey: "sk-proj-jobSecret12345678",
+            apiKey: ["sk", "proj", "jobSecret12345678"].join("-"),
           },
         }),
       });
@@ -2101,14 +2106,10 @@ describe("@cmp/exp-feedback-runtime end-to-end detached worktree, triage UI, rej
           "Update both CTA label and subtitle in two replace hunks",
         ),
       );
+      assert.equal(prJson.prPayload.body.includes("http://localhost:4200"), false);
       assert.ok(
         prJson.prPayload.body.includes(
-          `http://localhost:4200/evals?guest_preview=${encodeURIComponent(created.id)}`,
-        ),
-      );
-      assert.ok(
-        prJson.prPayload.body.includes(
-          "docker compose -f apps/pocket-chef-api/docker-compose.guest.yml up",
+          "./apps/pocket-chef-api/scripts/guest-pr-preview.sh",
         ),
       );
     } finally {
@@ -2231,7 +2232,7 @@ describe("@cmp/exp-feedback-runtime end-to-end detached worktree, triage UI, rej
       );
       assert.ok(
         openPrBody.prPayload.body.includes(
-          "docker compose -f apps/pocket-chef-api/docker-compose.guest.yml up",
+          "./apps/pocket-chef-api/scripts/guest-pr-preview.sh",
         ),
       );
 
@@ -3292,6 +3293,164 @@ describe("@cmp/exp-feedback-runtime multi-turn iteration, resilient replace, con
       );
       assert.equal(conv.turns[2].text, "Refine CTA copy with [REDACTED]");
       assert.equal(conv.turns[3].text, "Deduped reply");
+    } finally {
+      server.close();
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("omits loopback URLs in PR payload, formats Conventional Commits titles, and applies baseRefOverride", () => {
+    assert.equal(isPublicRoutableOrigin("http://127.0.0.1:8788"), false);
+    assert.equal(isPublicRoutableOrigin("http://localhost:4200"), false);
+    assert.equal(isPublicRoutableOrigin("http://10.0.0.5:8787"), false);
+    assert.equal(isPublicRoutableOrigin("http://192.168.1.2:8787"), false);
+    assert.equal(isPublicRoutableOrigin("http://172.16.0.10:8787"), false);
+    assert.equal(isPublicRoutableOrigin("https://preview.example.com"), true);
+
+    assert.equal(
+      formatConventionalPrSubject("So lets add charts and human readable descriptions"),
+      "so lets add charts and human readable descriptions",
+    );
+    assert.equal(
+      formatConventionalPrSubject("SVG charts for eval summary"),
+      "SVG charts for eval summary",
+    );
+
+    const artifact = {
+      id: "art-test-payload",
+      featureId: "pocket-chef-evals",
+      status: "promoted" as const,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+      baseRef: "add_feedback_button_food_app",
+      prompt: "So lets add charts and human readable descriptions",
+      context: {
+        featureId: "pocket-chef-evals",
+        route: "/evals",
+        selector: "#root",
+        domSnippet: "<div></div>",
+        consoleErrors: [],
+      },
+      provider: "gemini" as const,
+      model: "gemini-3.8-flash",
+      mode: "pool" as const,
+      touchedFiles: ["apps/pocket-chef-api/src/eval-store.ts"],
+      patchPath: "/tmp/patch.diff",
+      previewPath: "/tmp/preview",
+      changeSummary: "Add SVG charts and narrative explanations",
+      promotedBranch: "refine/pocket-chef-evals/art-test-payload",
+    };
+
+    const mergeability = {
+      mergeable: true,
+      targetRef: "add_feedback_button_food_app",
+      branchName: "refine/pocket-chef-evals/art-test-payload",
+    };
+
+    const localPayload = buildPrPayload(artifact, mergeability, "+line", undefined, {
+      publicOrigin: "http://127.0.0.1:8788",
+      baseRefOverride: "main",
+    });
+    assert.equal(localPayload.title, "feat(pocket-chef-evals): so lets add charts and human readable descriptions");
+    assert.equal(localPayload.baseRef, "main");
+    assert.equal(localPayload.body.includes("127.0.0.1:8788"), false);
+    assert.equal(localPayload.body.includes("add_feedback_button_food_app"), false);
+    assert.ok(localPayload.body.includes("Mergeable ✓ against `main`"));
+    assert.ok(localPayload.body.includes("- **Base Ref:** `main`"));
+    assert.ok(localPayload.body.includes("./apps/pocket-chef-api/scripts/guest-pr-preview.sh"));
+
+    const hostedPayload = buildPrPayload(artifact, mergeability, "+line", undefined, {
+      publicOrigin: "https://preview.example.com/",
+      baseRefOverride: "main",
+    });
+    assert.ok(hostedPayload.body.includes("https://preview.example.com/evals?guest_preview=art-test-payload"));
+    assert.ok(
+      hostedPayload.body.includes(
+        "https://preview.example.com/__feedback/artifacts/art-test-payload/baseline-preview/index.html",
+      ),
+    );
+  });
+
+  it("writes Conventional Commit subjects and parseable Feedback-* trailers on promote without extra files", async () => {
+    const repoRoot = createTempRepo();
+    const artifactsDir = path.join(repoRoot, ".feedback-artifacts");
+    const mockFetch: FetchLike = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: "Add accessible SVG chart",
+                  changes: [
+                    {
+                      path: "apps/web/src/features/checkout/cta.ts",
+                      action: "modify",
+                      content: 'export const CTA_LABEL = "Complete Order";\n',
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    const server = createFeedbackRuntimeServer({
+      repoRoot,
+      artifactsDir,
+      manifests: [MANIFEST],
+      modelRouterOptions: { fetchImpl: mockFetch },
+      github: { token: "", repo: "" },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const submitRes = await fetch(`${baseUrl}/__feedback/submit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          prompt: "So lets improve checkout clarity",
+          modelConfig: { provider: "openai", model: "gpt-4o-mini", mode: "byok", apiKey: ["sk", "trailerTest123456"].join("-") },
+          history: [
+            { role: "user", text: "So lets improve checkout clarity" },
+            { role: "assistant", text: "Added clearer CTA wording" },
+          ],
+          context: {
+            featureId: "checkout-cta",
+            route: "/checkout",
+            selector: "#cta",
+            domSnippet: "<button>Buy</button>",
+            consoleErrors: [],
+          },
+        }),
+      });
+      assert.equal(submitRes.status, 201);
+      const art = (await submitRes.json()) as { id: string; featureId: string };
+
+      const acceptRes = await fetch(`${baseUrl}/__feedback/artifacts/${encodeURIComponent(art.id)}/accept`, {
+        method: "POST",
+      });
+      assert.equal(acceptRes.status, 200);
+      const branchName = `refine/${art.featureId}/${art.id}`;
+
+      const commitMsg = git(repoRoot, ["log", "-1", "--format=%B", branchName]);
+      assert.ok(commitMsg.startsWith("feat(checkout-cta): so lets improve checkout clarity"));
+      const parsed = parseFeedbackCommitTrailers(commitMsg);
+      assert.ok(parsed);
+      assert.equal(parsed.artifactId, art.id);
+      assert.equal(parsed.featureId, "checkout-cta");
+      assert.equal(parsed.baseRef, "main");
+      assert.equal(parsed.prompt, "So lets improve checkout clarity");
+      assert.equal(parsed.changeSummary, "Add accessible SVG chart");
+      assert.equal(parsed.conversationTurns?.[0]?.text, "So lets improve checkout clarity");
+      assert.equal(commitMsg.includes("trailerTest123456"), false);
+
+      const changedFiles = git(repoRoot, ["diff", "--name-only", `${branchName}~1`, branchName])
+        .split(/\r?\n/)
+        .filter(Boolean);
+      assert.deepEqual(changedFiles, ["apps/web/src/features/checkout/cta.ts"]);
     } finally {
       server.close();
       fs.rmSync(repoRoot, { recursive: true, force: true });

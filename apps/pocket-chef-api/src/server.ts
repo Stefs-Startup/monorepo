@@ -1195,7 +1195,20 @@ export function createPocketChefApiServer(options?: PocketChefServerOptions): {
       }
 
       if (method === "GET" && pathname === "/") {
-        const location = `/evals${url.search}`;
+        const defaultGuestId =
+          process.env.POCKET_CHEF_GUEST_MODE === "1"
+            ? feedbackController.getDefaultGuestArtifactId()
+            : null;
+        const redirectParams = new URLSearchParams(url.searchParams);
+        if (
+          defaultGuestId &&
+          !redirectParams.has("guest_preview") &&
+          redirectParams.get("guest_mode") !== "original"
+        ) {
+          redirectParams.set("guest_preview", defaultGuestId);
+        }
+        const qs = redirectParams.toString();
+        const location = qs ? `/evals?${qs}` : "/evals";
         res.writeHead(302, {
           Location: location,
           "Cache-Control": "no-store",

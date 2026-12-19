@@ -191,6 +191,10 @@ function resolvePublicOrigin(req: IncomingMessage, publicBaseUrl?: string): stri
   if (publicBaseUrl && publicBaseUrl.trim().length > 0) {
     return publicBaseUrl.trim().replace(/\/+$/, "");
   }
+  const envOrigin = process.env.FEEDBACK_PUBLIC_ORIGIN?.trim();
+  if (envOrigin && envOrigin.length > 0) {
+    return envOrigin.replace(/\/+$/, "");
+  }
   const host = req.headers.host?.trim();
   if (host) {
     return `http://${host}`;
@@ -959,23 +963,6 @@ export function createFeedbackRuntimeHandler(options: FeedbackRuntimeServerOptio
 
         const patch = store.readPatchDiff(id);
         const testReport = store.readTestReport(id);
-        const mergeability = checkArtifactMergeability({
-          repoRoot: options.repoRoot,
-          store,
-          artifactId: id,
-          targetRef: options.targetRef,
-        });
-        const prPayload = buildPrPayload(
-          activeArtifact,
-          { ...mergeability, branchName },
-          patch.diff,
-          manifest,
-          {
-            publicOrigin: resolvePublicOrigin(req, options.publicBaseUrl),
-            testReport,
-          },
-        );
-
         const token = (options.github?.token ?? process.env.GITHUB_TOKEN ?? "").trim();
         const repo = (
           options.github?.repo !== undefined
@@ -989,18 +976,33 @@ export function createFeedbackRuntimeHandler(options: FeedbackRuntimeServerOptio
             ? options.github.baseBranch
             : (process.env.FEEDBACK_GITHUB_BASE_BRANCH ?? "")
         ).trim();
+        const mergeability = checkArtifactMergeability({
+          repoRoot: options.repoRoot,
+          store,
+          artifactId: id,
+          targetRef: options.targetRef,
+        });
+        const initialBaseRef =
+          activeArtifact.baseRef === "HEAD" ? mergeability.targetRef : activeArtifact.baseRef;
         const resolvedBaseBranch =
           explicitBaseBranch.length > 0
             ? explicitBaseBranch
-            : prPayload.baseRef === "main" || prPayload.baseRef === "master"
-              ? prPayload.baseRef
-              : remoteBranchExists(options.repoRoot, remote, prPayload.baseRef)
-                ? prPayload.baseRef
+            : initialBaseRef === "main" || initialBaseRef === "master"
+              ? initialBaseRef
+              : remoteBranchExists(options.repoRoot, remote, initialBaseRef)
+                ? initialBaseRef
                 : "main";
-        const effectivePrPayload =
-          resolvedBaseBranch === prPayload.baseRef
-            ? prPayload
-            : { ...prPayload, baseRef: resolvedBaseBranch };
+        const effectivePrPayload = buildPrPayload(
+          activeArtifact,
+          { ...mergeability, branchName },
+          patch.diff,
+          manifest,
+          {
+            publicOrigin: resolvePublicOrigin(req, options.publicBaseUrl),
+            testReport,
+            baseRefOverride: resolvedBaseBranch,
+          },
+        );
         const gitPushCommand = buildGitPushCommand(branchName, remote);
         const ghPrCommand = buildGhPrCommand(effectivePrPayload, repo || undefined);
 
@@ -1069,10 +1071,10 @@ export function createFeedbackRuntimeHandler(options: FeedbackRuntimeServerOptio
               "user-agent": "exp-feedback-runtime",
             },
             body: JSON.stringify({
-              title: prPayload.title,
+              title: effectivePrPayload.title,
               head: branchName,
               base: resolvedBaseBranch,
-              body: prPayload.body,
+              body: effectivePrPayload.body,
             }),
           });
         } catch (fetchErr) {

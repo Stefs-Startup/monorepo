@@ -6,11 +6,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { cleanGitEnv } from "@cmp/exp-feedback-runtime";
+import { cleanGitEnv, FilesystemArtifactStore } from "@cmp/exp-feedback-runtime";
 import { A2UI_VERSION, POCKET_CHEF_CATALOG_ID, validateA2UiServerEnvelope, type A2UiServerEnvelope } from "./domain/a2ui.js";
 import type { RelationshipMemory } from "./domain/models.js";
 import { EvalStore } from "./eval-store.js";
 import {
+  bootstrapGuestPrReviewArtifact,
+  defaultPocketChefBackgroundRegressionRunner,
   defaultPocketChefPreviewBuilder,
   injectFeedbackWidgetIntoPreviewHtml,
   renderEvalsDashboardFromSource,
@@ -1164,16 +1166,12 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       assert.equal(prJson.mergeability.targetRef, "main");
       assert.equal(prJson.prPayload.mergeable, true);
       assert.equal(prJson.prPayload.baseRef, "main");
-      assert.ok(
-        prJson.prPayload.body.includes(
-          `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/baseline-preview/index.html`,
-        ),
+      assert.equal(
+        prJson.prPayload.body.includes("http://127.0.0.1"),
+        false,
+        "PR body must not emit unreachable loopback preview URLs",
       );
-      assert.ok(
-        prJson.prPayload.body.includes(
-          `${baseUrl}/__feedback/artifacts/${encodeURIComponent(artifact.id)}/preview/index.html`,
-        ),
-      );
+      assert.ok(prJson.prPayload.body.includes("guest-pr-preview.sh"));
       assert.ok(prJson.prPayload.body.includes("Co-authored-by:"));
       assert.equal(prJson.testReport.inlinePassed, true);
       assert.ok(prJson.testReport.passedCount >= 1);
@@ -2246,14 +2244,14 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
       assert.ok(guestHtml.includes("scroll-margin-top: 76px"));
       assert.equal(guestHtml.includes("Live /evals Preview"), false);
       assert.equal(guestHtml.includes('data-preview-banner="true"'), false);
-      assert.ok(guestHtml.includes(`Guest Mode — Viewing Proposed Change (<code>${artifact.id}</code>)`));
-      assert.ok(guestHtml.includes("Chat Explanation (What &amp; Why):"));
+      assert.ok(guestHtml.includes(`Guest Mode — Proposed Change (<code>${artifact.id}</code>)`));
+      assert.ok(guestHtml.includes("What &amp; Why:"));
       assert.ok(guestHtml.includes("Update evals title to Guest Preview v99"));
       assert.equal(guestHtml.includes("sk-secret1234567890abcdef"), false);
       assert.ok(
         guestHtml.includes(`href="/__feedback/review?id=${encodeURIComponent(artifact.id)}"`),
       );
-      assert.ok(guestHtml.includes("Review &amp; Send to GitHub PR"));
+      assert.ok(guestHtml.includes("Compare Before / After"));
       assert.ok(guestHtml.includes("Exit Guest Preview"));
       assert.ok(
         guestHtml.includes(
@@ -2306,9 +2304,14 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
         typeof openPrBody.gitPushCommand === "string" &&
           openPrBody.gitPushCommand.includes("git push"),
       );
+      assert.equal(
+        typeof openPrBody.prPayload?.body === "string" &&
+          openPrBody.prPayload.body.includes("http://127.0.0.1"),
+        false,
+      );
       assert.ok(
         typeof openPrBody.prPayload?.body === "string" &&
-          openPrBody.prPayload.body.includes(`guest_preview=${artifact.id}`),
+          openPrBody.prPayload.body.includes("./apps/pocket-chef-api/scripts/guest-pr-preview.sh"),
       );
 
       // 7. GET /__feedback/artifacts/:id/conversation works through @cmp/pocket-chef-api
@@ -2438,6 +2441,202 @@ describe("@cmp/pocket-chef-api HTTP, SSE, LLM, Zero-PII & Closed-Loop Calibratio
     } finally {
       fs.rmSync(tempWorktree, { recursive: true, force: true });
       fs.rmSync(tempPreviewDir, { recursive: true, force: true });
+    }
+  });
+
+  it("bootstraps a self-contained Guest Mode PR review artifact from HEAD Feedback-* commit trailers and serves Before/After + conversation", async () => {
+    const srcRepo = makeTempDir();
+    const clonedRepo = makeTempDir();
+    const artifactsDir = makeTempDir();
+    const dataDir = makeTempDir();
+    const bundlePath = path.join(makeTempDir(), "guest-seed.bundle");
+    const prevGuestMode = process.env.POCKET_CHEF_GUEST_MODE;
+
+    const runGitIn = (cwd: string, args: string[]) =>
+      execFileSync("git", args, { cwd, env: cleanGitEnv(), stdio: "pipe" });
+
+    try {
+      const apiSrc = path.join(srcRepo, "apps/pocket-chef-api/src");
+      fs.mkdirSync(apiSrc, { recursive: true });
+      fs.writeFileSync(path.join(srcRepo, "package.json"), JSON.stringify({ name: "tmp-monorepo", private: true }), "utf8");
+      fs.writeFileSync(path.join(srcRepo, "apps/pocket-chef-api/package.json"), JSON.stringify({ name: "@cmp/pocket-chef-api", type: "module" }), "utf8");
+      const evalStorePath = path.join(apiSrc, "eval-store.ts");
+      fs.writeFileSync(
+        evalStorePath,
+        `export class EvalStore { renderDashboardHtml() { return \`<!doctype html><html><head></head><body><h1>Baseline Evals</h1></body></html>\`; } }\n`,
+        "utf8",
+      );
+      runGitIn(srcRepo, ["init", "-b", "main"]);
+      runGitIn(srcRepo, ["config", "user.name", "Sandbox User"]);
+      runGitIn(srcRepo, ["config", "user.email", "sandbox@example.com"]);
+      runGitIn(srcRepo, ["add", "-A"]);
+      runGitIn(srcRepo, ["commit", "-m", "chore: base snapshot"]);
+
+      fs.writeFileSync(
+        evalStorePath,
+        `export class EvalStore { renderDashboardHtml() { return \`<!doctype html><html><head></head><body><h1>Candidate SVG Charts</h1></body></html>\`; } }\n`,
+        "utf8",
+      );
+      const turnsB64 = Buffer.from(
+        JSON.stringify([
+          { role: "user", text: "So lets add charts" },
+          { role: "assistant", text: "Added Candidate SVG Charts" },
+        ]),
+        "utf8",
+      ).toString("base64");
+      runGitIn(srcRepo, ["add", "-A"]);
+      runGitIn(srcRepo, [
+        "commit",
+        "-m",
+        [
+          "feat(pocket-chef-evals): so lets add charts",
+          "",
+          "Feedback-Artifact-Id: art-guest-boot-01",
+          "Feedback-Feature-Id: pocket-chef-evals",
+          "Feedback-Base-Ref: main",
+          "Feedback-Prompt: So lets add charts",
+          "Feedback-Summary: Added Candidate SVG Charts",
+          "Feedback-Model: gemini/gemini-3.8-flash (pool)",
+          `Feedback-Conversation-B64: ${turnsB64}`,
+        ].join("\n"),
+      ]);
+      runGitIn(srcRepo, ["bundle", "create", bundlePath, "--all"]);
+      fs.rmSync(clonedRepo, { recursive: true, force: true });
+      execFileSync("git", ["clone", "--quiet", bundlePath, clonedRepo], {
+        env: cleanGitEnv(),
+        stdio: "pipe",
+      });
+
+      const hydratedId = bootstrapGuestPrReviewArtifact({
+        repoRoot: clonedRepo,
+        artifactsDir,
+        previewBuilder: defaultPocketChefPreviewBuilder,
+      });
+      assert.equal(hydratedId, "art-guest-boot-01");
+
+      process.env.POCKET_CHEF_GUEST_MODE = "1";
+      const api = createPocketChefApiServer({
+        dataDir,
+        feedbackRepoRoot: clonedRepo,
+        feedbackArtifactsDir: artifactsDir,
+      });
+      const address = await api.listen(0);
+      const baseUrl = `http://127.0.0.1:${address.port}`;
+      try {
+        const rootRes = await fetch(`${baseUrl}/`, { redirect: "manual" });
+        assert.equal(rootRes.status, 302);
+        assert.equal(rootRes.headers.get("location"), "/evals?guest_preview=art-guest-boot-01");
+
+        const evalsRes = await fetch(`${baseUrl}/evals?guest_preview=art-guest-boot-01`);
+        assert.equal(evalsRes.status, 200);
+        const evalsHtml = await evalsRes.text();
+        assert.ok(evalsHtml.includes("Candidate SVG Charts"));
+        assert.ok(evalsHtml.includes('reviewer-artifact="art-guest-boot-01"'));
+        assert.ok(evalsHtml.includes("Compare Before / After"));
+
+        const baseRes = await fetch(`${baseUrl}/__feedback/artifacts/art-guest-boot-01/baseline-preview/index.html`);
+        assert.equal(baseRes.status, 200);
+        const baseHtml = await baseRes.text();
+        assert.ok(baseHtml.includes("Baseline Evals"));
+
+        const candRes = await fetch(`${baseUrl}/__feedback/artifacts/art-guest-boot-01/preview/index.html`);
+        assert.equal(candRes.status, 200);
+        const candHtml = await candRes.text();
+        assert.ok(candHtml.includes("Candidate SVG Charts"));
+
+        const convRes = await fetch(`${baseUrl}/__feedback/artifacts/art-guest-boot-01/conversation`);
+        assert.equal(convRes.status, 200);
+        const conv = (await convRes.json()) as { turns: Array<{ role: string; text: string }> };
+        assert.deepEqual(conv.turns, [
+          { role: "user", text: "So lets add charts" },
+          { role: "assistant", text: "Added Candidate SVG Charts" },
+        ]);
+
+        const reviewRes = await fetch(`${baseUrl}/__feedback/review?id=art-guest-boot-01`);
+        assert.equal(reviewRes.status, 200);
+        const reviewHtml = await reviewRes.text();
+        assert.ok(reviewHtml.includes('data-mergeable="true"'));
+
+        const origRes = await fetch(`${baseUrl}/evals?guest_mode=original`);
+        assert.equal(origRes.status, 200);
+        const origHtml = await origRes.text();
+        assert.equal(origHtml.includes("data-guest-preview-banner"), false);
+      } finally {
+        await api.close();
+      }
+    } finally {
+      if (prevGuestMode === undefined) {
+        delete process.env.POCKET_CHEF_GUEST_MODE;
+      } else {
+        process.env.POCKET_CHEF_GUEST_MODE = prevGuestMode;
+      }
+      fs.rmSync(srcRepo, { recursive: true, force: true });
+      fs.rmSync(clonedRepo, { recursive: true, force: true });
+      fs.rmSync(artifactsDir, { recursive: true, force: true });
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(bundlePath), { recursive: true, force: true });
+    }
+  });
+
+  it("executes real nested src/domain/domain.test.ts in defaultPocketChefBackgroundRegressionRunner", async () => {
+    const repoRoot = makeTempDir();
+    const artifactsDir = makeTempDir();
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    const apiRoot = path.resolve(thisDir, "../..");
+    const runGitIn = (args: string[]) =>
+      execFileSync("git", args, { cwd: repoRoot, env: cleanGitEnv(), stdio: "pipe" });
+
+    try {
+      const destApi = path.join(repoRoot, "apps/pocket-chef-api");
+      fs.mkdirSync(path.join(destApi, "src"), { recursive: true });
+      fs.cpSync(path.join(apiRoot, "src/domain"), path.join(destApi, "src/domain"), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(destApi, "package.json"), JSON.stringify({ name: "@cmp/pocket-chef-api", type: "module" }), "utf8");
+      runGitIn(["init", "-b", "main"]);
+      runGitIn(["config", "user.name", "Test User"]);
+      runGitIn(["config", "user.email", "test@example.com"]);
+      runGitIn(["add", "-A"]);
+      runGitIn(["commit", "-m", "chore: seed real domain"]);
+
+      const artifactId = "art-real-domain-bg";
+      const store = new FilesystemArtifactStore(artifactsDir);
+      store.saveArtifact(
+        {
+          id: artifactId,
+          featureId: "pocket-chef-coach",
+          status: "pending_review",
+          createdAt: "2026-12-19T00:00:00.000Z",
+          updatedAt: "2026-12-19T00:00:00.000Z",
+          baseRef: "main",
+          prompt: "noop check",
+          context: { featureId: "pocket-chef-coach", route: "/evals", selector: "body", domSnippet: "", consoleErrors: [] },
+          provider: "gemini",
+          model: "gemini-3.8-flash",
+          mode: "pool",
+          touchedFiles: [],
+          patchPath: store.patchPath(artifactId),
+          previewPath: store.previewDir(artifactId),
+        },
+        "",
+      );
+
+      const result = await defaultPocketChefBackgroundRegressionRunner({
+        repoRoot,
+        store,
+        artifactId,
+        manifest: {
+          featureId: "pocket-chef-coach",
+          name: "Pocket Chef Culinary Coach",
+          allowedGlobs: ["apps/pocket-chef-api/src/domain/**"],
+        },
+      });
+      assert.equal(result.ok, true, result.summary);
+      assert.ok(result.summary.includes("7 tests passed"), `Expected real 7 domain tests, got: ${result.summary}`);
+      assert.ok(result.summary.includes("Static key-path regression invariants passed"));
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+      fs.rmSync(artifactsDir, { recursive: true, force: true });
     }
   });
 });

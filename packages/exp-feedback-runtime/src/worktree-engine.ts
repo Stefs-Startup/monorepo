@@ -126,6 +126,17 @@ export interface BuildPrPayloadOptions {
   readonly publicOrigin?: string;
   readonly testReport?: ArtifactTestReport | null;
   readonly changeSummary?: string;
+  readonly baseRefOverride?: string;
+}
+
+export interface GuestCommitMetadata {
+  readonly artifactId: string;
+  readonly featureId: string;
+  readonly baseRef?: string;
+  readonly prompt?: string;
+  readonly changeSummary?: string;
+  readonly model?: string;
+  readonly conversationTurns?: readonly { readonly role: "user" | "assistant"; readonly text: string }[];
 }
 
 export interface ExecuteRefinementOptions {
@@ -200,6 +211,187 @@ function truncateOnWordBoundary(text: string, maxLength = 72): string {
       ? slice.slice(0, lastSpace).replace(/[\s,.;:!?-]+$/, "")
       : slice.trimEnd();
   return `${cut || slice.trimEnd()}...`;
+}
+
+/**
+ * Returns true only for publicly routable `http:` / `https:` origins.
+ * Rejects loopback, `.local`, `.localhost`, `0.0.0.0`, IPv6 loopback, and RFC1918 private ranges.
+ */
+export function isPublicRoutableOrigin(origin?: string): boolean {
+  if (!origin || origin.trim().length === 0) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(origin.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".local") ||
+    host.endsWith(".localhost") ||
+    host.startsWith("127.")
+  ) {
+    return false;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return false;
+  }
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return false;
+  }
+  const match172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (match172) {
+    const secondOctet = Number(match172[1]);
+    if (secondOctet >= 16 && secondOctet <= 31) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Formats a prompt/summary line as a Conventional Commits subject:
+ * trims leading punctuation, lowercases sentence-case lead words while preserving
+ * acronyms (SVG, API, PR, PII, SLO, URL, etc.), and truncates on a word boundary.
+ */
+export function formatConventionalPrSubject(rawText: string, maxLength = 72): string {
+  const cleaned = rawText
+    .replace(/\s+/g, " ")
+    .replace(/^[\s\-–—:;,.!?'"`]+/, "")
+    .trim();
+  const base = cleaned.length > 0 ? cleaned : "refinement update";
+  const leadWordMatch = /^([A-Za-z]+)(.*)$/.exec(base);
+  let normalized = base;
+  if (leadWordMatch) {
+    const leadWord = leadWordMatch[1];
+    const rest = leadWordMatch[2];
+    const isAcronym =
+      leadWord.length >= 2 &&
+      leadWord === leadWord.toUpperCase() &&
+      /^[A-Z]+$/.test(leadWord);
+    if (!isAcronym && leadWord[0] !== leadWord[0].toLowerCase()) {
+      normalized = `${leadWord[0].toLowerCase()}${leadWord.slice(1)}${rest}`;
+    }
+  }
+  return truncateOnWordBoundary(normalized, maxLength);
+}
+
+const MAX_TRAILER_TEXT_CHARS = 500;
+const MAX_CONVERSATION_TRAILER_BYTES = 8_192;
+
+function toSingleLineTrailer(value: string, maxChars = MAX_TRAILER_TEXT_CHARS): string {
+  const single = scrubSecrets(value).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  return truncateOnWordBoundary(single, maxChars);
+}
+
+function encodeConversationTrailer(
+  turns?: readonly { readonly role: string; readonly text: string }[],
+): string | null {
+  if (!Array.isArray(turns) || turns.length === 0) {
+    return null;
+  }
+  const sanitized: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const turn of turns) {
+    if ((turn.role !== "user" && turn.role !== "assistant") || typeof turn.text !== "string") {
+      continue;
+    }
+    const text = scrubSecrets(turn.text).trim().slice(0, 1_000);
+    if (text.length === 0) {
+      continue;
+    }
+    sanitized.push({ role: turn.role, text });
+  }
+  if (sanitized.length === 0) {
+    return null;
+  }
+  // Keep newest turns if encoded payload would exceed trailer size cap.
+  let slice = sanitized.slice(-12);
+  while (slice.length > 0) {
+    const encoded = Buffer.from(JSON.stringify(slice), "utf8").toString("base64");
+    if (Buffer.byteLength(encoded, "utf8") <= MAX_CONVERSATION_TRAILER_BYTES) {
+      return encoded;
+    }
+    slice = slice.slice(1);
+  }
+  return null;
+}
+
+/**
+ * Parses EXP-006 `Feedback-*` commit trailers written by `promoteArtifactToLocalBranch()`.
+ * Returns `null` when `Feedback-Artifact-Id` or `Feedback-Feature-Id` is absent.
+ */
+export function parseFeedbackCommitTrailers(commitMessage: string): GuestCommitMetadata | null {
+  const lines = commitMessage.split(/\r?\n/);
+  const map = new Map<string, string>();
+  for (const line of lines) {
+    const match = /^(Feedback-[A-Za-z0-9-]+):\s*(.*)$/.exec(line.trim());
+    if (match) {
+      map.set(match[1], match[2].trim());
+    }
+  }
+  const artifactId = map.get("Feedback-Artifact-Id") ?? "";
+  const featureId = map.get("Feedback-Feature-Id") ?? "";
+  if (!artifactId || !featureId) {
+    return null;
+  }
+
+  let conversationTurns: Array<{ role: "user" | "assistant"; text: string }> | undefined;
+  const rawConvB64 = map.get("Feedback-Conversation-B64");
+  if (rawConvB64 && Buffer.byteLength(rawConvB64, "utf8") <= MAX_CONVERSATION_TRAILER_BYTES + 256) {
+    try {
+      const parsed = JSON.parse(Buffer.from(rawConvB64, "base64").toString("utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        const cleanTurns: Array<{ role: "user" | "assistant"; text: string }> = [];
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === "object" &&
+            ((item as { role?: unknown }).role === "user" ||
+              (item as { role?: unknown }).role === "assistant") &&
+            typeof (item as { text?: unknown }).text === "string"
+          ) {
+            const text = scrubSecrets((item as { text: string }).text).trim().slice(0, 2_000);
+            if (text.length > 0) {
+              cleanTurns.push({
+                role: (item as { role: "user" | "assistant" }).role,
+                text,
+              });
+            }
+          }
+        }
+        if (cleanTurns.length > 0) {
+          conversationTurns = cleanTurns;
+        }
+      }
+    } catch {
+      // Ignore malformed conversation trailer.
+    }
+  }
+
+  const baseRef = map.get("Feedback-Base-Ref");
+  const prompt = map.get("Feedback-Prompt");
+  const changeSummary = map.get("Feedback-Summary");
+  const model = map.get("Feedback-Model");
+
+  return {
+    artifactId,
+    featureId,
+    ...(baseRef ? { baseRef: scrubSecrets(baseRef) } : {}),
+    ...(prompt ? { prompt: scrubSecrets(prompt) } : {}),
+    ...(changeSummary ? { changeSummary: scrubSecrets(changeSummary) } : {}),
+    ...(model ? { model: scrubSecrets(model) } : {}),
+    ...(conversationTurns ? { conversationTurns } : {}),
+  };
 }
 
 function deriveFallbackFeatureTests(
@@ -1243,6 +1435,25 @@ export function promoteArtifactToLocalBranch(
       );
     }
 
+    const scrubbedFirstLine = scrubSecrets(artifact.prompt).split(/\r?\n/)[0]?.trim() || "refinement update";
+    const commitSubject = `feat(${artifact.featureId}): ${formatConventionalPrSubject(scrubbedFirstLine, 72)}`;
+    const resolvedBaseRef = resolveDisplayRef(repoRoot, targetRef);
+    const storedConversation = store.readConversation(artifact.id);
+    const encodedConversation = encodeConversationTrailer(storedConversation?.turns);
+    const trailerLines = [
+      `Feedback-Artifact-Id: ${artifact.id}`,
+      `Feedback-Feature-Id: ${artifact.featureId}`,
+      `Feedback-Base-Ref: ${resolvedBaseRef}`,
+      `Feedback-Prompt: ${toSingleLineTrailer(artifact.prompt)}`,
+      ...(artifact.changeSummary
+        ? [`Feedback-Summary: ${toSingleLineTrailer(artifact.changeSummary)}`]
+        : []),
+      `Feedback-Model: ${scrubSecrets(`${artifact.provider}/${artifact.model} (${artifact.mode})`)}`,
+      ...(encodedConversation ? [`Feedback-Conversation-B64: ${encodedConversation}`] : []),
+      "Co-authored-by: EXP-006 Feedback Runtime <exp-006-runtime@local>",
+    ];
+    const commitMessage = `${commitSubject}\n\n${trailerLines.join("\n")}`;
+
     runGit(tempWorktreeDir, ["checkout", "-b", branchName]);
     runGit(tempWorktreeDir, ["apply", patchFile]);
     runGit(tempWorktreeDir, ["add", "-A"]);
@@ -1254,7 +1465,7 @@ export function promoteArtifactToLocalBranch(
       "commit",
       "--no-verify",
       "-m",
-      `refine(${artifact.featureId}): promote runtime artifact ${artifact.id}`,
+      commitMessage,
     ]);
 
     return store.updateStatus(artifactId, "promoted", { promotedBranch: branchName });
@@ -1528,21 +1739,20 @@ export function buildPrPayload(
   options?: BuildPrPayloadOptions,
 ): ArtifactPrPayload {
   const scrubbedPrompt = scrubSecrets(artifact.prompt).trim();
-  const firstLine = scrubbedPrompt.split(/\r?\n/)[0]?.trim() || "Refinement update";
-  const shortSummary = truncateOnWordBoundary(firstLine, 72);
-  const title = `refine(${artifact.featureId}): ${shortSummary}`;
+  const firstLine = scrubbedPrompt.split(/\r?\n/)[0]?.trim() || "refinement update";
+  const shortSummary = formatConventionalPrSubject(firstLine, 72);
+  const title = `feat(${artifact.featureId}): ${shortSummary}`;
   const encodedId = encodeURIComponent(artifact.id);
   const diffBytes = Buffer.byteLength(patchDiff, "utf8");
   const uniqueTouchedFiles = Array.from(new Set(artifact.touchedFiles));
   const effectiveBaseRef =
-    artifact.baseRef === "HEAD" ? mergeability.targetRef : artifact.baseRef;
-  const originPrefix = options?.publicOrigin
-    ? options.publicOrigin.trim().replace(/\/+$/, "")
-    : "";
-  const baselineUrl = `${originPrefix}/__feedback/artifacts/${encodedId}/baseline-preview/index.html`;
-  const candidateUrl = `${originPrefix}/__feedback/artifacts/${encodedId}/preview/index.html`;
-  const reviewUrl = `${originPrefix}/__feedback/review?id=${encodedId}`;
-  const guestPreviewUrl = `${originPrefix}/evals?guest_preview=${encodedId}`;
+    options?.baseRefOverride?.trim() ||
+    (artifact.baseRef === "HEAD" ? mergeability.targetRef : artifact.baseRef);
+  const hasPublicOrigin = isPublicRoutableOrigin(options?.publicOrigin);
+  const originPrefix =
+    hasPublicOrigin && options?.publicOrigin
+      ? options.publicOrigin.trim().replace(/\/+$/, "")
+      : "";
   const changeSummary = scrubSecrets(options?.changeSummary ?? artifact.changeSummary ?? "").trim();
   const effectiveChangeSummary =
     changeSummary.length > 0
@@ -1560,8 +1770,41 @@ export function buildPrPayload(
       : []),
   ];
   const mergeStatusLine = mergeability.mergeable
-    ? `- **Mergeability:** Mergeable ✓ against \`${mergeability.targetRef}\``
-    : `- **Mergeability:** Merge Conflict ✗ against \`${mergeability.targetRef}\`${mergeability.reason ? ` (${scrubSecrets(mergeability.reason)})` : ""}`;
+    ? `- **Mergeability:** Mergeable ✓ against \`${effectiveBaseRef}\``
+    : `- **Mergeability:** Merge Conflict ✗ against \`${effectiveBaseRef}\`${mergeability.reason ? ` (${scrubSecrets(mergeability.reason)})` : ""}`;
+
+  const guestModeSection = hasPublicOrigin
+    ? [
+        `## Launch in Guest Mode (Straight to Change)`,
+        `- **Guest Mode Preview Link:** ${originPrefix}/evals?guest_preview=${encodedId}`,
+        `- **Start Guest Container Locally:**`,
+        "```bash",
+        `gh pr checkout ${mergeability.branchName}`,
+        `./apps/pocket-chef-api/scripts/guest-pr-preview.sh`,
+        "```",
+      ]
+    : [
+        `## Launch in Guest Mode (Containerized Review — Straight to Change)`,
+        `- **Hosted CI Preview (Company Deployment):** \`PR Preview · Pocket Chef Guest\` deploys a zero-traffic Cloud Run \`pr-<number>\` preview container and posts the live HTTPS Guest Mode URL + \`/__feedback/review\` link in a sticky PR comment when WIF secrets are configured.`,
+        `- **Self-Contained Local Container (Before/After + PR Chat Included):**`,
+        "```bash",
+        `gh pr checkout ${mergeability.branchName}`,
+        `./apps/pocket-chef-api/scripts/guest-pr-preview.sh`,
+        `# Open http://localhost:8787/ — auto-loads this PR's live change, Refine chat explanation, and /__feedback/review Before/After diff`,
+        "```",
+      ];
+
+  const previewLinksSection = hasPublicOrigin
+    ? [
+        `## Before / After Test Deploy Previews`,
+        `- **Previous Test Deploy (Baseline):** ${originPrefix}/__feedback/artifacts/${encodedId}/baseline-preview/index.html`,
+        `- **Updated Test Deploy (Candidate):** ${originPrefix}/__feedback/artifacts/${encodedId}/preview/index.html`,
+        `- **Side-by-Side Triage Review:** ${originPrefix}/__feedback/review?id=${encodedId}`,
+      ]
+    : [
+        `## Before / After Test Deploy Previews`,
+        `- Local loopback URLs (\`127.0.0.1\` / \`localhost\`) are omitted because contributor machines are unreachable from GitHub. Reviewers inspect live Before (\`base\`) vs After (\`head\`) inside the containerized Guest Mode preview above (\`/__feedback/review\`).`,
+      ];
 
   const testReport = options?.testReport ?? null;
   const testReportSection = testReport
@@ -1585,12 +1828,7 @@ export function buildPrPayload(
     `- **Changed Files (${uniqueTouchedFiles.length} file${uniqueTouchedFiles.length === 1 ? "" : "s"}, ${diffBytes} bytes):**`,
     ...uniqueTouchedFiles.map((filePath) => `  - \`${filePath}\``),
     ``,
-    `## Launch in Guest Mode (Straight to Change)`,
-    `- **Guest Mode Preview Link:** ${guestPreviewUrl}`,
-    `- **Start Guest Container Locally:**`,
-    "```bash",
-    `docker compose -f apps/pocket-chef-api/docker-compose.guest.yml up`,
-    "```",
+    ...guestModeSection,
     ``,
     `## FeatureManifest Scope`,
     ...manifestScopeLines,
@@ -1598,10 +1836,7 @@ export function buildPrPayload(
     `## Changed Files (${uniqueTouchedFiles.length} file${uniqueTouchedFiles.length === 1 ? "" : "s"}, ${diffBytes} bytes)`,
     changedFilesSection,
     ``,
-    `## Before / After Test Deploy Previews`,
-    `- **Previous Test Deploy (Baseline):** ${baselineUrl}`,
-    `- **Updated Test Deploy (Candidate):** ${candidateUrl}`,
-    `- **Side-by-Side Triage Review:** ${reviewUrl}`,
+    ...previewLinksSection,
     ...testReportSection,
     ``,
     `## Verification & Merge Gate`,

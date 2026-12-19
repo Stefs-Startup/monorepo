@@ -407,19 +407,26 @@ const WIDGET_STYLES = `
   transform: translateX(-50%);
   z-index: 2147482999;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 6px 8px;
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 20px;
   background: rgba(15, 23, 42, 0.94);
   backdrop-filter: blur(8px);
   color: #ffffff;
   font-size: 12px;
+  white-space: nowrap;
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.34);
   border: 1px solid rgba(148, 163, 184, 0.35);
-  max-width: min(94vw, 760px);
+  max-width: calc(100vw - 24px);
+}
+@media (max-width: 900px) {
+  .preview-bar {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
 }
 .preview-bar[hidden] { display: none; }
 .preview-bar strong { color: #93c5fd; }
@@ -857,6 +864,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
   disconnectedCallback(): void {
     this.stopPickMode();
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      delete document.documentElement.dataset.efwDrawerOpen;
+    }
     if (this.highlightTimer) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
@@ -960,6 +970,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     });
 
     this.isOpen = true;
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      document.documentElement.dataset.efwDrawerOpen = "true";
+    }
     const backdrop = this.shadow.getElementById("efw-backdrop");
     if (backdrop) {
       backdrop.hidden = false;
@@ -982,6 +995,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       return;
     }
     this.isOpen = false;
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      delete document.documentElement.dataset.efwDrawerOpen;
+    }
     const backdrop = this.shadow.getElementById("efw-backdrop");
     if (backdrop) {
       backdrop.hidden = true;
@@ -1793,7 +1809,20 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           this.history.push(turn);
         }
         const { userMessage, assistantMessage, artifact } = formatReviewerPrExplanation(detail, artifactId);
-        if (!this.history.some((t) => t.role === "user" && scrubSecrets(t.text).trim() === userMessage.trim())) {
+        const promptNormalized = detail.prompt ? scrubSecrets(detail.prompt).trim() : "";
+        const hasEquivalentUserTurn =
+          hydratedTurns.length > 0 ||
+          this.history.some((t) => {
+            if (t.role !== "user") {
+              return false;
+            }
+            const existing = scrubSecrets(t.text).trim();
+            return (
+              existing === userMessage.trim() ||
+              (promptNormalized.length > 0 && existing === promptNormalized)
+            );
+          });
+        if (!hasEquivalentUserTurn) {
           this.appendMessage("user", userMessage);
           this.history.push({ role: "user", text: userMessage });
         }

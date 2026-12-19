@@ -6,7 +6,7 @@ export HOME="/tmp"
 REPO_ROOT="${POCKET_CHEF_FEEDBACK_REPO_ROOT:-/tmp/guest-repo}"
 ARTIFACTS_DIR="${POCKET_CHEF_FEEDBACK_ARTIFACTS_DIR:-/tmp/.feedback-artifacts}"
 DATA_DIR="${POCKET_CHEF_DATA_DIR:-/tmp/pocket-chef-data}"
-SEED_BUNDLE="/opt/repo-seed.bundle"
+SEED_BUNDLE="${POCKET_CHEF_GUEST_SEED_BUNDLE:-/opt/repo-seed.bundle}"
 
 mkdir -p "$ARTIFACTS_DIR" "$DATA_DIR"
 

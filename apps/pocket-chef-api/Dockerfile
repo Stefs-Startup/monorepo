@@ -58,21 +58,27 @@ RUN pnpm --filter @cmp/observability run build \
   && pnpm --filter @cmp/exp-feedback-runtime run build \
   && pnpm --filter @cmp/pocket-chef-api run build
 
-# Build a clean, secret-free single-commit git repository bundle for Guest Mode sandboxes
-RUN mkdir -p /tmp/seed-repo/apps/pocket-chef-api \
-  && cp /repo/package.json /tmp/seed-repo/package.json \
-  && cp /repo/apps/pocket-chef-api/package.json /tmp/seed-repo/apps/pocket-chef-api/package.json \
-  && cp /repo/apps/pocket-chef-api/tsconfig*.json /tmp/seed-repo/apps/pocket-chef-api/ \
-  && cp -R /repo/apps/pocket-chef-api/src /tmp/seed-repo/apps/pocket-chef-api/src \
-  && find /tmp/seed-repo -name '.env*' -delete \
-  && cd /tmp/seed-repo \
-  && git init -b main \
-  && git config user.name "Pocket Chef Sandbox" \
-  && git config user.email "sandbox@pocket-chef.local" \
-  && git add . \
-  && git commit -m "chore: seed guest sandbox repository" \
-  && git bundle create /opt/repo-seed.bundle --all \
-  && rm -rf /tmp/seed-repo
+# Use pre-built 2-commit PR bundle (base -> head with Feedback-* trailers) when staged,
+# otherwise fall back to a clean secret-free single-commit sandbox seed repository.
+RUN if [ -f /repo/apps/pocket-chef-api/.guest-seed/repo-seed.bundle ]; then \
+      cp /repo/apps/pocket-chef-api/.guest-seed/repo-seed.bundle /opt/repo-seed.bundle \
+      && rm -rf /repo/apps/pocket-chef-api/.guest-seed; \
+    else \
+      mkdir -p /tmp/seed-repo/apps/pocket-chef-api \
+      && cp /repo/package.json /tmp/seed-repo/package.json \
+      && cp /repo/apps/pocket-chef-api/package.json /tmp/seed-repo/apps/pocket-chef-api/package.json \
+      && cp /repo/apps/pocket-chef-api/tsconfig*.json /tmp/seed-repo/apps/pocket-chef-api/ \
+      && cp -R /repo/apps/pocket-chef-api/src /tmp/seed-repo/apps/pocket-chef-api/src \
+      && find /tmp/seed-repo -name '.env*' -delete \
+      && cd /tmp/seed-repo \
+      && git init -b main \
+      && git config user.name "Pocket Chef Sandbox" \
+      && git config user.email "sandbox@pocket-chef.local" \
+      && git add . \
+      && git commit -m "chore: seed guest sandbox repository" \
+      && git bundle create /opt/repo-seed.bundle --all \
+      && rm -rf /tmp/seed-repo; \
+    fi
 
 FROM node:22-slim AS guest-sandbox
 WORKDIR /repo
