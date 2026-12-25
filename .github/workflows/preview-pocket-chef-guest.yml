@@ -1,0 +1,43 @@
+# =============================================================================
+# PR Preview Deployment — Pocket Chef Guest Mode (EXP-006)
+# =============================================================================
+# Deploys a zero-traffic Cloud Run Guest Mode preview container hydrated with
+# the PR's 2-commit base -> head bundle and posts a sticky HTTPS preview link.
+# Skips gracefully when GCP Workload Identity Federation secrets are absent.
+# =============================================================================
+
+name: "PR Preview · Pocket Chef Guest"
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "apps/pocket-chef-api/**"
+      - "packages/exp-feedback-core/**"
+      - "packages/exp-feedback-widget/**"
+      - "packages/exp-feedback-runtime/**"
+      - "infra/deploy/services.json"
+      - "scripts/deploy.sh"
+      - ".github/workflows/reusable-web-preview.yml"
+      - ".github/workflows/preview-pocket-chef-guest.yml"
+
+concurrency:
+  group: preview-pocket-chef-guest-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  preview:
+    uses: ./.github/workflows/reusable-web-preview.yml
+    with:
+      surface: pocket-chef-guest
+      pr-number: ${{ github.event.pull_request.number }}
+      build-mode: buildx
+    secrets:
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}

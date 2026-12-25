@@ -73,6 +73,15 @@ importers:
 
   apps/pocket-chef-api:
     dependencies:
+      '@cmp/exp-feedback-core':
+        specifier: workspace:*
+        version: link:../../packages/exp-feedback-core
+      '@cmp/exp-feedback-runtime':
+        specifier: workspace:*
+        version: link:../../packages/exp-feedback-runtime
+      '@cmp/exp-feedback-widget':
+        specifier: workspace:*
+        version: link:../../packages/exp-feedback-widget
       '@cmp/observability':
         specifier: workspace:*
         version: link:../../packages/observability

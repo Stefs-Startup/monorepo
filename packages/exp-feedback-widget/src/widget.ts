@@ -12,6 +12,8 @@ export const WIDGET_TAG_NAME = "exp-feedback-widget";
 export const CMP_WIDGET_TAG_NAME = "cmp-feedback";
 export const DEFAULT_MODEL_PROVIDER: ModelProvider = "gemini";
 export const DEFAULT_MODEL_NAME = "gemini-3.8-flash";
+export const LOCAL_OLLAMA_PROVIDER: ModelProvider = "ollama";
+export const LOCAL_OLLAMA_MODEL = "qwen2.5:0.5b";
 const CHAT_STORAGE_KEY = "cmp_feedback_chat_v1";
 const OPEN_STORAGE_KEY = "cmp_feedback_open_v1";
 const DEV_MODE_STORAGE_KEY = "cmp_feedback_dev_mode_v1";
@@ -53,6 +55,27 @@ interface ArtifactBubbleData {
   metrics?: JobMetrics;
   status?: string;
   branchName?: string;
+  prUrl?: string;
+  prNumber?: number;
+}
+
+interface ArtifactPrControl {
+  btnEl: HTMLButtonElement;
+  statusEl: HTMLElement;
+  artifact: ArtifactBubbleData;
+}
+
+interface OpenPrResponse {
+  ok?: boolean;
+  mode?: string;
+  prUrl?: string;
+  prNumber?: number;
+  branchName?: string;
+  gitPushCommand?: string;
+  ghPrCommand?: string;
+  reason?: string;
+  error?: string;
+  message?: string;
 }
 
 interface AnalysisBubbleData {
@@ -72,6 +95,7 @@ interface AnalysisBubbleData {
 
 interface StoredTurn extends ChatMessage {
   isError?: boolean;
+  isAuthError?: boolean;
   retryPrompt?: string;
   failedSteps?: JobStep[];
   artifact?: ArtifactBubbleData;
@@ -92,6 +116,284 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const AUTH_ERROR_CODES = new Set([
+  "missing_credentials",
+  "missing_api_key",
+  "unauthorized",
+  "auth_error",
+  "invalid_api_key",
+]);
+
+const AUTH_ERROR_PATTERN =
+  /missing\s+(api[\s_-]*key|credentials)|unauthorized|no\s+api[\s_-]*key|api[\s_-]*key\s+(is\s+)?(required|missing|not\s+configured|invalid)|byok/i;
+
+export function parseErrorResponseBody(rawBody: string, fallback = ""): string {
+  const trimmed = rawBody.trim();
+  if (!trimmed) {
+    return fallback ? scrubSecrets(fallback) : "";
+  }
+
+  let extracted = "";
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (typeof parsed === "string") {
+      extracted = parsed.trim();
+    } else if (parsed && typeof parsed === "object") {
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.message === "string" && obj.message.trim()) {
+        extracted = obj.message.trim();
+      } else if (typeof obj.error === "string" && obj.error.trim()) {
+        extracted = obj.error.trim();
+      } else if (obj.error && typeof obj.error === "object") {
+        const nested = obj.error as Record<string, unknown>;
+        if (typeof nested.message === "string" && nested.message.trim()) {
+          extracted = nested.message.trim();
+        }
+      } else if (typeof obj.detail === "string" && obj.detail.trim()) {
+        extracted = obj.detail.trim();
+      }
+    }
+  } catch {
+    // Non-JSON response body; fall back to plain text below.
+  }
+
+  if (!extracted) {
+    extracted = trimmed.slice(0, 240);
+  }
+  return scrubSecrets(extracted);
+}
+
+export function sanitizeSafeHttpUrl(rawUrl?: string): string | null {
+  if (typeof rawUrl !== "string") {
+    return null;
+  }
+  const cleaned = scrubSecrets(rawUrl.trim());
+  if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+const DRY_RUN_BTN_LABEL = "Local Only (Not on GitHub)";
+const DRY_RUN_BAR_TEXT = "Not on GitHub (local branch)";
+
+function formatPrOpenedLabel(prNumber?: number): string {
+  return typeof prNumber === "number" ? `PR #${prNumber} Opened ✓` : "PR Opened ✓";
+}
+
+function formatOpenPrLinkLabel(prNumber?: number): string {
+  return typeof prNumber === "number"
+    ? `Open PR #${prNumber} on GitHub ↗`
+    : "Open PR on GitHub ↗";
+}
+
+export function formatPrDryRunCommand(gitPushCommand?: string, ghPrCommand?: string): string {
+  return [gitPushCommand, ghPrCommand]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .map((part) => scrubSecrets(part.trim()))
+    .join(" && ");
+}
+
+export interface FeedbackHealthResponse {
+  status?: string;
+  defaultProvider?: string;
+  provider?: string;
+  missingDefaultKey?: boolean;
+  message?: string;
+  warning?: string;
+  error?: string;
+}
+
+export function formatPreflightWarning(
+  health: FeedbackHealthResponse,
+  activeProvider: string = DEFAULT_MODEL_PROVIDER,
+): string | null {
+  const status = typeof health.status === "string" ? health.status.toLowerCase() : "";
+  const isUnhealthy =
+    Boolean(health.missingDefaultKey) || status === "broken" || status === "degraded";
+  if (!isUnhealthy) {
+    return null;
+  }
+  const provider = health.defaultProvider || health.provider || activeProvider || DEFAULT_MODEL_PROVIDER;
+  if (health.missingDefaultKey) {
+    return `Loop warning: No server API key configured for ${provider}. Add a BYOK key or switch to Local Ollama.`;
+  }
+  const detail = (health.message || health.warning || health.error || "").trim();
+  if (detail) {
+    return `Loop warning: ${scrubSecrets(detail)}`;
+  }
+  return `Loop warning: Feedback backend is ${status} for ${provider}. Add a BYOK key or switch to Local Ollama.`;
+}
+
+export interface ReviewerArtifactDetail {
+  id?: string;
+  featureId?: string;
+  status?: string;
+  prompt?: string;
+  baseRef?: string;
+  promotedBranch?: string;
+  branchName?: string;
+  prUrl?: string;
+  prNumber?: number;
+  touchedFiles?: string[];
+  changedFiles?: string[];
+  patchDiff?: string;
+  diff?: string;
+  mergeability?: {
+    mergeable?: boolean;
+    targetRef?: string;
+    branchName?: string;
+    reason?: string;
+  };
+  prPayload?: {
+    title?: string;
+    branchName?: string;
+    baseRef?: string;
+    mergeable?: boolean;
+    body?: string;
+  };
+  testReport?: {
+    inlinePassed?: boolean;
+    passedCount?: number;
+    totalCount?: number;
+    backgroundStatus?: string;
+    backgroundSummary?: string;
+  };
+  conversation?: {
+    turns?: Array<{ role?: string; text?: string }>;
+  };
+}
+
+export function normalizeConversationTurns(
+  turns?: ReadonlyArray<{ role?: string; text?: string }>,
+  existingTurns: ReadonlyArray<ChatMessage> = [],
+): ChatMessage[] {
+  if (!Array.isArray(turns)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  for (const existing of existingTurns) {
+    if (existing.role === "user" || existing.role === "assistant") {
+      seen.add(`${existing.role}\0${scrubSecrets(existing.text).trim()}`);
+    }
+  }
+  const normalized: ChatMessage[] = [];
+  for (const raw of turns) {
+    if (!raw || (raw.role !== "user" && raw.role !== "assistant") || typeof raw.text !== "string") {
+      continue;
+    }
+    const cleaned = scrubSecrets(raw.text).trim();
+    if (!cleaned) {
+      continue;
+    }
+    const key = `${raw.role}\0${cleaned}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    normalized.push({ role: raw.role, text: cleaned });
+  }
+  return normalized;
+}
+
+export function formatReviewerPrExplanation(
+  detail: ReviewerArtifactDetail,
+  artifactId: string,
+): { userMessage: string; assistantMessage: string; artifact: ArtifactBubbleData } {
+  const id = detail.id || artifactId;
+  const promptText = detail.prompt?.trim() || `Review artifact ${id}`;
+  const userMessage = `PR Request: ${scrubSecrets(promptText)}`;
+
+  const changedFiles =
+    Array.isArray(detail.touchedFiles) && detail.touchedFiles.length > 0
+      ? detail.touchedFiles
+      : Array.isArray(detail.changedFiles)
+        ? detail.changedFiles
+        : [];
+  const baseRef = detail.baseRef || detail.prPayload?.baseRef || detail.mergeability?.targetRef || "main";
+  const branchName =
+    detail.promotedBranch ||
+    detail.branchName ||
+    detail.prPayload?.branchName ||
+    detail.mergeability?.branchName ||
+    `refine/${detail.featureId || "feature"}/${id}`;
+
+  const mergeable =
+    typeof detail.mergeability?.mergeable === "boolean"
+      ? detail.mergeability.mergeable
+      : typeof detail.prPayload?.mergeable === "boolean"
+        ? detail.prPayload.mergeable
+        : null;
+
+  const parts: string[] = [`PR Explanation (${id}): ${baseRef} -> ${branchName}`];
+  if (mergeable !== null) {
+    parts.push(
+      mergeable
+        ? "Mergeable ✓"
+        : detail.mergeability?.reason
+          ? `Mergeable ✗ (${scrubSecrets(detail.mergeability.reason)})`
+          : "Mergeable ✗",
+    );
+  }
+  if (changedFiles.length > 0) {
+    parts.push(`Changed files (${changedFiles.length}): ${changedFiles.join(", ")}`);
+  }
+  if (detail.testReport) {
+    const tr = detail.testReport;
+    const testParts: string[] = [];
+    if (typeof tr.passedCount === "number" && typeof tr.totalCount === "number") {
+      const inlineMark = typeof tr.inlinePassed === "boolean" ? (tr.inlinePassed ? " ✓" : " ✗") : "";
+      testParts.push(`Inline tests: ${tr.passedCount}/${tr.totalCount}${inlineMark}`);
+    }
+    if (tr.backgroundStatus) {
+      const bgDetail = tr.backgroundSummary ? ` (${scrubSecrets(tr.backgroundSummary)})` : "";
+      testParts.push(`Background tests: ${tr.backgroundStatus}${bgDetail}`);
+    }
+    if (testParts.length > 0) {
+      parts.push(testParts.join(" | "));
+    }
+  }
+
+  const rawDiff = detail.patchDiff ?? detail.diff;
+  const safePrUrl = sanitizeSafeHttpUrl(detail.prUrl);
+  const artifact: ArtifactBubbleData = {
+    id,
+    changedFiles,
+    diff: rawDiff ? scrubSecrets(rawDiff) : undefined,
+    status: detail.status,
+    branchName,
+    ...(safePrUrl ? { prUrl: safePrUrl } : {}),
+    ...(safePrUrl && typeof detail.prNumber === "number" ? { prNumber: detail.prNumber } : {}),
+  };
+
+  return {
+    userMessage,
+    assistantMessage: scrubSecrets(parts.join(" · ")),
+    artifact,
+  };
+}
+
+export function isAuthFailure(status?: number, message?: string, errorCode?: string): boolean {
+  if (status === 401) {
+    return true;
+  }
+  if (errorCode && AUTH_ERROR_CODES.has(errorCode.toLowerCase())) {
+    return true;
+  }
+  if (message && AUTH_ERROR_PATTERN.test(message)) {
+    return true;
+  }
+  return false;
+}
+
 const WIDGET_STYLES = `
 :host {
   all: initial;
@@ -105,16 +407,26 @@ const WIDGET_STYLES = `
   transform: translateX(-50%);
   z-index: 2147482999;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 6px 8px;
   padding: 6px 12px;
-  border-radius: 999px;
-  background: #0f172a;
+  border-radius: 20px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(8px);
   color: #ffffff;
   font-size: 12px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
-  border: 1px solid #334155;
-  max-width: 94vw;
+  white-space: nowrap;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.34);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  max-width: calc(100vw - 24px);
+}
+@media (max-width: 900px) {
+  .preview-bar {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
 }
 .preview-bar[hidden] { display: none; }
 .preview-bar strong { color: #93c5fd; }
@@ -129,9 +441,20 @@ const WIDGET_STYLES = `
   font-weight: 600;
   cursor: pointer;
 }
-.bar-btn:hover { background: #334155; }
+.bar-btn:hover:not(:disabled) { background: #334155; }
+.bar-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.bar-btn-pr { background: #15803d; border-color: #22c55e; color: #ffffff; }
+.bar-btn-pr:hover:not(:disabled) { background: #166534; }
+.bar-btn-warn { background: #b45309; border-color: #d97706; color: #ffffff; }
+.bar-btn-warn:hover:not(:disabled) { background: #92400e; }
 .bar-btn-accept { background: #1d4ed8; border-color: #3b82f6; }
-.bar-btn-accept:hover { background: #1e40af; }
+.bar-btn-accept:hover:not(:disabled) { background: #1e40af; }
+.bar-status { font-size: 11px; color: #cbd5e1; display: inline-flex; align-items: center; gap: 6px; }
+.bar-status[hidden] { display: none; }
+.bar-status a { color: #86efac; font-weight: 700; text-decoration: underline; }
+.bar-status-warn { color: #fcd34d; }
+.bar-status-warn a { color: #fde68a; }
+.bar-status-error { color: #fca5a5; }
 .pill-wrap {
   position: fixed;
   right: 20px;
@@ -152,7 +475,7 @@ const WIDGET_STYLES = `
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
 }
 .pill:hover { background: #1e40af; }
-.pill:focus-visible, .btn:focus-visible, .mini-btn:focus-visible, .bar-btn:focus-visible, input:focus-visible, textarea:focus-visible {
+.pill:focus-visible, .btn:focus-visible, .mini-btn:focus-visible, .bar-btn:focus-visible, .pr-link:focus-visible, .bar-status a:focus-visible, input:focus-visible, textarea:focus-visible {
   outline: 3px solid #1d4ed8;
   outline-offset: 2px;
 }
@@ -181,6 +504,7 @@ const WIDGET_STYLES = `
   border: 1px solid #cbd5e1;
   box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
   overflow: hidden;
+  box-sizing: border-box;
 }
 .dev-only { display: none; }
 .dialog[data-dev-mode="true"] .dev-only,
@@ -195,10 +519,21 @@ const WIDGET_STYLES = `
   background: #e2e8f0;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
-  padding: 2px 6px;
-  margin-top: 3px;
+  padding: 4px 6px;
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.fence-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; }
+.fence-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  width: 100%;
+}
 .pick-btn {
   font: inherit;
   font-size: 11px;
@@ -207,8 +542,10 @@ const WIDGET_STYLES = `
   background: #eff6ff;
   border: 1px solid #93c5fd;
   border-radius: 6px;
-  padding: 2px 8px;
+  padding: 4px 8px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .pick-btn.is-picking { background: #1d4ed8; color: #ffffff; border-color: #1d4ed8; }
 .fence-desc { font-size: 11px; color: #475569; padding: 6px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
@@ -250,16 +587,56 @@ const WIDGET_STYLES = `
 }
 .header {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  box-sizing: border-box;
+}
+.header-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e2e8f0;
+  flex-wrap: wrap;
+  min-width: 0;
 }
-.title { margin: 0; font-size: 16px; font-weight: 700; color: #0f172a; }
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
 .subtitle { font-size: 11px; color: #475569; margin-top: 2px; }
-.header-actions { display: flex; align-items: center; gap: 6px; }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.header-actions .btn {
+  min-width: 38px;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.preflight-banner {
+  padding: 10px 14px;
+  background: #fffbeb;
+  color: #92400e;
+  border-bottom: 1px solid #fcd34d;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.preflight-banner[hidden] { display: none; }
+.preflight-text { font-weight: 600; }
 .settings {
   padding: 12px 16px;
   background: #f1f5f9;
@@ -345,6 +722,10 @@ input[type="password"], textarea {
 }
 .mini-btn-primary { background: #1d4ed8; color: #ffffff; border-color: #1d4ed8; }
 .mini-btn-primary:hover { background: #1e40af; }
+.mini-btn-pr { background: #166534; color: #ffffff; border-color: #166534; }
+.mini-btn-pr:hover:not(:disabled) { background: #14532d; }
+.mini-btn-warn { background: #b45309; color: #ffffff; border-color: #d97706; }
+.mini-btn-warn:hover:not(:disabled) { background: #92400e; }
 .mini-btn-accept { background: #166534; color: #ffffff; border-color: #166534; }
 .mini-btn-danger { color: #991b1b; border-color: #ef4444; }
 .mini-btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -361,6 +742,27 @@ input[type="password"], textarea {
   white-space: pre;
 }
 .status-note { margin-top: 6px; font-size: 12px; font-weight: 600; color: #166534; }
+.status-note-error { color: #991b1b; }
+.pr-link { color: #1d4ed8; font-weight: 700; text-decoration: underline; }
+.pr-link:hover { color: #1e40af; }
+.pr-dry-run { color: #0f172a; font-weight: 500; }
+.pr-dry-run-msg { margin-bottom: 6px; font-weight: 600; color: #92400e; }
+.pr-cli-details { margin-top: 6px; font-size: 11px; color: #334155; }
+.pr-cli-details summary { cursor: pointer; font-weight: 600; color: #92400e; }
+.pr-cmd-code {
+  display: block;
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .composer {
   display: flex;
   align-items: flex-end;
@@ -400,7 +802,16 @@ const BaseHTMLElement: typeof HTMLElement =
 
 export class ExpFeedbackWidget extends BaseHTMLElement {
   static get observedAttributes(): string[] {
-    return ["endpoint", "feature-id", "trigger", "mode", "provider", "model", "label"];
+    return [
+      "endpoint",
+      "feature-id",
+      "trigger",
+      "mode",
+      "provider",
+      "model",
+      "label",
+      "reviewer-artifact",
+    ];
   }
 
   private readonly shadow: ShadowRoot | null = null;
@@ -408,6 +819,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   private readonly externalTriggerCleanups: Array<() => void> = [];
   private selectorTriggerCleanups: Array<() => void> = [];
   private readonly history: StoredTurn[] = [];
+  private readonly artifactPrControls = new Map<string, ArtifactPrControl[]>();
+  private readonly submittingPrIds = new Set<string>();
   private restoreConsole: (() => void) | null = null;
   private isOpen = false;
   private lastFocused: HTMLElement | null = null;
@@ -418,6 +831,10 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   private features: FeatureManifestMeta[] = [];
   private pickCleanup: (() => void) | null = null;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private overrideProvider: ModelProvider | null = null;
+  private overrideModel: string | null = null;
+  private overrideMode: ModelAuthMode | null = null;
+  private preloadingReviewerArtifactId: string | null = null;
 
   constructor() {
     super();
@@ -435,6 +852,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     this.restoreSessionHistory();
     void this.syncFeatures();
     void this.syncActivePreviewBar();
+    void this.preloadReviewerArtifactContext();
     try {
       if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(OPEN_STORAGE_KEY) === "1") {
         this.open();
@@ -446,6 +864,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
   disconnectedCallback(): void {
     this.stopPickMode();
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      delete document.documentElement.dataset.efwDrawerOpen;
+    }
     if (this.highlightTimer) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
@@ -461,6 +882,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
   attributeChangedCallback(name: string): void {
     if (name === "trigger") {
       this.bindSelectorTriggers();
+    } else if (name === "reviewer-artifact") {
+      void this.preloadReviewerArtifactContext();
     } else {
       this.syncAttributesToForm();
     }
@@ -486,6 +909,24 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
   get featureId(): string {
     return this.getAttribute?.("feature-id") || "default";
+  }
+
+  get reviewerArtifactId(): string | null {
+    const attr = this.getAttribute?.("reviewer-artifact")?.trim();
+    if (attr) {
+      return attr;
+    }
+    try {
+      if (typeof window !== "undefined" && window.location?.search) {
+        const param = new URLSearchParams(window.location.search).get("guest_preview")?.trim();
+        if (param) {
+          return param;
+        }
+      }
+    } catch {
+      // Ignore malformed search params
+    }
+    return null;
   }
 
   get consoleErrors() {
@@ -529,6 +970,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     });
 
     this.isOpen = true;
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      document.documentElement.dataset.efwDrawerOpen = "true";
+    }
     const backdrop = this.shadow.getElementById("efw-backdrop");
     if (backdrop) {
       backdrop.hidden = false;
@@ -541,6 +985,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       // Ignore storage errors
     }
     this.updateContextSummary();
+    void this.checkPreflightHealth();
     const promptEl = this.shadow.getElementById("efw-prompt") as HTMLTextAreaElement | null;
     promptEl?.focus();
   }
@@ -550,6 +995,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       return;
     }
     this.isOpen = false;
+    if (typeof document !== "undefined" && document.documentElement?.dataset) {
+      delete document.documentElement.dataset.efwDrawerOpen;
+    }
     const backdrop = this.shadow.getElementById("efw-backdrop");
     if (backdrop) {
       backdrop.hidden = true;
@@ -583,8 +1031,10 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       <div id="efw-preview-bar" class="preview-bar" hidden>
         <span id="efw-preview-bar-label">Showing Live Prototype</span>
         <button id="efw-bar-chat" type="button" class="bar-btn">Keep Iterating</button>
+        <button id="efw-bar-submit-pr" type="button" class="bar-btn bar-btn-pr">Submit PR</button>
         <button id="efw-bar-accept" type="button" class="bar-btn bar-btn-accept dev-only">Accept to Branch</button>
         <button id="efw-bar-revert" type="button" class="bar-btn">Reset to Original</button>
+        <span id="efw-bar-pr-status" class="bar-status" hidden></span>
       </div>
       <div class="pill-wrap">
         <slot name="trigger">
@@ -596,23 +1046,25 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       <div id="efw-backdrop" class="backdrop" hidden>
         <div id="efw-dialog" class="dialog" role="dialog" aria-modal="false" aria-labelledby="efw-title">
           <div class="header">
-            <div>
+            <div class="header-top">
               <h2 id="efw-title" class="title">${label}</h2>
-              <div id="efw-meta" class="fence-row">
-                <select id="efw-feature-select" class="fence-select" aria-label="Fenced feature area">
-                  <option value="${escapeHtml(this.featureId)}">${escapeHtml(this.featureId)}</option>
-                </select>
-                <button id="efw-pick-fence" type="button" class="pick-btn" title="Click a region on the page to target it">&#127919; Pick Area</button>
+              <div class="header-actions">
+                <button id="efw-clear-chat" type="button" class="btn btn-secondary" aria-label="Clear chat history">Clear</button>
+                <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Settings">&#9881;</button>
+                <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
               </div>
             </div>
-            <div class="header-actions">
-              <button id="efw-clear-chat" type="button" class="btn btn-secondary" aria-label="Clear chat history">Clear</button>
-              <button id="efw-settings-toggle" type="button" class="btn btn-secondary" aria-expanded="false" aria-controls="efw-settings" aria-label="Settings">&#9881;</button>
-              <button id="efw-close" type="button" class="btn btn-secondary" aria-label="Close refinement chat">Close</button>
+            <div id="efw-meta" class="fence-row">
+              <select id="efw-feature-select" class="fence-select" aria-label="Fenced feature area">
+                <option value="${escapeHtml(this.featureId)}">${escapeHtml(this.featureId)}</option>
+              </select>
+              <button id="efw-pick-fence" type="button" class="pick-btn" title="Click a region on the page to target it">&#127919; Pick Area</button>
             </div>
           </div>
 
           <div id="efw-fence-desc" class="fence-desc" hidden></div>
+
+          <div id="efw-preflight" class="preflight-banner" role="alert" hidden></div>
 
           <div id="efw-settings" class="settings" hidden>
             <div id="efw-model-badge" class="settings-meta">Pre-configured model: <strong>${activeModel}</strong></div>
@@ -664,6 +1116,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const promptEl = this.shadow.getElementById("efw-prompt") as HTMLTextAreaElement | null;
 
     this.shadow.getElementById("efw-bar-chat")?.addEventListener("click", () => this.open());
+    this.shadow.getElementById("efw-bar-submit-pr")?.addEventListener("click", () => {
+      void this.handlePreviewBarSubmitPr();
+    });
     this.shadow.getElementById("efw-bar-revert")?.addEventListener("click", () => void this.revertPreviewInPlace());
     this.shadow.getElementById("efw-bar-accept")?.addEventListener("click", () => {
       if (this.activeArtifactId) {
@@ -697,7 +1152,15 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       settingsBtn.setAttribute("aria-expanded", String(!nextHidden));
     });
 
-    byokToggle?.addEventListener("change", () => this.toggleByokVisibility());
+    byokToggle?.addEventListener("change", () => {
+      this.overrideMode = null;
+      this.toggleByokVisibility();
+      this.syncPreflightBannerForAuth();
+    });
+    const apiKeyInput = this.shadow.getElementById("efw-apikey") as HTMLInputElement | null;
+    apiKeyInput?.addEventListener("input", () => {
+      this.syncPreflightBannerForAuth();
+    });
     closeBtn?.addEventListener("click", () => this.close());
 
     dialog?.addEventListener("keydown", (ev) => this.handleDialogKeydown(ev));
@@ -766,8 +1229,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     if (!this.shadow) {
       return;
     }
-    const mode = this.getAttribute?.("mode");
-    const model = this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
+    const mode = this.overrideMode || this.getAttribute?.("mode");
+    const provider = this.overrideProvider || this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER;
+    const model = this.overrideModel || this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
     const label = this.getAttribute?.("label");
 
     const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
@@ -779,7 +1243,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       byokToggle.checked = mode === "byok";
     }
     if (badgeEl) {
-      badgeEl.innerHTML = `Pre-configured model: <strong>${escapeHtml(model)}</strong>`;
+      const providerSuffix = provider !== DEFAULT_MODEL_PROVIDER ? ` (${escapeHtml(provider)})` : "";
+      badgeEl.innerHTML = `Pre-configured model: <strong>${escapeHtml(model)}</strong>${providerSuffix}`;
     }
     if (label && triggerEl) {
       triggerEl.textContent = label;
@@ -788,6 +1253,160 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       titleEl.textContent = label;
     }
     this.toggleByokVisibility();
+  }
+
+  private openByokSettings(): void {
+    if (!this.shadow) {
+      return;
+    }
+    const settingsPanel = this.shadow.getElementById("efw-settings");
+    const settingsBtn = this.shadow.getElementById("efw-settings-toggle");
+    const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    const apiKeyInput = this.shadow.getElementById("efw-apikey") as HTMLInputElement | null;
+    if (settingsPanel) {
+      settingsPanel.hidden = false;
+    }
+    settingsBtn?.setAttribute("aria-expanded", "true");
+    if (byokToggle) {
+      byokToggle.checked = true;
+    }
+    this.overrideMode = null;
+    this.toggleByokVisibility();
+    apiKeyInput?.focus();
+  }
+
+  private switchToLocalOllama(): void {
+    this.overrideProvider = LOCAL_OLLAMA_PROVIDER;
+    this.overrideModel = LOCAL_OLLAMA_MODEL;
+    this.overrideMode = "pool";
+    if (typeof this.setAttribute === "function") {
+      this.setAttribute("provider", LOCAL_OLLAMA_PROVIDER);
+      this.setAttribute("model", LOCAL_OLLAMA_MODEL);
+      this.setAttribute("mode", "pool");
+    }
+    if (!this.shadow) {
+      return;
+    }
+    const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    if (byokToggle) {
+      byokToggle.checked = false;
+    }
+    this.toggleByokVisibility();
+    const badgeEl = this.shadow.getElementById("efw-model-badge");
+    if (badgeEl) {
+      badgeEl.innerHTML = `Pre-configured model: <strong>${escapeHtml(LOCAL_OLLAMA_MODEL)}</strong> (${escapeHtml(LOCAL_OLLAMA_PROVIDER)})`;
+    }
+    this.hidePreflightBanner();
+  }
+
+  private hasClientAuthBypass(): boolean {
+    const provider = this.overrideProvider || this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER;
+    if (provider === LOCAL_OLLAMA_PROVIDER) {
+      return true;
+    }
+    const byokToggle = this.shadow?.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    const apiKeyEl = this.shadow?.getElementById("efw-apikey") as HTMLInputElement | null;
+    if (byokToggle?.checked && apiKeyEl && apiKeyEl.value.trim().length > 0) {
+      return true;
+    }
+    return false;
+  }
+
+  private syncPreflightBannerForAuth(): void {
+    if (this.hasClientAuthBypass()) {
+      this.hidePreflightBanner();
+    }
+  }
+
+  private hidePreflightBanner(): void {
+    const banner = this.shadow?.getElementById("efw-preflight");
+    if (banner) {
+      banner.hidden = true;
+      banner.innerHTML = "";
+    }
+  }
+
+  private showPreflightBanner(message: string): void {
+    if (!this.shadow || typeof document === "undefined") {
+      return;
+    }
+    const banner = this.shadow.getElementById("efw-preflight");
+    if (!banner) {
+      return;
+    }
+    banner.innerHTML = "";
+
+    const textEl = document.createElement("div");
+    textEl.className = "preflight-text";
+    textEl.textContent = message;
+    banner.appendChild(textEl);
+
+    const actionRow = document.createElement("div");
+    actionRow.className = "actions-row";
+
+    const byokBtn = document.createElement("button");
+    byokBtn.type = "button";
+    byokBtn.className = "mini-btn";
+    byokBtn.setAttribute("data-action", "open-byok");
+    byokBtn.textContent = "Open Settings (BYOK)";
+    byokBtn.addEventListener("click", () => {
+      this.openByokSettings();
+    });
+    actionRow.appendChild(byokBtn);
+
+    const ollamaBtn = document.createElement("button");
+    ollamaBtn.type = "button";
+    ollamaBtn.className = "mini-btn";
+    ollamaBtn.setAttribute("data-action", "switch-ollama");
+    ollamaBtn.textContent = "Switch to Local Ollama";
+    ollamaBtn.addEventListener("click", () => {
+      this.switchToLocalOllama();
+    });
+    actionRow.appendChild(ollamaBtn);
+
+    banner.appendChild(actionRow);
+    banner.hidden = false;
+  }
+
+  private async checkPreflightHealth(): Promise<void> {
+    if (!this.shadow || typeof fetch !== "function") {
+      return;
+    }
+    const byokToggle = this.shadow.getElementById("efw-byok-toggle") as HTMLInputElement | null;
+    if (this.hasClientAuthBypass() || Boolean(byokToggle?.checked && this.getAttribute?.("mode") === "byok")) {
+      this.hidePreflightBanner();
+      return;
+    }
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/health`);
+      if (!res.ok) {
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as FeedbackHealthResponse | null;
+      if (!data || typeof data !== "object") {
+        return;
+      }
+      if (this.hasClientAuthBypass()) {
+        this.hidePreflightBanner();
+        return;
+      }
+      const activeProvider = this.overrideProvider || this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER;
+      const warning = formatPreflightWarning(data, activeProvider);
+      if (warning) {
+        this.showPreflightBanner(warning);
+      } else {
+        this.hidePreflightBanner();
+      }
+    } catch {
+      // Silently ignore 404/network errors for backends that do not expose /health
+    }
+  }
+
+  private restoreDraftPrompt(prompt: string): void {
+    const promptEl = this.shadow?.getElementById("efw-prompt") as HTMLTextAreaElement | null;
+    if (promptEl && promptEl.value.trim() === "" && prompt.trim() !== "") {
+      promptEl.value = prompt;
+    }
   }
 
   private setDevMode(enabled: boolean): void {
@@ -1073,18 +1692,33 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       if (!Array.isArray(parsed)) return;
       for (const turn of parsed) {
         if (!turn || typeof turn.text !== "string") continue;
+        const cleanArtifact: ArtifactBubbleData | undefined = turn.artifact
+          ? (() => {
+              const safePrUrl = sanitizeSafeHttpUrl(turn.artifact.prUrl);
+              return {
+                ...turn.artifact,
+                ...(turn.artifact.branchName ? { branchName: scrubSecrets(turn.artifact.branchName) } : {}),
+                ...(safePrUrl ? { prUrl: safePrUrl } : { prUrl: undefined }),
+                ...(safePrUrl && typeof turn.artifact.prNumber === "number"
+                  ? { prNumber: turn.artifact.prNumber }
+                  : { prNumber: undefined }),
+              };
+            })()
+          : undefined;
         const cleanTurn: StoredTurn = {
           role: turn.role === "assistant" ? "assistant" : "user",
           text: scrubSecrets(turn.text),
           ...(turn.isError ? { isError: true } : {}),
+          ...(turn.isAuthError ? { isAuthError: true } : {}),
           ...(turn.retryPrompt ? { retryPrompt: scrubSecrets(turn.retryPrompt) } : {}),
           ...(turn.failedSteps ? { failedSteps: turn.failedSteps } : {}),
-          ...(turn.artifact ? { artifact: turn.artifact } : {}),
+          ...(cleanArtifact ? { artifact: cleanArtifact } : {}),
           ...(turn.analysis ? { analysis: turn.analysis } : {}),
         };
         this.history.push(cleanTurn);
         this.appendMessage(cleanTurn.role, cleanTurn.text, {
           isError: cleanTurn.isError,
+          isAuthError: cleanTurn.isAuthError,
           retryPrompt: cleanTurn.retryPrompt,
           failedSteps: cleanTurn.failedSteps,
           artifact: cleanTurn.artifact,
@@ -1098,6 +1732,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
 
   private clearChatHistory(): void {
     this.history.length = 0;
+    this.artifactPrControls.clear();
     try {
       if (typeof sessionStorage !== "undefined") {
         sessionStorage.removeItem(CHAT_STORAGE_KEY);
@@ -1126,13 +1761,108 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           label.innerHTML = `Showing Live Prototype <strong>(${escapeHtml(data.activeArtifactId)})</strong>`;
         }
         if (bar) bar.hidden = false;
-      } else {
+        this.syncPreviewBarForActiveArtifact(data.activeArtifactId);
+      } else if (!this.reviewerArtifactId) {
         this.activeArtifactId = null;
         if (bar) bar.hidden = true;
+        const barStatus = this.shadow.getElementById("efw-bar-pr-status");
+        if (barStatus) {
+          this.clearElement(barStatus);
+          barStatus.hidden = true;
+        }
       }
       this.updateContextSummary();
     } catch {
       // Ignore offline/unit test mode
+    }
+  }
+
+  private async preloadReviewerArtifactContext(): Promise<void> {
+    if (!this.shadow || typeof fetch !== "function") {
+      return;
+    }
+    const artifactId = this.reviewerArtifactId;
+    if (!artifactId || this.preloadingReviewerArtifactId === artifactId) {
+      return;
+    }
+    this.preloadingReviewerArtifactId = artifactId;
+    try {
+      const res = await fetch(`${this.feedbackBasePath}/artifacts/${encodeURIComponent(artifactId)}`);
+      if (!res.ok) {
+        return;
+      }
+      const detail = (await res.json().catch(() => null)) as ReviewerArtifactDetail | null;
+      if (!detail || typeof detail !== "object") {
+        return;
+      }
+
+      this.activeArtifactId = artifactId;
+      if (detail.featureId && !this.selectedFeatureId) {
+        this.selectedFeatureId = detail.featureId;
+      }
+
+      const hydratedTurns = normalizeConversationTurns(detail.conversation?.turns, this.history);
+      const alreadySeeded = this.history.some((turn) => turn.artifact?.id === artifactId);
+      if (!alreadySeeded) {
+        for (const turn of hydratedTurns) {
+          this.appendMessage(turn.role, turn.text);
+          this.history.push(turn);
+        }
+        const { userMessage, assistantMessage, artifact } = formatReviewerPrExplanation(detail, artifactId);
+        const promptNormalized = detail.prompt ? scrubSecrets(detail.prompt).trim() : "";
+        const hasEquivalentUserTurn =
+          hydratedTurns.length > 0 ||
+          this.history.some((t) => {
+            if (t.role !== "user") {
+              return false;
+            }
+            const existing = scrubSecrets(t.text).trim();
+            return (
+              existing === userMessage.trim() ||
+              (promptNormalized.length > 0 && existing === promptNormalized)
+            );
+          });
+        if (!hasEquivalentUserTurn) {
+          this.appendMessage("user", userMessage);
+          this.history.push({ role: "user", text: userMessage });
+        }
+        this.appendMessage("assistant", assistantMessage, { artifact });
+        this.history.push({ role: "assistant", text: assistantMessage, artifact });
+        this.saveSessionHistory();
+      } else if (hydratedTurns.length > 0) {
+        const artifactIdx = this.history.findIndex((turn) => turn.artifact?.id === artifactId);
+        const insertIdx =
+          artifactIdx > 0 &&
+          this.history[artifactIdx - 1].role === "user" &&
+          this.history[artifactIdx - 1].text.startsWith("PR Request: ")
+            ? artifactIdx - 1
+            : artifactIdx;
+        this.history.splice(insertIdx, 0, ...hydratedTurns);
+        const log = this.shadow.getElementById("efw-messages");
+        if (log) {
+          this.clearElement(log);
+          this.artifactPrControls.clear();
+          for (const turn of this.history) {
+            this.appendMessage(turn.role, turn.text, {
+              isError: turn.isError,
+              isAuthError: turn.isAuthError,
+              retryPrompt: turn.retryPrompt,
+              failedSteps: turn.failedSteps,
+              artifact: turn.artifact,
+              analysis: turn.analysis,
+            });
+          }
+        }
+        this.saveSessionHistory();
+      }
+
+      this.open();
+    } catch {
+      // Silently ignore offline/404/network errors
+    } finally {
+      if (this.preloadingReviewerArtifactId === artifactId) {
+        this.preloadingReviewerArtifactId = null;
+      }
     }
   }
 
@@ -1169,12 +1899,14 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const body = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       status?: string;
+      promotedBranch?: string;
       branchName?: string;
       error?: string;
     };
+    const promotedBranch = body.promotedBranch ?? body.branchName;
     const msgText = res.ok
-      ? body.branchName
-        ? `Accepted -> promoted to branch ${body.branchName}`
+      ? promotedBranch
+        ? `Accepted -> promoted to branch ${promotedBranch}`
         : `Artifact ${action}ed (${body.status || action})`
       : `Error (${res.status}): ${body.error || "Action failed"}`;
     if (statusEl) {
@@ -1182,6 +1914,441 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       statusEl.hidden = false;
     } else {
       this.appendMessage("assistant", msgText, { isError: !res.ok });
+    }
+  }
+
+  private clearElement(el: HTMLElement): void {
+    el.textContent = "";
+    while (el.children && el.children.length > 0) {
+      el.children[0].remove();
+    }
+  }
+
+  private async copyTextToClipboard(text: string, btn: HTMLButtonElement): Promise<void> {
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied ✓";
+        return;
+      }
+      btn.textContent = "Copy unavailable";
+    } catch {
+      btn.textContent = "Copy failed";
+    }
+  }
+
+  private findLatestArtifactPrControl(artifactId: string): ArtifactPrControl | null {
+    const controls = this.artifactPrControls.get(artifactId);
+    if (!controls || controls.length === 0) {
+      return null;
+    }
+    return controls[controls.length - 1];
+  }
+
+  private renderPrSubmittedStatus(statusEl: HTMLElement, rawPrUrl: string, prNumber?: number): void {
+    const safeUrl = sanitizeSafeHttpUrl(rawPrUrl);
+    if (!safeUrl) {
+      return;
+    }
+    this.clearElement(statusEl);
+    statusEl.className = "status-note";
+    statusEl.hidden = false;
+    const linkLabel = formatOpenPrLinkLabel(prNumber);
+    if (typeof document === "undefined") {
+      statusEl.textContent = `${linkLabel} ${safeUrl}`;
+      return;
+    }
+    const link = document.createElement("a");
+    link.className = "pr-link";
+    link.setAttribute("href", safeUrl);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+    link.textContent = linkLabel;
+    statusEl.appendChild(link);
+  }
+
+  private renderPrDryRunStatus(
+    statusEl: HTMLElement,
+    artifactId: string,
+    branchName: string,
+    combinedCmd: string,
+  ): void {
+    this.clearElement(statusEl);
+    statusEl.className = "status-note pr-dry-run";
+    statusEl.hidden = false;
+    const safeBranch = scrubSecrets(branchName);
+    const message = `Not submitted to GitHub — saved on local branch ${safeBranch}. Connect GitHub (GITHUB_TOKEN + repo remote) for 1-click PR creation.`;
+    if (typeof document === "undefined") {
+      statusEl.textContent = combinedCmd ? `${message} ${combinedCmd}` : message;
+      return;
+    }
+
+    const msgEl = document.createElement("div");
+    msgEl.className = "pr-dry-run-msg";
+    msgEl.textContent = message;
+    statusEl.appendChild(msgEl);
+
+    const actionRow = document.createElement("div");
+    actionRow.className = "actions-row";
+
+    const reviewLink = document.createElement("a");
+    reviewLink.className = "pr-link";
+    reviewLink.setAttribute(
+      "href",
+      `${this.feedbackBasePath}/review?id=${encodeURIComponent(artifactId)}`,
+    );
+    reviewLink.setAttribute("target", "_blank");
+    reviewLink.setAttribute("rel", "noopener noreferrer");
+    reviewLink.textContent = "Open Triage Review ↗";
+    actionRow.appendChild(reviewLink);
+
+    statusEl.appendChild(actionRow);
+
+    if (combinedCmd) {
+      const detailsEl = document.createElement("details");
+      detailsEl.className = "pr-cli-details";
+      const summaryEl = document.createElement("summary");
+      summaryEl.textContent = "Manual CLI commands";
+      detailsEl.appendChild(summaryEl);
+
+      const codeEl = document.createElement("code");
+      codeEl.className = "pr-cmd-code";
+      codeEl.textContent = combinedCmd;
+      detailsEl.appendChild(codeEl);
+
+      const copyRow = document.createElement("div");
+      copyRow.className = "actions-row";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "mini-btn";
+      copyBtn.setAttribute("data-action", "copy-pr-command");
+      copyBtn.textContent = "Copy PR Command";
+      copyBtn.addEventListener("click", () => {
+        void this.copyTextToClipboard(combinedCmd, copyBtn);
+      });
+      copyRow.appendChild(copyBtn);
+      detailsEl.appendChild(copyRow);
+
+      statusEl.appendChild(detailsEl);
+    }
+  }
+
+  private renderPrErrorStatus(statusEl: HTMLElement, message: string): void {
+    this.clearElement(statusEl);
+    statusEl.className = "status-note status-note-error";
+    statusEl.textContent = scrubSecrets(message);
+    statusEl.hidden = false;
+  }
+
+  private syncPreviewBarForActiveArtifact(artifactId: string): void {
+    if (!this.shadow || this.activeArtifactId !== artifactId) {
+      return;
+    }
+    const barBtn = this.shadow.getElementById("efw-bar-submit-pr") as HTMLButtonElement | null;
+    const barStatus = this.shadow.getElementById("efw-bar-pr-status");
+    const matching = [...this.history].reverse().find((t) => t.artifact?.id === artifactId)?.artifact;
+    const safePrUrl = sanitizeSafeHttpUrl(matching?.prUrl);
+    if (safePrUrl) {
+      if (barBtn) {
+        barBtn.textContent = formatPrOpenedLabel(matching?.prNumber);
+        barBtn.disabled = true;
+        this.applyPrButtonVariant(barBtn, "pr");
+      }
+      if (barStatus) {
+        this.renderBarPrLink(barStatus, safePrUrl, matching?.prNumber);
+      }
+    } else {
+      if (barBtn) {
+        barBtn.textContent = "Submit PR";
+        barBtn.disabled = false;
+        this.applyPrButtonVariant(barBtn, "pr");
+      }
+      if (barStatus) {
+        this.clearElement(barStatus);
+        barStatus.hidden = true;
+      }
+    }
+  }
+
+  private renderBarPrLink(barStatus: HTMLElement, prUrl: string, prNumber?: number): void {
+    const safeUrl = sanitizeSafeHttpUrl(prUrl);
+    if (!safeUrl) {
+      return;
+    }
+    this.clearElement(barStatus);
+    barStatus.className = "bar-status";
+    barStatus.hidden = false;
+    const label = formatOpenPrLinkLabel(prNumber);
+    if (typeof document === "undefined") {
+      barStatus.textContent = label;
+      return;
+    }
+    const link = document.createElement("a");
+    link.setAttribute("href", safeUrl);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+    link.textContent = label;
+    barStatus.appendChild(link);
+  }
+
+  private applyPrButtonVariant(btn: HTMLButtonElement, variant: "pr" | "warn"): void {
+    const isBar = btn.id === "efw-bar-submit-pr" || btn.className.split(/\s+/).includes("bar-btn");
+    btn.className = isBar
+      ? variant === "warn"
+        ? "bar-btn bar-btn-warn"
+        : "bar-btn bar-btn-pr"
+      : variant === "warn"
+        ? "mini-btn mini-btn-warn"
+        : "mini-btn mini-btn-pr";
+  }
+
+  private updatePrButtonsForArtifact(
+    artifactId: string,
+    label: string,
+    disabled: boolean,
+    extraBtn?: HTMLButtonElement | null,
+    variant?: "pr" | "warn",
+  ): void {
+    const seen = new Set<HTMLButtonElement>();
+    const apply = (btn: HTMLButtonElement): void => {
+      btn.textContent = label;
+      btn.disabled = disabled;
+      if (variant) {
+        this.applyPrButtonVariant(btn, variant);
+      }
+      seen.add(btn);
+    };
+    if (extraBtn) {
+      apply(extraBtn);
+    }
+    for (const ctrl of this.artifactPrControls.get(artifactId) ?? []) {
+      if (!seen.has(ctrl.btnEl)) {
+        apply(ctrl.btnEl);
+      }
+    }
+    if (this.activeArtifactId === artifactId && this.shadow) {
+      const barBtn = this.shadow.getElementById("efw-bar-submit-pr") as HTMLButtonElement | null;
+      if (barBtn && !seen.has(barBtn)) {
+        apply(barBtn);
+      }
+    }
+  }
+
+  private async handlePreviewBarSubmitPr(): Promise<void> {
+    if (!this.activeArtifactId || !this.shadow) {
+      return;
+    }
+    const artifactId = this.activeArtifactId;
+    this.open();
+
+    const cardControl = this.findLatestArtifactPrControl(artifactId);
+    if (cardControl) {
+      await this.submitArtifactPr(
+        artifactId,
+        cardControl.btnEl,
+        cardControl.statusEl,
+        cardControl.artifact,
+      );
+      return;
+    }
+
+    const barBtn = this.shadow.getElementById("efw-bar-submit-pr") as HTMLButtonElement | null;
+    const bubble = this.appendMessage("assistant", `PR submission for prototype (${artifactId}):`);
+    let statusEl: HTMLElement | null = null;
+    if (bubble && typeof document !== "undefined") {
+      statusEl = document.createElement("div");
+      statusEl.className = "status-note";
+      statusEl.hidden = true;
+      bubble.appendChild(statusEl);
+    }
+    await this.submitArtifactPr(artifactId, barBtn, statusEl);
+  }
+
+  async submitArtifactPr(
+    artifactId: string,
+    btnEl?: HTMLButtonElement | null,
+    statusEl?: HTMLElement | null,
+    artifactRef?: ArtifactBubbleData | null,
+  ): Promise<void> {
+    if (!artifactId || this.submittingPrIds.has(artifactId)) {
+      return;
+    }
+    this.submittingPrIds.add(artifactId);
+
+    const prevLabel =
+      btnEl?.textContent && btnEl.textContent !== "Submitting PR..."
+        ? btnEl.textContent
+        : "Submit PR";
+    const prevVariant: "pr" | "warn" = btnEl?.className.includes("-warn") ? "warn" : "pr";
+    const barStatus =
+      this.activeArtifactId === artifactId && this.shadow
+        ? this.shadow.getElementById("efw-bar-pr-status")
+        : null;
+
+    this.updatePrButtonsForArtifact(artifactId, "Submitting PR...", true, btnEl, prevVariant);
+    if (statusEl) {
+      this.clearElement(statusEl);
+      statusEl.className = "status-note";
+      statusEl.textContent = "Submitting PR...";
+      statusEl.hidden = false;
+    }
+    if (barStatus) {
+      this.clearElement(barStatus);
+      barStatus.className = "bar-status";
+      barStatus.textContent = "Submitting PR...";
+      barStatus.hidden = false;
+    }
+
+    const updateArtifactRecords = (patch: Partial<ArtifactBubbleData>): void => {
+      if (artifactRef) {
+        Object.assign(artifactRef, patch);
+      }
+      let matched = false;
+      for (const turn of this.history) {
+        if (turn.artifact && turn.artifact.id === artifactId) {
+          Object.assign(turn.artifact, patch);
+          matched = true;
+        }
+      }
+      if (!matched && !artifactRef && patch.prUrl) {
+        this.history.push({
+          role: "assistant",
+          text: `PR submitted for prototype (${artifactId}).`,
+          artifact: { id: artifactId, ...patch },
+        });
+      }
+      this.saveSessionHistory();
+    };
+
+    const reportFailure = (errMsg: string, barMsg?: string): void => {
+      const cleanErr = scrubSecrets(errMsg);
+      if (statusEl) {
+        this.renderPrErrorStatus(statusEl, cleanErr);
+      } else {
+        this.appendMessage("assistant", cleanErr, { isError: true });
+      }
+      if (barStatus) {
+        this.clearElement(barStatus);
+        barStatus.className = "bar-status bar-status-error";
+        barStatus.textContent = scrubSecrets(barMsg ?? cleanErr);
+        barStatus.hidden = false;
+      }
+      this.updatePrButtonsForArtifact(artifactId, prevLabel, false, btnEl, prevVariant);
+    };
+
+    try {
+      const res = await fetch(
+        `${this.feedbackBasePath}/artifacts/${encodeURIComponent(artifactId)}/open-pr`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ confirmPush: true }),
+        },
+      );
+
+      const rawBody = await res.text().catch(() => "");
+
+      if (!res.ok) {
+        const detail = parseErrorResponseBody(rawBody, "Failed to submit PR");
+        reportFailure(`PR submission failed (HTTP ${res.status}): ${detail}`, detail);
+        return;
+      }
+
+      let data: OpenPrResponse;
+      try {
+        data = (rawBody.trim() ? JSON.parse(rawBody) : {}) as OpenPrResponse;
+      } catch {
+        reportFailure("PR submission failed: invalid JSON response from server.");
+        return;
+      }
+
+      if (data.mode === "github_pr" && typeof data.prUrl === "string") {
+        const safePrUrl = sanitizeSafeHttpUrl(data.prUrl);
+        if (!safePrUrl) {
+          reportFailure("PR submission failed: server returned an unsafe PR URL.");
+          return;
+        }
+        const prNumber = typeof data.prNumber === "number" ? data.prNumber : undefined;
+        const safeBranch =
+          typeof data.branchName === "string" && data.branchName.trim()
+            ? scrubSecrets(data.branchName.trim())
+            : undefined;
+        updateArtifactRecords({
+          prUrl: safePrUrl,
+          ...(prNumber !== undefined ? { prNumber } : {}),
+          status: "promoted",
+          ...(safeBranch ? { branchName: safeBranch } : {}),
+        });
+        this.updatePrButtonsForArtifact(artifactId, formatPrOpenedLabel(prNumber), true, btnEl, "pr");
+        if (statusEl) {
+          this.renderPrSubmittedStatus(statusEl, safePrUrl, prNumber);
+        }
+        for (const ctrl of this.artifactPrControls.get(artifactId) ?? []) {
+          if (ctrl.statusEl !== statusEl) {
+            this.renderPrSubmittedStatus(ctrl.statusEl, safePrUrl, prNumber);
+          }
+        }
+        if (barStatus) {
+          this.renderBarPrLink(barStatus, safePrUrl, prNumber);
+        }
+      } else if (data.mode === "dry_run") {
+        const safeBranch =
+          typeof data.branchName === "string" && data.branchName.trim()
+            ? scrubSecrets(data.branchName.trim())
+            : `refine/feature/${artifactId}`;
+        const combinedCmd = formatPrDryRunCommand(data.gitPushCommand, data.ghPrCommand);
+        updateArtifactRecords({
+          status: "promoted",
+          branchName: safeBranch,
+        });
+        this.updatePrButtonsForArtifact(artifactId, DRY_RUN_BTN_LABEL, false, btnEl, "warn");
+        if (statusEl) {
+          this.renderPrDryRunStatus(statusEl, artifactId, safeBranch, combinedCmd);
+        }
+        for (const ctrl of this.artifactPrControls.get(artifactId) ?? []) {
+          if (ctrl.statusEl !== statusEl) {
+            this.renderPrDryRunStatus(ctrl.statusEl, artifactId, safeBranch, combinedCmd);
+          }
+        }
+        if (barStatus) {
+          this.clearElement(barStatus);
+          barStatus.className = "bar-status bar-status-warn";
+          barStatus.hidden = false;
+          if (typeof document !== "undefined") {
+            const note = document.createElement("span");
+            note.textContent = DRY_RUN_BAR_TEXT;
+            barStatus.appendChild(note);
+            const link = document.createElement("a");
+            link.setAttribute(
+              "href",
+              `${this.feedbackBasePath}/review?id=${encodeURIComponent(artifactId)}`,
+            );
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+            link.textContent = "Review ↗";
+            barStatus.appendChild(link);
+          } else {
+            barStatus.textContent = DRY_RUN_BAR_TEXT;
+          }
+        }
+      } else {
+        const fallback = parseErrorResponseBody(rawBody, "Unexpected PR response from server");
+        reportFailure(`PR submission failed: ${fallback}`, fallback);
+      }
+
+      const log = this.shadow?.getElementById("efw-messages");
+      if (log) {
+        log.scrollTop = log.scrollHeight;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      reportFailure(`PR submission failed: ${msg}`);
+    } finally {
+      this.submittingPrIds.delete(artifactId);
     }
   }
 
@@ -1214,6 +2381,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     text: string,
     opts: {
       isError?: boolean;
+      isAuthError?: boolean;
       retryPrompt?: string;
       failedSteps?: JobStep[];
       artifact?: ArtifactBubbleData;
@@ -1302,22 +2470,67 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       bubble.appendChild(stepsWrap);
     }
 
-    if (opts.isError && opts.retryPrompt) {
-      const retryRow = document.createElement("div");
-      retryRow.className = "actions-row";
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "mini-btn mini-btn-primary";
-      retryBtn.textContent = "Retry";
-      retryBtn.addEventListener("click", () => {
-        const promptEl = this.shadow?.getElementById("efw-prompt") as HTMLTextAreaElement | null;
-        if (promptEl) {
-          promptEl.value = opts.retryPrompt ?? "";
-          void this.handleSubmit();
-        }
-      });
-      retryRow.appendChild(retryBtn);
-      bubble.appendChild(retryRow);
+    if (opts.isError && (opts.retryPrompt || opts.isAuthError)) {
+      const actionRow = document.createElement("div");
+      actionRow.className = "actions-row";
+
+      let authStatusEl: HTMLElement | null = null;
+
+      if (opts.isAuthError) {
+        const byokBtn = document.createElement("button");
+        byokBtn.type = "button";
+        byokBtn.className = "mini-btn";
+        byokBtn.setAttribute("data-action", "open-byok");
+        byokBtn.textContent = "Open Settings (BYOK)";
+        byokBtn.addEventListener("click", () => {
+          this.openByokSettings();
+        });
+        actionRow.appendChild(byokBtn);
+
+        const ollamaBtn = document.createElement("button");
+        ollamaBtn.type = "button";
+        ollamaBtn.className = "mini-btn";
+        ollamaBtn.setAttribute("data-action", "switch-ollama");
+        ollamaBtn.textContent = "Switch to Local Ollama";
+        ollamaBtn.addEventListener("click", () => {
+          this.switchToLocalOllama();
+          ollamaBtn.textContent = "Switched to Local Ollama ✓";
+          ollamaBtn.disabled = true;
+          if (opts.retryPrompt) {
+            this.restoreDraftPrompt(opts.retryPrompt);
+          }
+          if (authStatusEl) {
+            authStatusEl.textContent = `Switched to local Ollama (${LOCAL_OLLAMA_MODEL}). Click Retry to run now.`;
+            authStatusEl.hidden = false;
+          }
+        });
+        actionRow.appendChild(ollamaBtn);
+
+        authStatusEl = document.createElement("div");
+        authStatusEl.className = "status-note";
+        authStatusEl.hidden = true;
+      }
+
+      if (opts.retryPrompt) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "mini-btn mini-btn-primary";
+        retryBtn.setAttribute("data-action", "retry");
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => {
+          const promptEl = this.shadow?.getElementById("efw-prompt") as HTMLTextAreaElement | null;
+          if (promptEl) {
+            promptEl.value = opts.retryPrompt ?? "";
+            void this.handleSubmit();
+          }
+        });
+        actionRow.appendChild(retryBtn);
+      }
+
+      bubble.appendChild(actionRow);
+      if (authStatusEl) {
+        bubble.appendChild(authStatusEl);
+      }
     }
 
     if (opts.artifact) {
@@ -1383,6 +2596,28 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       statusNote.className = "status-note";
       statusNote.hidden = true;
 
+      const existingPrUrl = sanitizeSafeHttpUrl(art.prUrl);
+      const submitPrBtn = document.createElement("button");
+      submitPrBtn.type = "button";
+      submitPrBtn.className = "mini-btn mini-btn-pr";
+      submitPrBtn.setAttribute("data-action", "submit-pr");
+      submitPrBtn.setAttribute("data-artifact-id", art.id);
+      if (existingPrUrl) {
+        submitPrBtn.textContent = formatPrOpenedLabel(art.prNumber);
+        submitPrBtn.disabled = true;
+        this.renderPrSubmittedStatus(statusNote, existingPrUrl, art.prNumber);
+      } else {
+        submitPrBtn.textContent = "Submit PR";
+      }
+      submitPrBtn.addEventListener("click", () => {
+        void this.submitArtifactPr(art.id, submitPrBtn, statusNote, art);
+      });
+      actionsRow.appendChild(submitPrBtn);
+
+      const controls = this.artifactPrControls.get(art.id) ?? [];
+      controls.push({ btnEl: submitPrBtn, statusEl: statusNote, artifact: art });
+      this.artifactPrControls.set(art.id, controls);
+
       const diffBtn = document.createElement("button");
       diffBtn.type = "button";
       diffBtn.className = "mini-btn dev-only";
@@ -1391,8 +2626,8 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
         if (!diffEl.textContent) {
           const res = await fetch(`${this.feedbackBasePath}/artifacts/${encodeURIComponent(art.id)}`);
           if (res.ok) {
-            const detail = (await res.json()) as { diff?: string };
-            diffEl.textContent = detail.diff || "(empty diff)";
+            const detail = (await res.json()) as { patchDiff?: string; diff?: string };
+            diffEl.textContent = (detail.patchDiff ?? detail.diff) || "(empty diff)";
             art.diff = diffEl.textContent;
           }
         }
@@ -1495,9 +2730,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
     const byokToggle = this.shadow?.getElementById("efw-byok-toggle") as HTMLInputElement | null;
     const apiKeyEl = this.shadow?.getElementById("efw-apikey") as HTMLInputElement | null;
     const byokEnabled = Boolean(byokToggle?.checked);
-    const mode: ModelAuthMode = byokEnabled ? "byok" : "pool";
-    const provider = (this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER) as ModelProvider;
-    const model = this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
+    const mode: ModelAuthMode = byokEnabled ? "byok" : (this.overrideMode || "pool");
+    const provider = (this.overrideProvider || this.getAttribute?.("provider") || DEFAULT_MODEL_PROVIDER) as ModelProvider;
+    const model = this.overrideModel || this.getAttribute?.("model") || DEFAULT_MODEL_NAME;
     const apiKey = byokEnabled ? apiKeyEl?.value.trim() || undefined : undefined;
 
     const baseContext =
@@ -1602,9 +2837,22 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
         pendingBubble?.remove();
-        const errMsg = `Request failed (HTTP ${response.status})${errBody ? `: ${scrubSecrets(errBody.slice(0, 180))}` : ""}`;
-        this.appendMessage("assistant", errMsg, { isError: true });
-        this.history.push({ role: "assistant", text: errMsg, isError: true });
+        const detail = parseErrorResponseBody(errBody);
+        const errMsg = `Request failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`;
+        const authErr = isAuthFailure(response.status, detail);
+        this.restoreDraftPrompt(prompt);
+        this.appendMessage("assistant", errMsg, {
+          isError: true,
+          isAuthError: authErr,
+          retryPrompt: prompt,
+        });
+        this.history.push({
+          role: "assistant",
+          text: errMsg,
+          isError: true,
+          ...(authErr ? { isAuthError: true } : {}),
+          retryPrompt: prompt,
+        });
         this.saveSessionHistory();
         return;
       }
@@ -1631,9 +2879,13 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       if ("error" in data && data.error) {
         const prefix = data.errorCode ? `[${data.errorCode}] ` : "";
         const jobSuffix = data.jobId ? ` (job ${data.jobId})` : "";
-        const cleanErr = scrubSecrets(`${prefix}${data.error}${jobSuffix}`);
+        const cleanDetail = parseErrorResponseBody(data.error, data.error);
+        const cleanErr = scrubSecrets(`${prefix}${cleanDetail}${jobSuffix}`);
+        const authErr = isAuthFailure(undefined, cleanDetail, data.errorCode);
+        this.restoreDraftPrompt(prompt);
         this.appendMessage("assistant", cleanErr, {
           isError: true,
+          isAuthError: authErr,
           retryPrompt: prompt,
           failedSteps: data.failedSteps,
         });
@@ -1641,6 +2893,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
           role: "assistant",
           text: cleanErr,
           isError: true,
+          ...(authErr ? { isAuthError: true } : {}),
           retryPrompt: prompt,
           failedSteps: data.failedSteps,
         });
@@ -1689,8 +2942,9 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       pendingBubble?.remove();
       const msg = err instanceof Error ? err.message : String(err);
       const cleanErr = `Network error: ${scrubSecrets(msg)}`;
-      this.appendMessage("assistant", cleanErr, { isError: true });
-      this.history.push({ role: "assistant", text: cleanErr, isError: true });
+      this.restoreDraftPrompt(prompt);
+      this.appendMessage("assistant", cleanErr, { isError: true, retryPrompt: prompt });
+      this.history.push({ role: "assistant", text: cleanErr, isError: true, retryPrompt: prompt });
       this.saveSessionHistory();
     } finally {
       if (submitBtn) submitBtn.disabled = false;
@@ -1741,10 +2995,23 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       }
 
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-        const errMsg = `Analysis failed (HTTP ${res.status}): ${scrubSecrets(errBody.message || errBody.error || "Unknown error")}`;
-        this.appendMessage("assistant", errMsg, { isError: true, retryPrompt: prompt });
-        this.history.push({ role: "assistant", text: errMsg, isError: true, retryPrompt: prompt });
+        const rawBody = await res.text().catch(() => "");
+        const detail = parseErrorResponseBody(rawBody, "Unknown error");
+        const errMsg = `Analysis failed (HTTP ${res.status}): ${detail}`;
+        const authErr = isAuthFailure(res.status, detail);
+        this.restoreDraftPrompt(prompt);
+        this.appendMessage("assistant", errMsg, {
+          isError: true,
+          isAuthError: authErr,
+          retryPrompt: prompt,
+        });
+        this.history.push({
+          role: "assistant",
+          text: errMsg,
+          isError: true,
+          ...(authErr ? { isAuthError: true } : {}),
+          retryPrompt: prompt,
+        });
         this.saveSessionHistory();
         return;
       }
@@ -1762,6 +3029,7 @@ export class ExpFeedbackWidget extends BaseHTMLElement {
       analyzingBubble?.remove();
       const msg = err instanceof Error ? err.message : String(err);
       const cleanErr = `Network error: ${scrubSecrets(msg)}`;
+      this.restoreDraftPrompt(prompt);
       this.appendMessage("assistant", cleanErr, { isError: true, retryPrompt: prompt });
       this.history.push({ role: "assistant", text: cleanErr, isError: true, retryPrompt: prompt });
       this.saveSessionHistory();

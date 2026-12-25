@@ -100,6 +100,62 @@ export interface EvalIngestResult {
   readonly activePolicy: AgentBehaviorPolicy;
 }
 
+export type FeedbackLoopHealthStatus = "healthy" | "degraded" | "broken";
+
+export type FeedbackLoopEventKind =
+  | "submit_success"
+  | "submit_failure"
+  | "artifact_accepted"
+  | "artifact_rejected";
+
+export interface FeedbackLoopEventInput {
+  readonly kind: FeedbackLoopEventKind;
+  readonly statusCode?: number;
+  readonly errorMessage?: string;
+  readonly route?: string;
+  readonly artifactId?: string;
+  readonly timestampIso?: string;
+}
+
+export interface StoredFeedbackLoopEvent {
+  readonly recordType: "feedback_loop";
+  readonly kind: FeedbackLoopEventKind;
+  readonly signalName: string;
+  readonly statusCode?: number;
+  readonly errorMessage?: string;
+  readonly route?: string;
+  readonly artifactId?: string;
+  readonly timestampIso: string;
+}
+
+export interface FeedbackLoopCredentialsContext {
+  readonly defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  readonly missingDefaultKey: boolean;
+  readonly configuredProviders: {
+    readonly gemini: boolean;
+    readonly openai: boolean;
+    readonly anthropic: boolean;
+  };
+}
+
+export interface FeedbackLoopSummary {
+  readonly totalAttempts: number;
+  readonly succeeded: number;
+  readonly failed: number;
+  readonly authFailures: number;
+  readonly timeouts: number;
+  readonly fenceOrCompileFailures: number;
+  readonly accepted: number;
+  readonly rejected: number;
+  readonly consecutiveFailures: number;
+  readonly lastFailureCode: number | null;
+  readonly lastFailureMessage: string | null;
+  readonly status: FeedbackLoopHealthStatus;
+  readonly missingDefaultKey: boolean;
+  readonly defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  readonly remediation: string | null;
+}
+
 export interface EvalSummarySnapshot {
   readonly totalFeedback: number;
   readonly thumbsUp: number;
@@ -114,6 +170,7 @@ export interface EvalSummarySnapshot {
   readonly activeDirectives: readonly string[];
   readonly activePolicy: AgentBehaviorPolicy;
   readonly sloWindow: SloWindowEvaluation;
+  readonly feedbackLoop: FeedbackLoopSummary;
 }
 
 export class EvalValidationError extends Error {
@@ -183,22 +240,115 @@ function readJsonlFile<T>(filePath: string): T[] {
   return out;
 }
 
+function classifyFeedbackLoopSignal(
+  kind: FeedbackLoopEventKind,
+  statusCode?: number,
+): string {
+  if (kind === "submit_success") return "FEEDBACK_ARTIFACT_CREATED";
+  if (kind === "artifact_accepted") return "FEEDBACK_ARTIFACT_ACCEPTED";
+  if (kind === "artifact_rejected") return "FEEDBACK_ARTIFACT_REJECTED";
+  if (statusCode === 401 || statusCode === 403) return "FEEDBACK_AUTH_MISSING";
+  if (statusCode === 504) return "FEEDBACK_TIMEOUT";
+  if (statusCode === 422) return "FEEDBACK_VERIFY_FAILED";
+  return "FEEDBACK_SUBMIT_FAILED";
+}
+
+function deriveFeedbackLoopStatus(
+  consecutiveFailures: number,
+  lastFailureCode: number | null,
+  missingDefaultKey: boolean,
+): FeedbackLoopHealthStatus {
+  if (
+    consecutiveFailures >= 2 ||
+    (consecutiveFailures >= 1 &&
+      (lastFailureCode === 401 ||
+        lastFailureCode === 403 ||
+        lastFailureCode === 504 ||
+        (lastFailureCode !== null && lastFailureCode >= 500)))
+  ) {
+    return "broken";
+  }
+  if (consecutiveFailures >= 1 || missingDefaultKey) {
+    return "degraded";
+  }
+  return "healthy";
+}
+
+function buildFeedbackLoopRemediation(params: {
+  status: FeedbackLoopHealthStatus;
+  defaultProvider: "gemini" | "openai" | "anthropic" | "ollama";
+  missingDefaultKey: boolean;
+  consecutiveFailures: number;
+  lastFailureCode: number | null;
+}): string | null {
+  if (params.status === "healthy") {
+    return null;
+  }
+  const envKeyName =
+    params.defaultProvider === "gemini"
+      ? "GEMINI_API_KEY"
+      : params.defaultProvider === "openai"
+        ? "OPENAI_API_KEY"
+        : params.defaultProvider === "anthropic"
+          ? "ANTHROPIC_API_KEY"
+          : null;
+
+  if (params.missingDefaultKey && envKeyName) {
+    const suffix =
+      params.consecutiveFailures > 0 && params.lastFailureCode !== null
+        ? ` Recent failure: HTTP ${params.lastFailureCode}.`
+        : "";
+    return `Missing ${envKeyName} in pool mode. Export ${envKeyName} before starting the server, or use BYOK / local Ollama in the feedback widget.${suffix}`;
+  }
+  if (params.lastFailureCode === 504) {
+    return "Upstream model request timed out (HTTP 504). Verify local Ollama is running with a fast model or switch to a cloud provider.";
+  }
+  if (params.lastFailureCode === 401 || params.lastFailureCode === 403) {
+    return `Upstream provider rejected credentials (HTTP ${params.lastFailureCode}). Check server pool API keys or your BYOK key.`;
+  }
+  if (params.lastFailureCode === 422) {
+    return "Generated patch failed fence or TypeScript verification (HTTP 422). Narrow the request to allowed files and valid TypeScript.";
+  }
+  return `Feedback loop recorded ${params.consecutiveFailures} consecutive failure(s) (last HTTP ${params.lastFailureCode ?? "unknown"}). Check server logs and model provider health.`;
+}
+
 export class EvalStore {
   private readonly dataDir: string | null;
   private readonly obs: ZeroPiiObservabilityClient;
+  private readonly getFeedbackCredentialsContext?: () => FeedbackLoopCredentialsContext;
   private readonly logs: StructuredLogEntry[] = [];
   private readonly errors: ErrorReportEntry[] = [];
   private readonly metrics: RedMetricSample[] = [];
   private readonly feedback: StoredFeedbackRecord[] = [];
   private readonly signals: StoredSignalRecord[] = [];
   private readonly traces: TraceRecord[] = [];
+  private readonly feedbackLoopEvents: StoredFeedbackLoopEvent[] = [];
+  private readonly feedbackLoopSignalCounts: Record<string, number> = {};
   private readonly seenFeedbackIds = new Set<string>();
   private readonly seenSignalIds = new Set<string>();
   private activePolicy: AgentBehaviorPolicy = createDefaultBehaviorPolicy();
   private allergenBlocks = 0;
+  private feedbackLoopStats = {
+    totalAttempts: 0,
+    succeeded: 0,
+    failed: 0,
+    authFailures: 0,
+    timeouts: 0,
+    fenceOrCompileFailures: 0,
+    accepted: 0,
+    rejected: 0,
+    consecutiveFailures: 0,
+    lastFailureCode: null as number | null,
+    lastFailureMessage: null as string | null,
+  };
 
-  constructor(options?: { dataDir?: string | null; serviceName?: string }) {
+  constructor(options?: {
+    dataDir?: string | null;
+    serviceName?: string;
+    getFeedbackCredentialsContext?: () => FeedbackLoopCredentialsContext;
+  }) {
     this.dataDir = options?.dataDir === undefined ? ".pocket-chef-data" : options.dataDir;
+    this.getFeedbackCredentialsContext = options?.getFeedbackCredentialsContext;
     this.obs = createObservabilityClient({
       service: options?.serviceName ?? "@cmp/pocket-chef-api",
       sink: {
@@ -272,6 +422,15 @@ export class EvalStore {
         if (rec?.traceId) {
           this.traces.push(rec);
           this.allergenBlocks += rec.allergenBlocks ?? 0;
+        }
+      }
+    }
+
+    const fbLoopPath = this.filePath("feedback-loop.jsonl");
+    if (fbLoopPath) {
+      for (const rec of readJsonlFile<StoredFeedbackLoopEvent>(fbLoopPath)) {
+        if (rec?.kind) {
+          this.applyFeedbackLoopEvent(rec);
         }
       }
     }
@@ -376,6 +535,117 @@ export class EvalStore {
         blocked: true,
       },
     });
+  }
+
+  private applyFeedbackLoopEvent(rec: StoredFeedbackLoopEvent): void {
+    this.feedbackLoopEvents.push(rec);
+    const sig = rec.signalName || classifyFeedbackLoopSignal(rec.kind, rec.statusCode);
+    this.feedbackLoopSignalCounts[sig] = (this.feedbackLoopSignalCounts[sig] ?? 0) + 1;
+
+    if (rec.kind === "submit_success") {
+      this.feedbackLoopStats.totalAttempts += 1;
+      this.feedbackLoopStats.succeeded += 1;
+      this.feedbackLoopStats.consecutiveFailures = 0;
+    } else if (rec.kind === "submit_failure") {
+      this.feedbackLoopStats.totalAttempts += 1;
+      this.feedbackLoopStats.failed += 1;
+      this.feedbackLoopStats.consecutiveFailures += 1;
+      const code = rec.statusCode ?? 500;
+      this.feedbackLoopStats.lastFailureCode = code;
+      this.feedbackLoopStats.lastFailureMessage = rec.errorMessage
+        ? scrubEvalText(rec.errorMessage).slice(0, 300)
+        : `HTTP ${code}`;
+      if (code === 401 || code === 403) {
+        this.feedbackLoopStats.authFailures += 1;
+      } else if (code === 504) {
+        this.feedbackLoopStats.timeouts += 1;
+      } else if (code === 422) {
+        this.feedbackLoopStats.fenceOrCompileFailures += 1;
+      }
+    } else if (rec.kind === "artifact_accepted") {
+      this.feedbackLoopStats.accepted += 1;
+    } else if (rec.kind === "artifact_rejected") {
+      this.feedbackLoopStats.rejected += 1;
+    }
+  }
+
+  recordFeedbackLoopEvent(event: FeedbackLoopEventInput): StoredFeedbackLoopEvent {
+    const signalName = classifyFeedbackLoopSignal(event.kind, event.statusCode);
+    const scrubbedError =
+      event.errorMessage !== undefined
+        ? scrubEvalText(event.errorMessage).slice(0, 300)
+        : undefined;
+    const stored: StoredFeedbackLoopEvent = {
+      recordType: "feedback_loop",
+      kind: event.kind,
+      signalName,
+      ...(event.statusCode !== undefined ? { statusCode: event.statusCode } : {}),
+      ...(scrubbedError !== undefined ? { errorMessage: scrubbedError } : {}),
+      ...(event.route !== undefined ? { route: scrubEvalText(event.route) } : {}),
+      ...(event.artifactId !== undefined
+        ? { artifactId: scrubEvalText(event.artifactId) }
+        : {}),
+      timestampIso: event.timestampIso ?? new Date().toISOString(),
+    };
+
+    this.applyFeedbackLoopEvent(stored);
+    this.appendJsonl("feedback-loop.jsonl", [stored]);
+
+    if (event.kind === "submit_failure") {
+      this.log(
+        "warn",
+        "feedback_loop_failure",
+        `Feedback loop failure (${signalName}, HTTP ${event.statusCode ?? 500}): ${scrubbedError ?? "unknown"}`,
+        {
+          attributes: {
+            signalName,
+            statusCode: event.statusCode ?? 500,
+            consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+          },
+        },
+      );
+    }
+
+    return stored;
+  }
+
+  getFeedbackLoopSummary(): FeedbackLoopSummary {
+    const creds: FeedbackLoopCredentialsContext = this.getFeedbackCredentialsContext
+      ? this.getFeedbackCredentialsContext()
+      : {
+          defaultProvider: "gemini",
+          missingDefaultKey: false,
+          configuredProviders: { gemini: true, openai: false, anthropic: false },
+        };
+    const status = deriveFeedbackLoopStatus(
+      this.feedbackLoopStats.consecutiveFailures,
+      this.feedbackLoopStats.lastFailureCode,
+      creds.missingDefaultKey,
+    );
+    const remediation = buildFeedbackLoopRemediation({
+      status,
+      defaultProvider: creds.defaultProvider,
+      missingDefaultKey: creds.missingDefaultKey,
+      consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+      lastFailureCode: this.feedbackLoopStats.lastFailureCode,
+    });
+    return {
+      totalAttempts: this.feedbackLoopStats.totalAttempts,
+      succeeded: this.feedbackLoopStats.succeeded,
+      failed: this.feedbackLoopStats.failed,
+      authFailures: this.feedbackLoopStats.authFailures,
+      timeouts: this.feedbackLoopStats.timeouts,
+      fenceOrCompileFailures: this.feedbackLoopStats.fenceOrCompileFailures,
+      accepted: this.feedbackLoopStats.accepted,
+      rejected: this.feedbackLoopStats.rejected,
+      consecutiveFailures: this.feedbackLoopStats.consecutiveFailures,
+      lastFailureCode: this.feedbackLoopStats.lastFailureCode,
+      lastFailureMessage: this.feedbackLoopStats.lastFailureMessage,
+      status,
+      missingDefaultKey: creds.missingDefaultKey,
+      defaultProvider: creds.defaultProvider,
+      remediation,
+    };
   }
 
   recordTrace(input: {
@@ -635,6 +905,9 @@ export class EvalStore {
     for (const sig of this.signals) {
       signalCounts[sig.signalType] = (signalCounts[sig.signalType] ?? 0) + 1;
     }
+    for (const [sigName, count] of Object.entries(this.feedbackLoopSignalCounts)) {
+      signalCounts[sigName] = (signalCounts[sigName] ?? 0) + count;
+    }
 
     const gradAcc = signalCounts.graduation_accepted ?? 0;
     const gradDec = signalCounts.graduation_declined ?? 0;
@@ -648,6 +921,8 @@ export class EvalStore {
       targetLatencyMs: 300,
       targetLatencyRatio: 0.95,
     });
+
+    const feedbackLoop = this.getFeedbackLoopSummary();
 
     return {
       totalFeedback,
@@ -663,6 +938,7 @@ export class EvalStore {
       activeDirectives: [...this.activePolicy.activeDirectives],
       activePolicy: this.activePolicy,
       sloWindow,
+      feedbackLoop,
     };
   }
 
@@ -740,6 +1016,40 @@ export class EvalStore {
       )
       .join("");
 
+    const fl = summary.feedbackLoop;
+    const flBannerClass =
+      fl.status === "broken"
+        ? "loop-banner loop-broken"
+        : fl.status === "degraded"
+          ? "loop-banner loop-degraded"
+          : "loop-banner loop-healthy";
+    const flRole = fl.status === "broken" ? "alert" : "status";
+    const flReasons: string[] = [];
+    if (fl.consecutiveFailures > 0) {
+      flReasons.push(
+        `${fl.consecutiveFailures} consecutive failure${fl.consecutiveFailures === 1 ? "" : "s"}${fl.lastFailureCode !== null ? ` (HTTP ${fl.lastFailureCode})` : ""}`,
+      );
+    }
+    if (fl.lastFailureMessage) {
+      flReasons.push(fl.lastFailureMessage);
+    }
+    if (fl.missingDefaultKey) {
+      flReasons.push(`Missing ${fl.defaultProvider.toUpperCase()}_API_KEY in pool mode`);
+    }
+    const flDetailHtml =
+      flReasons.length > 0
+        ? `<div class="loop-detail">${escapeHtml(flReasons.join(" · "))}</div>`
+        : `<div class="loop-detail">Default provider <code>${escapeHtml(fl.defaultProvider)}</code> configured and ready.</div>`;
+    const flRemediationHtml = fl.remediation
+      ? `<div class="loop-remediation"><strong>Remediation:</strong> ${escapeHtml(fl.remediation)}</div>`
+      : "";
+    const feedbackLoopBanner = `<section class="${flBannerClass}" role="${flRole}" data-feedback-loop-status="${fl.status}">
+    <div class="loop-header"><strong>Feedback Loop Health:</strong> <span class="loop-badge">${fl.status.toUpperCase()}</span></div>
+    ${flDetailHtml}
+    ${flRemediationHtml}
+    <div class="loop-stats">Attempts: <strong>${fl.totalAttempts}</strong> · Succeeded: <strong>${fl.succeeded}</strong> · Failed: <strong>${fl.failed}</strong> (Auth: ${fl.authFailures}, Timeouts: ${fl.timeouts}, Verify: ${fl.fenceOrCompileFailures}) · Accepted: <strong>${fl.accepted}</strong> · Rejected: <strong>${fl.rejected}</strong></div>
+  </section>`;
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -753,21 +1063,34 @@ export class EvalStore {
     .card { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 1rem; }
     .label { font-size: 0.85rem; color: #334155; font-weight: 600; }
     .value { font-size: 1.5rem; font-weight: 700; color: #0F172A; margin-top: 0.25rem; }
+    .loop-banner { border-radius: 8px; padding: 1rem 1.25rem; margin: 1.25rem 0; border: 1px solid #CBD5E1; }
+    .loop-broken { background: #FEF2F2; border-color: #DC2626; color: #7F1D1D; }
+    .loop-degraded { background: #FFFBEB; border-color: #D97706; color: #78350F; }
+    .loop-healthy { background: #F0FDF4; border-color: #16A34A; color: #14532D; }
+    .loop-header { font-size: 1rem; margin-bottom: 0.35rem; }
+    .loop-badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: rgba(15, 23, 42, 0.08); }
+    .loop-detail { font-size: 0.92rem; margin-bottom: 0.35rem; }
+    .loop-remediation { font-size: 0.9rem; margin-bottom: 0.35rem; }
+    .loop-stats { font-size: 0.85rem; opacity: 0.9; }
     a { color: #1D4ED8; font-weight: 600; }
     table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
     th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #E2E8F0; color: #111827; }
     code { background: #F1F5F9; padding: 0.15rem 0.35rem; border-radius: 4px; color: #0F172A; }
   </style>
 </head>
-<body>
+<body data-feature-id="pocket-chef-evals">
   <h1>Pocket Chef v0.3.0 — Zero-PII Eval &amp; Calibration Loop</h1>
   <p>Policy revision: <strong>${summary.policyRevision}</strong> · Active traces: <strong>${summary.totalTraces}</strong> · Allergen firewall blocks: <strong>${summary.allergenBlocks}</strong></p>
   <p>
     Exports (Zero-PII scrubbed):
     <a href="/api/v1/evals/export?format=jsonl">Download JSONL</a> ·
     <a href="/api/v1/evals/export?format=dataset">Download Dataset JSON</a> ·
-    <a href="/api/v1/evals/summary">Summary JSON</a>
+    <a href="/api/v1/evals/summary">Summary JSON</a> ·
+    <a href="/__feedback/review">Feedback Triage</a> ·
+    <a href="/__feedback/health">Loop Health JSON</a>
   </p>
+
+  ${feedbackLoopBanner}
 
   <div class="grid">
     <div class="card"><div class="label">Total Feedback</div><div class="value">${summary.totalFeedback}</div></div>
@@ -787,6 +1110,13 @@ export class EvalStore {
 
   <h2>Recent Scrubbed Notes</h2>
   <ul>${recentNotes || "<li>No comments recorded yet</li>"}</ul>
+
+  <cmp-feedback
+    feature-id="pocket-chef-evals"
+    endpoint="/__feedback/submit"
+    label="Refine Feature"
+  ></cmp-feedback>
+  <script type="module" src="/cmp-feedback-widget.js"></script>
 </body>
 </html>`;
   }

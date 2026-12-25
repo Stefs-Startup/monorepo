@@ -310,6 +310,7 @@ trap cleanup_temps EXIT
 deploy_surface() {
   local svc="$1"
   local rel_path cr_service memory cpu cpu_boost min_inst max_inst concurrency timeout_sec allow_unauth upstream_svc drill_var
+  local docker_context dockerfile_rel docker_target container_port
   rel_path="$(read_manifest path "$svc")"
   cr_service="$(read_manifest cloudRunService "$svc")"
   memory="$(read_manifest cloudRun.memory "$svc")"
@@ -322,9 +323,30 @@ deploy_surface() {
   allow_unauth="$(read_manifest cloudRun.allowUnauthenticated "$svc")"
   upstream_svc="$(read_manifest cloudRun.upstreamSurface "$svc")"
   drill_var="$(read_manifest drillEnvVar "$svc")"
+  docker_context="$(read_manifest dockerContext "$svc")"
+  dockerfile_rel="$(read_manifest dockerfile "$svc")"
+  docker_target="$(read_manifest dockerTarget "$svc")"
+  container_port="$(read_manifest containerPort "$svc")"
+  [ -n "$container_port" ] || container_port="8080"
 
   local surface_dir="$ROOT/$rel_path"
-  [ -f "$surface_dir/Dockerfile" ] || { echo "Error: missing Dockerfile at $surface_dir/Dockerfile" >&2; exit 1; }
+  local build_context_dir="$surface_dir"
+  local dockerfile_path="$surface_dir/Dockerfile"
+  if [ -n "$docker_context" ]; then
+    build_context_dir="$ROOT/$docker_context"
+  fi
+  if [ -n "$dockerfile_rel" ]; then
+    dockerfile_path="$ROOT/$dockerfile_rel"
+  fi
+  [ -f "$dockerfile_path" ] || { echo "Error: missing Dockerfile at $dockerfile_path" >&2; exit 1; }
+
+  if [ "$svc" = "pocket-chef-guest" ] && [ ! -f "$ROOT/apps/pocket-chef-api/.guest-seed/repo-seed.bundle" ]; then
+    if git -C "$ROOT" rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+      echo "=== [$svc] Generating 2-commit guest PR preview bundle ==="
+      chmod +x "$ROOT/apps/pocket-chef-api/scripts/guest-pr-preview.sh"
+      "$ROOT/apps/pocket-chef-api/scripts/guest-pr-preview.sh" --bundle-only
+    fi
+  fi
 
   local stamp rev_suffix image_uri deploy_image
   stamp="$(date -u +%Y%m%d%H%M%S)"
@@ -338,16 +360,21 @@ deploy_surface() {
     image_uri="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/${svc}:${GIT_SHA}-${stamp}"
     echo ""
     echo "=== [$svc] Building linux/amd64 image ($BUILD_MODE): $image_uri ==="
-    if [ "$BUILD_MODE" = "cloudbuild" ]; then
+    if [ "$BUILD_MODE" = "cloudbuild" ] && [ -z "$docker_target" ] && [ "$build_context_dir" = "$surface_dir" ]; then
       local ignore_flag=""
       if [ -f "$surface_dir/.dockerignore" ]; then
         ignore_flag="--ignore-file=$surface_dir/.dockerignore"
       fi
       # shellcheck disable=SC2086
-      gcloud builds submit "$surface_dir" --tag "$image_uri" $ignore_flag --project="$PROJECT" --quiet
+      gcloud builds submit "$build_context_dir" --tag "$image_uri" $ignore_flag --project="$PROJECT" --quiet
     else
       gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-      docker buildx build --platform linux/amd64 --push -t "$image_uri" "$surface_dir"
+      local target_flag=""
+      if [ -n "$docker_target" ]; then
+        target_flag="--target $docker_target"
+      fi
+      # shellcheck disable=SC2086
+      docker buildx build --platform linux/amd64 -f "$dockerfile_path" $target_flag --push -t "$image_uri" "$build_context_dir"
     fi
 
     local digest_ref
@@ -400,6 +427,13 @@ deploy_surface() {
       else
         printf '%s: "false"\n' "$drill_var"
       fi
+    elif [ "$svc" = "pocket-chef-guest" ]; then
+      printf 'NODE_ENV: "production"\n'
+      printf 'POCKET_CHEF_GUEST_MODE: "1"\n'
+      printf 'HOST: "0.0.0.0"\n'
+      printf 'POCKET_CHEF_DATA_DIR: "/tmp/pocket-chef-data"\n'
+      printf 'POCKET_CHEF_FEEDBACK_REPO_ROOT: "/tmp/guest-repo"\n'
+      printf 'POCKET_CHEF_FEEDBACK_ARTIFACTS_DIR: "/tmp/.feedback-artifacts"\n'
     fi
   } > "$env_file"
 
@@ -431,7 +465,7 @@ deploy_surface() {
       --region="$REGION" \
       --project="$PROJECT" \
       --platform=managed \
-      --port=8080 \
+      --port="$container_port" \
       --memory="$memory" \
       --cpu="$cpu" \
       --min-instances="$min_inst" \
@@ -481,7 +515,7 @@ deploy_surface() {
       --region="$REGION" \
       --project="$PROJECT" \
       --platform=managed \
-      --port=8080 \
+      --port="$container_port" \
       --memory="$memory" \
       --cpu="$cpu" \
       --min-instances="$min_inst" \

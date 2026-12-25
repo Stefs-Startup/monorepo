@@ -59,6 +59,34 @@
       "htmlExpectSubstring": "app-root",
       "revisionJsonPath": "revision",
       "drillEnvVar": "PULSE_SIMULATE_UNHEALTHY_READINESS"
+    },
+    {
+      "name": "pocket-chef-guest",
+      "path": "apps/pocket-chef-api",
+      "dockerContext": ".",
+      "dockerfile": "apps/pocket-chef-api/Dockerfile",
+      "dockerTarget": "guest-sandbox",
+      "stack": "node22-ts",
+      "pattern": "guest-sandbox-preview",
+      "localPort": 8787,
+      "containerPort": 8787,
+      "cloudRunService": "pocket-chef-guest",
+      "cloudRun": {
+        "memory": "512Mi",
+        "cpu": "1",
+        "cpuBoost": false,
+        "minInstances": 0,
+        "maxInstances": 1,
+        "concurrency": 20,
+        "timeoutSeconds": 60,
+        "allowUnauthenticated": true
+      },
+      "livenessPath": "/health",
+      "readinessPath": "/health",
+      "infoPath": "/health",
+      "smokePath": "/evals",
+      "smokeExpectSubstring": "Pocket Chef",
+      "revisionJsonPath": "status"
     }
   ],
   "nonHttpSurfaces": [
