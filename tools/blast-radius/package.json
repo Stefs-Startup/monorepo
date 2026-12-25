@@ -29,13 +29,13 @@
   "dependencies": {
     "@cmp/utils": "workspace:*",
     "java-parser": "^3.0.1",
-    "ts-morph": "^28.0.0",
+    "ts-morph": "^29.0.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@cmp/config": "workspace:*",
-    "@types/node": "^24.12.4",
-    "rimraf": "^6.1.4",
+    "@types/node": "^26.6.12",
+    "rimraf": "^6.1.6",
     "typescript": "^5.6.3"
   }
 }
