@@ -1,8 +1,10 @@
 /**
  * Pure domain models for `@cmp/pocket-chef-api` (ADR-007: zero Node/FS/HTTP/env dependencies).
  * Wire-compatible 1:1 with `apps/pocket-chef` Android `RelationshipMemoryDto` and `EvalModels.kt`
- * (`REQ-PC-11`, `REQ-PC-12`, `REQ-PC-13`, `REQ-PC-16`).
+ * (`REQ-PC-11`, `REQ-PC-12`, `REQ-PC-13`, `REQ-PC-16`, `RFC-0006`).
  */
+
+import { createDefaultTakeoutAxes, type TakeoutAxes } from "./takeout-companion.js";
 
 export const ALL_ALLERGENS = [
   "PEANUT",
@@ -146,6 +148,7 @@ export interface RelationshipMemory {
   readonly askedTopics: readonly string[];
   readonly userTurnCount: number;
   readonly lastGraduationTurn?: number | null;
+  readonly takeoutAxes?: TakeoutAxes;
 }
 
 export interface CookStepTemplate {
@@ -226,6 +229,7 @@ export const VALID_SIGNAL_TYPES = [
   "session_abandoned",
   "turn_latency_ms",
   "wire_error",
+  "micro_check_completed",
 ] as const;
 
 export type SignalType = (typeof VALID_SIGNAL_TYPES)[number];
@@ -558,6 +562,22 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
       )
     : [];
 
+  const axesRec = asRecord(obj.takeoutAxes);
+  const clampAxis = (v: unknown, fallback = 0.5): number =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(0, Math.min(1, Number(v.toFixed(4))))
+      : fallback;
+  const takeoutAxes: TakeoutAxes = axesRec
+    ? {
+        value: clampAxis(axesRec.value),
+        portion: clampAxis(axesRec.portion),
+        culturalAuthenticity: clampAxis(axesRec.culturalAuthenticity),
+        discoveryVsComfort: clampAxis(axesRec.discoveryVsComfort),
+        speed: clampAxis(axesRec.speed),
+        tastyHealthy: clampAxis(axesRec.tastyHealthy),
+      }
+    : createDefaultTakeoutAxes();
+
   return {
     learnedFacts,
     householdNote: asString(obj.householdNote),
@@ -578,5 +598,6 @@ export function normalizeRelationshipMemory(raw: unknown): RelationshipMemory {
     askedTopics,
     userTurnCount: Math.max(0, asIntOrNull(obj.userTurnCount) ?? 0),
     lastGraduationTurn: asIntOrNull(obj.lastGraduationTurn),
+    takeoutAxes,
   };
 }

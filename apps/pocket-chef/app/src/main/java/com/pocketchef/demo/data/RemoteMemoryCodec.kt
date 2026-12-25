@@ -14,6 +14,7 @@ import com.pocketchef.demo.domain.model.LearnedFact
 import com.pocketchef.demo.domain.model.RelationshipMemory
 import com.pocketchef.demo.domain.model.SavedSpot
 import com.pocketchef.demo.domain.model.SpendEntry
+import com.pocketchef.demo.domain.model.TakeoutAxes
 import com.pocketchef.demo.domain.model.TurnEvalMeta
 import com.pocketchef.demo.domain.model.TurnFeedbackSubmission
 import kotlinx.serialization.json.Json
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -156,6 +158,14 @@ object RemoteMemoryCodec {
             memory.askedTopics.forEach { add(JsonPrimitive(it)) }
         })
         put("userTurnCount", memory.userTurnCount)
+        put("takeoutAxes", buildJsonObject {
+            put("value", memory.takeoutAxes.value)
+            put("portion", memory.takeoutAxes.portion)
+            put("culturalAuthenticity", memory.takeoutAxes.culturalAuthenticity)
+            put("discoveryVsComfort", memory.takeoutAxes.discoveryVsComfort)
+            put("speed", memory.takeoutAxes.speed)
+            put("tastyHealthy", memory.takeoutAxes.tastyHealthy)
+        })
     }
 
     fun jsonToMemory(obj: JsonObject): RelationshipMemory {
@@ -273,6 +283,20 @@ object RemoteMemoryCodec {
             (it as? JsonPrimitive)?.contentOrNull
         }.toSet()
 
+        val axesObj = obj["takeoutAxes"] as? JsonObject
+        val takeoutAxes = if (axesObj != null) {
+            TakeoutAxes(
+                value = ((axesObj["value"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+                portion = ((axesObj["portion"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+                culturalAuthenticity = ((axesObj["culturalAuthenticity"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+                discoveryVsComfort = ((axesObj["discoveryVsComfort"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+                speed = ((axesObj["speed"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+                tastyHealthy = ((axesObj["tastyHealthy"] as? JsonPrimitive)?.doubleOrNull ?: 0.5).coerceIn(0.0, 1.0),
+            )
+        } else {
+            TakeoutAxes()
+        }
+
         return RelationshipMemory(
             learnedFacts = learnedFacts,
             householdNote = (obj["householdNote"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull,
@@ -292,6 +316,7 @@ object RemoteMemoryCodec {
             diningPriceCapDollars = (obj["diningPriceCapDollars"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull,
             askedTopics = askedTopics,
             userTurnCount = (obj["userTurnCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+            takeoutAxes = takeoutAxes,
         )
     }
 

@@ -90,6 +90,14 @@ Narrowing to takeout and dining out lets A2UI v1.0 flex across decision contexts
 
 ## 7. References
 
-- [`apps/pocket-chef/README.md`](../../apps/pocket-chef/README.md) — v0.3.0 Android Compose + A2UI v1.0 app
-- [`apps/pocket-chef-api/README.md`](../../apps/pocket-chef-api/README.md) — SSE server, `OpenEndedCoachEngine`, `AllergenFirewall`, and `<eval_loop_calibration>`
+- [`apps/pocket-chef/README.md`](../../apps/pocket-chef/README.md) — v0.4.0 Android Compose + A2UI v1.0 app
+- [`apps/pocket-chef-api/README.md`](../../apps/pocket-chef-api/README.md) — v0.4.0 SSE server, `OpenEndedCoachEngine`, `AllergenFirewall`, `takeout-companion.ts`, and `<eval_loop_calibration>`
 - [Google Drive: 03 — RFC: Bounded Relational Food Companion](https://docs.google.com/document/d/159MY0W4gNTc3-VAFeJ6MjOFEL6n5IvLmej_qMU9Wcso/edit)
+
+---
+
+## 8. Implementation & Holistic SDLC Status (`v0.4.0`)
+
+- **Pure Functional Core (1:1 Android + API Parity):** Implemented `TrustStage`, `TakeoutAxes`, `TakeoutRejectionReason`, `MicroCheckOutcome`, and `buildHabitMirrorInsight` in both `apps/pocket-chef` (`TakeoutCompanionModels.kt`, wired into `RelationshipMemory`) and `apps/pocket-chef-api` (`src/domain/takeout-companion.ts`, wired into `RelationshipMemory` and `VALID_SIGNAL_TYPES` with `micro_check_completed`).
+- **Versioning & Release Automation:** Bumped both apps to `v0.4.0` (`versionCode = 4` / `0.4.0-demo` on Android, `0.4.0` on `@cmp/pocket-chef-api` + `/health` + `/evals`) and registered both in `release-please-config.json` and `.release-please-manifest.json`.
+- **Automated UAT & Governance:** Added live HTTP UAT scenario `UAT-POCKET-CHEF-001` in `uat/manifest.json` so `mise run uat` / `@cmp/factory uat` boots the production server entrypoint and verifies `/health` (`status: ok`, `version: 0.4.0`, `catalogId: pocketchef/relationship-ui/v1`). Human-in-the-loop UAT (5 takeout users over 1–2 weeks) remains the next gate before promoting RFC-0006 to an ADR.

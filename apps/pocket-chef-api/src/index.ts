@@ -3,6 +3,7 @@
  */
 
 export * from "./domain/models.js";
+export * from "./domain/takeout-companion.js";
 export * from "./domain/a2ui.js";
 export * from "./domain/allergen-firewall.js";
 export * from "./domain/culinary-catalog.js";

@@ -760,7 +760,7 @@ export class EvalStore {
   </style>
 </head>
 <body>
-  <h1>Pocket Chef v0.3.0 — Zero-PII Eval &amp; Calibration Loop</h1>
+  <h1>Pocket Chef v0.4.0 — Zero-PII Eval &amp; Calibration Loop</h1>
   <p>Policy revision: <strong>${summary.policyRevision}</strong> · Active traces: <strong>${summary.totalTraces}</strong> · Allergen firewall blocks: <strong>${summary.allergenBlocks}</strong></p>
   <p>
     Exports (Zero-PII scrubbed):
