@@ -1,0 +1,11 @@
+# Research — Agentic Payments Landscape (December 2026)
+
+Primary-source technical research on agentic payment protocols, open-source spend-control proxies, and cross-protocol gaps in spend guardrails and dispute logging. All external claims are verified in-session (`2026-12-23`) with explicit epistemic tagging.
+
+| Document | Focus |
+| :--- | :--- |
+| [`agentic-payments-google-ap2-fido.md`](./agentic-payments-google-ap2-fido.md) | **Google AP2 (`v0.1.0` → `v0.2.0`) & FIDO / VDC Mandates** — Open/Closed Checkout & Payment Mandates, RFC 9901 SD-JWT, `Delegate SD-JWT`, OpenID4VP 1.0, April 2026 FIDO Alliance donation, rail coverage (cards, PISP, `a2a-x402`), SDK gaps (`AgentRecurrenceEvaluator`), and missing revocation/dispute specs. |
+| [`agentic-payments-coinbase-x402.md`](./agentic-payments-coinbase-x402.md) | **Coinbase / x402 Foundation (`x402` v1 vs v2)** — Linux Foundation governance, HTTP `402` wire headers (`PAYMENT-REQUIRED`/`PAYMENT-SIGNATURE`/`PAYMENT-RESPONSE`), schemes (`exact`, `upto`, `batch-settlement`, `auth-capture`, `clearing`), EVM/SVM/RFC 9421 crypto primitives, replay edge cases, and irreversibility/receipt gaps. |
+| [`agentic-payments-acp-ucp.md`](./agentic-payments-acp-ucp.md) | **Stripe/OpenAI ACP (`2026-04-17`) & Google/Shopify UCP (`v2026-08-25`)** — Checkout REST/MCP lifecycles, Stripe SPT layers (`GrantedToken` vs `IssuedToken`/Agentic Tokens), OpenAI Commerce Dec 2026 portal shift, UCP `/.well-known/ucp`, RFC 9421, Payment Handlers, AP2 integration, and MoR dispute gaps. |
+| [`agentic-payments-mcp-spend-proxies.md`](./agentic-payments-mcp-spend-proxies.md) | **Open-Source MCP & Agent Spend-Limit Proxies** — Survey of 37 verified GitHub repositories across payment/x402 proxies, self-hosted spend guards vs closed SaaS SDKs, MCP security/HITL gateways, and contrast with LLM token-budget proxies (`litellm`, `bifrost`, `Portkey`). |
+| [`agentic-payments-verification-and-gaps.md`](./agentic-payments-verification-and-gaps.md) | **Cross-Check Verification Ledger & Gap Analysis** — Independent audit of all 4 companion reports, unified comparison matrix, synthesis of 8 spend-guardrail gaps and 5 dispute-logging gaps, and 10 architectural requirements for a neutral cross-rail proxy layer. |
