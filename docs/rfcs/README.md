@@ -27,6 +27,7 @@ Unlike [`../adr/`](../adr/) — which is an immutable log of *committed* archite
 | [0004](./0004-zero-pii-production-observability-and-slos.md) | Zero-PII Production Observability (OpenTelemetry & SLOs) | `Exploring` | First live staging/prod service URL deployed |
 | [0005](./0005-bounded-agentic-codemod-loops.md) | Bounded Agentic Code-Mod Loops (LLM + Compiler + Blast-Radius) | `Exploring` | A real Renovate PR hits a breaking change without an OpenRewrite recipe |
 | [0006](./0006-pocket-chef-bounded-relational-food-companion.md) | Pocket Chef — Bounded Relational Food Companion (Takeout & Dining Wedge) | `Exploring` | 3+ of 5 frequent diners return in Week 2 with `>= 60%` micro-check completion |
+| [0007](./0007-spendgate-agentic-payment-proxy.md) | SpendGate — Neutral Agentic Payment Spend-Guardrail & Dispute-Logging Proxy | `Exploring` | Review & approval of RFC-0007 v1 schemas to promote Phase 1 (`@cmp/spendgate-core`) to ADR/implementation |
 
 ---
 
