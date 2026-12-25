@@ -1,35 +1,30 @@
-FROM node:22-slim AS builder
-WORKDIR /repo
+# Lean zero-third-party-dependency runtime image for @cmp/pocket-chef-api
+# Expected build context layout (prepared by scripts/deploy-pocket-chef-homelab.sh):
+#   package.json
+#   dist/
+#   observability/package.json
+#   observability/dist/
+FROM node:22-alpine
 
-RUN corepack enable && corepack prepare pnpm@9.12.3 --activate
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8787 \
+    POCKET_CHEF_DATA_DIR=/data
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/config/package.json packages/config/package.json
-COPY packages/observability/package.json packages/observability/package.json
-COPY apps/pocket-chef-api/package.json apps/pocket-chef-api/package.json
-
-RUN pnpm install --frozen-lockfile --filter @cmp/pocket-chef-api...
-
-COPY packages/config packages/config
-COPY packages/observability packages/observability
-COPY apps/pocket-chef-api apps/pocket-chef-api
-
-RUN pnpm --filter @cmp/observability run build && pnpm --filter @cmp/pocket-chef-api run build
-
-FROM node:22-slim AS runtime
 WORKDIR /app
-ENV NODE_ENV=production
-ENV PORT=8787
-ENV POCKET_CHEF_DATA_DIR=/app/data
 
-COPY --from=builder /repo/node_modules ./node_modules
-COPY --from=builder /repo/packages/observability/package.json ./node_modules/@cmp/observability/package.json
-COPY --from=builder /repo/packages/observability/dist ./node_modules/@cmp/observability/dist
-COPY --from=builder /repo/apps/pocket-chef-api/package.json ./package.json
-COPY --from=builder /repo/apps/pocket-chef-api/dist ./dist
+RUN mkdir -p /data /app/node_modules/@cmp/observability && chown -R node:node /data /app
 
-RUN mkdir -p /app/data && chown -R node:node /app
+COPY --chown=node:node package.json ./package.json
+COPY --chown=node:node dist ./dist
+COPY --chown=node:node observability/package.json ./node_modules/@cmp/observability/package.json
+COPY --chown=node:node observability/dist ./node_modules/@cmp/observability/dist
+
 USER node
 
 EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
 CMD ["node", "dist/src/server.js"]

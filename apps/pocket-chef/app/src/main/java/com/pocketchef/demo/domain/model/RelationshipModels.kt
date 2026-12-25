@@ -73,6 +73,15 @@ data class SavedSpot(
     val perPersonDollars: Int,
 )
 
+data class DeviceContext(
+    val surface: String = "android",
+    val supportsCamera: Boolean = true,
+    val healthPlatform: String = "health_connect",
+    val healthConnected: Boolean = false,
+    val healthGoalSummary: String? = null,
+    val healthSyncDeclined: Boolean = false,
+)
+
 data class RelationshipMemory(
     val learnedFacts: List<LearnedFact> = emptyList(),
     val householdNote: String? = null,
@@ -92,6 +101,7 @@ data class RelationshipMemory(
     val diningPriceCapDollars: Int? = null,
     val askedTopics: Set<String> = emptySet(),
     val userTurnCount: Int = 0,
+    val deviceContext: DeviceContext? = null,
 ) {
     val totalSpentDollars: Int
         get() = spendEntries.sumOf { it.dollars }

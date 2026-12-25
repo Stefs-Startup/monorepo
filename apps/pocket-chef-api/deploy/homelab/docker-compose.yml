@@ -1,0 +1,34 @@
+# Always-on Pocket Chef API + Web Companion stack for homelab Tailscale node (raspberrypi)
+# Installed at ~/stacks/pocket-chef/docker-compose.yml (automatically included in ~/stacks/restic/backup.sh)
+# Exposed privately to tailnet over Let's Encrypt HTTPS via:
+#   tailscale serve --bg --https=8787 http://127.0.0.1:8787
+services:
+  pocket-chef-api:
+    build:
+      context: ./build-ctx
+      dockerfile: Dockerfile
+    image: pocket-chef-api:homelab
+    container_name: pocket-chef-api
+    restart: unless-stopped
+    init: true
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8787:8787"
+    dns:
+      - 100.100.100.100
+      - 1.1.1.1
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      POCKET_CHEF_DATA_DIR: "/data"
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

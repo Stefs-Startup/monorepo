@@ -66,6 +66,10 @@ run = "./scripts/check.sh --gate contract"
 description = "Run @cmp/factory workspace & slice verification gate"
 run = "./scripts/check.sh --gate verify"
 
+[tasks."validate:pocket-chef"]
+description = "Run lint, typecheck, build, unit tests, and deterministic 100-point rubric eval for Pocket Chef API"
+run = "pnpm --filter @cmp/pocket-chef-api run lint && pnpm --filter @cmp/pocket-chef-api run typecheck && pnpm --filter @cmp/pocket-chef-api run build && pnpm --filter @cmp/pocket-chef-api run test && node apps/pocket-chef-api/dist/src/eval-cli.js --mode=deterministic"
+
 [tasks."validate:all"]
 description = "Run every CI gate across every stack"
 run = "./scripts/check.sh --all"
@@ -88,6 +92,22 @@ run = "node packages/factory/dist/src/agent-ready-spec-cli.js"
 [tasks."eval:critic"]
 description = "Audit a plan or spec with the deterministic planning critic"
 run = "node packages/factory/dist/src/cli.js plan:critic"
+
+[tasks."eval:pocket-chef"]
+description = "Run deterministic 100-point Relational & Actionability rubric and persona regression gate for Pocket Chef"
+run = "pnpm --filter @cmp/pocket-chef-api run eval:deterministic"
+
+[tasks."eval:pocket-chef:live"]
+description = "Run live 6-persona UAT evaluation loop against the local Pocket Chef API server"
+run = "pnpm --filter @cmp/pocket-chef-api run eval:live"
+
+[tasks."eval:pocket-chef:homelab"]
+description = "Run live 6-persona UAT evaluation loop against the always-on Tailscale homelab Pocket Chef API"
+run = "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy node apps/pocket-chef-api/dist/src/eval-cli.js --mode=live --base-url=https://raspberrypi.tail9b71e5.ts.net:8787"
+
+[tasks."deploy:pocket-chef:homelab"]
+description = "Build and deploy @cmp/pocket-chef-api to the always-on Raspberry Pi Tailscale node"
+run = "./scripts/deploy-pocket-chef-homelab.sh"
 
 # -----------------------------------------------------------------------------
 # Automated UAT (Spec-bound production-entrypoint checks)

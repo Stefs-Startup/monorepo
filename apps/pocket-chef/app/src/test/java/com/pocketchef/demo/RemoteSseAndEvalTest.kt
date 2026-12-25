@@ -8,19 +8,24 @@ import com.pocketchef.demo.data.InMemoryServerConfigRepository
 import com.pocketchef.demo.data.LocalChefAgentTransport
 import com.pocketchef.demo.data.OkHttpRemoteEvalClient
 import com.pocketchef.demo.data.PersistedAppConfig
+import com.pocketchef.demo.data.RemoteMemoryCodec
 import com.pocketchef.demo.data.RemoteSseA2UiTransport
 import com.pocketchef.demo.data.SwitchableChefTransport
 import com.pocketchef.demo.domain.a2ui.A2UiActionBody
 import com.pocketchef.demo.domain.a2ui.A2UiClientActionEnvelope
+import com.pocketchef.demo.domain.a2ui.A2UiComponentDef
 import com.pocketchef.demo.domain.a2ui.A2UiStreamEvent
 import com.pocketchef.demo.domain.a2ui.A2UiSurfaceStore
 import com.pocketchef.demo.domain.a2ui.MY_KITCHEN_SURFACE_ID
+import com.pocketchef.demo.ui.renderer.extractChefBubbleInsights
 import com.pocketchef.demo.domain.model.Allergen
 import com.pocketchef.demo.domain.model.ConnectionState
+import com.pocketchef.demo.domain.model.DeviceContext
 import com.pocketchef.demo.domain.model.EvalRating
 import com.pocketchef.demo.domain.model.EvalTag
 import com.pocketchef.demo.domain.model.ImplicitSignalEvent
 import com.pocketchef.demo.domain.model.KitchenModuleType
+import com.pocketchef.demo.domain.model.RelationshipMemory
 import com.pocketchef.demo.domain.model.TransportMode
 import com.pocketchef.demo.domain.model.TurnFeedbackSubmission
 import com.pocketchef.demo.domain.model.ZeroPiiScrubber
@@ -122,6 +127,11 @@ class RemoteSseAndEvalTest {
             val events = remote.sendMessage("How do I make cacio e pepe?").toList()
             val req = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals("/api/v1/chef/stream", req.path)
+            assertEquals("android", req.getHeader("X-Pocket-Chef-Surface"))
+            val reqBody = req.body.readUtf8()
+            assertTrue("Expected Android deviceContext in stream payload: $reqBody", "\"surface\":\"android\"" in reqBody)
+            assertTrue("Expected supportsCamera=true in stream payload: $reqBody", "\"supportsCamera\":true" in reqBody)
+            assertTrue("Expected health_connect in stream payload: $reqBody", "\"healthPlatform\":\"health_connect\"" in reqBody)
             val traceparent = req.getHeader("traceparent").orEmpty()
             assertTrue("Expected W3C traceparent, got $traceparent", Regex("""^00-[0-9a-f]{32}-[0-9a-f]{16}-01$""").matches(traceparent))
 
@@ -431,6 +441,178 @@ class RemoteSseAndEvalTest {
         } finally {
             server.shutdown()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `G2_4 RemoteMemoryCodec round-trips deviceContext and RemoteSseA2UiTransport fetchSession hydrates Web-Mobile sync`() = runTest {
+        val original = RelationshipMemory(
+            hardAllergens = setOf(Allergen.GLUTEN, Allergen.DAIRY),
+            userTurnCount = 3,
+            deviceContext = DeviceContext(
+                surface = "android",
+                supportsCamera = true,
+                healthPlatform = "health_connect",
+                healthConnected = true,
+                healthGoalSummary = "High-protein mornings & steady energy",
+            ),
+        )
+        val encoded = RemoteMemoryCodec.encodeMemory(original)
+        val decoded = RemoteMemoryCodec.decodeMemorySafe(encoded).getOrThrow()
+        assertEquals(original.deviceContext, decoded.deviceContext)
+        assertEquals(original.hardAllergens, decoded.hardAllergens)
+
+        // Legacy JSON without deviceContext decodes cleanly with null deviceContext
+        val legacyDecoded = RemoteMemoryCodec.decodeMemorySafe("""{"learnedFacts":[],"userTurnCount":1}""").getOrThrow()
+        assertEquals(null, legacyDecoded.deviceContext)
+        assertEquals(1, legacyDecoded.userTurnCount)
+
+        // fetchSession calls GET /api/v1/sessions/:sessionId and updates transport snapshots
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """
+                        {
+                          "sessionId": "sync-sess-42",
+                          "turnCount": 2,
+                          "policyRevision": 4,
+                          "policy": {
+                            "revision": 4,
+                            "activeDirectives": ["INCREASE_CULINARY_SPECIFICITY"],
+                            "maxQuickReplies": 4
+                          },
+                          "memory": {
+                            "learnedFacts": [{"id": "f1", "category": "Health", "summary": "Prefers high-protein meals"}],
+                            "hardAllergens": ["PEANUT"],
+                            "knownIngredients": [{"id": "ing_eggs", "name": "Eggs", "note": "On hand", "used": false}],
+                            "userTurnCount": 2,
+                            "deviceContext": {
+                              "surface": "web",
+                              "supportsCamera": false,
+                              "healthPlatform": "none",
+                              "healthConnected": true,
+                              "healthGoalSummary": "Post-run protein focus"
+                            }
+                          }
+                        }
+                        """.trimIndent(),
+                    ),
+            )
+
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val remote = RemoteSseA2UiTransport(
+                baseUrlProvider = { baseUrl },
+                sessionIdProvider = { "sync-sess-42" },
+            )
+            val snapshot = remote.fetchSession("sync-sess-42").getOrThrow()
+            val req = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("GET", req.method)
+            assertEquals("/api/v1/sessions/sync-sess-42", req.path)
+            assertTrue(Regex("""^00-[0-9a-f]{32}-[0-9a-f]{16}-01$""").matches(req.getHeader("traceparent").orEmpty()))
+
+            assertEquals("sync-sess-42", snapshot.sessionId)
+            assertEquals(4, snapshot.policyRevision)
+            assertEquals(4, remote.currentPolicy().revision)
+            assertEquals(setOf(Allergen.PEANUT), remote.currentMemorySnapshot().hardAllergens)
+            assertEquals("Post-run protein focus", remote.currentMemorySnapshot().deviceContext?.healthGoalSummary)
+            assertEquals(true, remote.currentMemorySnapshot().deviceContext?.healthConnected)
+            assertEquals(1, remote.currentMemorySnapshot().knownIngredients.size)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `extractChefBubbleInsights parses multi-kind insights with bullets and deduplicates whyThisFits`() {
+        val emptyModel = buildJsonObject {}
+
+        // 1. Multi-insight array with overlapping whyThisFits deduplicates why_it_fits
+        val multiDef = A2UiComponentDef(
+            id = "chef_bubble",
+            component = "ChefBubble",
+            props = buildJsonObject {
+                put("text", "Try soft-scrambled eggs over warm oats.")
+                put("whyThisFits", "Fits your 8-minute morning routine.")
+                put(
+                    "insights",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("kind", "why_it_fits")
+                                put("title", "Why this fits you")
+                                put("body", "Fits your 8-minute morning routine.")
+                            },
+                        )
+                        add(
+                            buildJsonObject {
+                                put("kind", "pantry_swaps")
+                                put("title", "Pantry & easy swaps")
+                                put("body", "Uses only everyday staples you already have.")
+                                put(
+                                    "bullets",
+                                    buildJsonArray {
+                                        add(JsonPrimitive("Swap oats for warm rice if preferred."))
+                                        add(JsonPrimitive("Finish with black pepper."))
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        )
+        val parsedMulti = extractChefBubbleInsights(emptyModel, multiDef)
+        assertEquals(2, parsedMulti.size)
+        assertEquals("why_it_fits", parsedMulti[0].kind)
+        assertEquals("pantry_swaps", parsedMulti[1].kind)
+        assertEquals(2, parsedMulti[1].bullets.size)
+
+        // 2. Legacy ChefBubble with only whyThisFits falls back cleanly to 1 insight row
+        val legacyDef = A2UiComponentDef(
+            id = "chef_bubble",
+            component = "ChefBubble",
+            props = buildJsonObject {
+                put("text", "Warm toast and eggs.")
+                put("whyThisFits", "Fast and high protein.")
+            },
+        )
+        val parsedLegacy = extractChefBubbleInsights(emptyModel, legacyDef)
+        assertEquals(1, parsedLegacy.size)
+        assertEquals("why_it_fits", parsedLegacy[0].kind)
+        assertEquals("Why this fits you", parsedLegacy[0].title)
+        assertEquals("Fast and high protein.", parsedLegacy[0].body)
+    }
+
+    @Test
+    fun `DataStoreServerConfigRepository uses baked-in Tailscale default on fresh install and respects explicit Clear URL`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dsScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val prefsFile = File(tempFolder.newFolder("ds_default_url"), "pocket_chef_prefs.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = dsScope, produceFile = { prefsFile })
+        val repo = DataStoreServerConfigRepository(dataStore)
+
+        try {
+            // 1. Fresh install picks up baked-in BuildConfig Tailscale HTTPS URL
+            val fresh = repo.loadConfig()
+            assertEquals(BuildConfig.DEFAULT_POCKET_CHEF_SERVER_URL, fresh.serverUrl)
+            assertTrue(fresh.serverUrl.startsWith("https://"))
+
+            // 2. Explicit Clear URL persists empty string and does NOT revert to default
+            repo.saveServerUrl("")
+            val cleared = repo.loadConfig()
+            assertEquals("", cleared.serverUrl)
+
+            // 3. Re-saving custom Tailscale URL normalizes trailing slash
+            repo.saveServerUrl("https://raspberrypi.tail9b71e5.ts.net:8787/")
+            val custom = repo.loadConfig()
+            assertEquals("https://raspberrypi.tail9b71e5.ts.net:8787", custom.serverUrl)
+        } finally {
+            dsScope.cancel()
         }
     }
 }

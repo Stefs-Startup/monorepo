@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.pocketchef.demo.BuildConfig
 import com.pocketchef.demo.domain.model.AgentBehaviorPolicy
 import com.pocketchef.demo.domain.model.RelationshipMemory
 import com.pocketchef.demo.domain.model.TransportMode
@@ -41,9 +42,13 @@ interface ServerConfigRepository {
 
 class DataStoreServerConfigRepository(
     private val dataStore: DataStore<Preferences>,
+    private val defaultServerUrl: String = BuildConfig.DEFAULT_POCKET_CHEF_SERVER_URL,
 ) : ServerConfigRepository {
 
-    constructor(context: Context) : this(context.pocketChefDataStore)
+    constructor(
+        context: Context,
+        defaultServerUrl: String = BuildConfig.DEFAULT_POCKET_CHEF_SERVER_URL,
+    ) : this(context.pocketChefDataStore, defaultServerUrl)
 
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
@@ -60,7 +65,11 @@ class DataStoreServerConfigRepository(
             }
             .first()
 
-        val serverUrl = prefs[Keys.SERVER_URL]?.trim().orEmpty()
+        val serverUrl = if (prefs.contains(Keys.SERVER_URL)) {
+            prefs[Keys.SERVER_URL]?.trim().orEmpty()
+        } else {
+            normalizeServerUrl(defaultServerUrl)
+        }
         val transportMode = prefs[Keys.TRANSPORT_MODE]
             ?.let { raw -> TransportMode.entries.firstOrNull { it.name == raw } }
             ?: TransportMode.AUTO_REMOTE
