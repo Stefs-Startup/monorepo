@@ -42,11 +42,11 @@
     "prepare": "lefthook install"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
-    "lefthook": "^2.2.2",
-    "rimraf": "^6.1.4",
-    "turbo": "^2.11.10"
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "lefthook": "^2.3.3",
+    "rimraf": "^6.1.6",
+    "turbo": "^2.11.17"
   },
   "pnpm": {
     "overrides": {
